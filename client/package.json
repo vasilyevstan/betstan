@@ -19,6 +19,7 @@
     "start": "react-scripts start",
     "build": "react-scripts build",
     "test": "react-scripts test",
+    "pretest:e2e": "node ../infra/oci/tests/test-live-acceptance-errors-stan.js --browser",
     "test:e2e": "playwright test",
     "test:e2e:headed": "playwright test --headed",
     "eject": "react-scripts eject"
