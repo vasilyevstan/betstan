@@ -116,7 +116,7 @@ const shouldReportApiRequestFailure = (request) => {
     request.method() === 'GET' && pathname === '/api/event/stream'
   );
   const expectedAbortedRead = (
-    request.method() === 'GET' && request.failure() === 'net::ERR_ABORTED'
+    request.method() === 'GET' && request.failure()?.errorText === 'net::ERR_ABORTED'
   );
   return pathname.startsWith('/api/')
     && !expectedStreamDisconnect
@@ -128,6 +128,7 @@ const createBrowserErrorAudit = async (page) => {
   const fieldLimit = 96;
   const responses = new Map();
   const requests = new Map();
+  const reads = new Map();
   const browserErrors = [];
   const session = await page.context().newCDPSession(page);
   let capturing = true;
@@ -172,6 +173,11 @@ const createBrowserErrorAudit = async (page) => {
   });
   session.on('Network.requestWillBeSent', ({ requestId, request }) => {
     if (!capturing) return;
+    reads.delete(requestId);
+    if (request.method === 'GET' && new URL(request.url).pathname.startsWith('/api/')) {
+      if (reads.size >= sampleLimit) overflow = true;
+      else reads.set(requestId, { url: request.url, aborted: false });
+    }
     const key = selectionKey(request.url, request.method, request.postData);
     if (key) {
       if (!requests.has(requestId) && requests.size >= sampleLimit) {
@@ -182,6 +188,12 @@ const createBrowserErrorAudit = async (page) => {
         key, url: request.url, duplicate: requests.has(requestId),
       });
     }
+  });
+  session.on('Network.loadingFinished', ({ requestId }) => reads.delete(requestId));
+  session.on('Network.loadingFailed', ({ requestId, errorText }) => {
+    const read = reads.get(requestId);
+    if (read && errorText === 'net::ERR_ABORTED') read.aborted = true;
+    else reads.delete(requestId);
   });
   session.on('Network.responseReceived', ({ requestId, response }) => {
     if (!capturing) return;
@@ -200,10 +212,6 @@ const createBrowserErrorAudit = async (page) => {
   });
   session.on('Log.entryAdded', ({ entry }) => {
     if (!capturing || entry.level !== 'error') return;
-    if (
-      entry.source === 'network'
-      && entry.text === 'Failed to load resource: net::ERR_ABORTED'
-    ) return;
     const resource = /^Failed to load resource: the server responded with a status of (\d{3}) \(.*\)$/
       .exec(entry.text);
     recordBrowserError({
@@ -211,6 +219,7 @@ const createBrowserErrorAudit = async (page) => {
         .includes(entry.source) ? entry.source : 'browser',
       url: entry.url ?? '',
       requestId: entry.networkRequestId,
+      aborted: entry.text === 'Failed to load resource: net::ERR_ABORTED',
       status: resource ? Number(resource[1]) : null,
     });
   });
@@ -232,6 +241,11 @@ const createBrowserErrorAudit = async (page) => {
       handledLiveSelectionFailures.has(response.request())
     ));
     const consoleErrors = browserErrors.filter((error) => {
+      const read = reads.get(error.requestId);
+      if (error.source === 'network' && error.aborted && read?.aborted
+        && read.url === error.url && new URL(read.url).origin === new URL(page.url()).origin) {
+        return false;
+      }
       const request = requests.get(error.requestId);
       if (
         error.source !== 'network' || error.status !== 400

@@ -111,7 +111,7 @@ async function unitCases() {
   const apiRequestFailure = (pathname, method, failure) => ({
     url: () => `${origin}${pathname}`,
     method: () => method,
-    failure: () => failure,
+    failure: () => ({ errorText: failure }),
   });
   const failureCases = [
     ['/api/event/catalog', 'GET', 'net::ERR_ABORTED', false],
@@ -173,7 +173,24 @@ async function unitCases() {
       text: 'Failed to load resource: net::ERR_ABORTED',
       url: `${origin}/api/event/catalog`,
     },
-  }), 0, 0);
+  }), 1, 0);
+  for (const [method, route, errorText, expected] of [
+    ['GET', '/api/event', 'net::ERR_ABORTED', 0],
+    ['POST', '/api/event', 'net::ERR_ABORTED', 1],
+    ['GET', '/static/app.js', 'net::ERR_ABORTED', 1],
+    ['GET', '/api/event', 'net::ERR_CONNECTION_RESET', 1],
+  ]) {
+    await check(({ session }) => {
+      const requestId = 'canceled';
+      const url = `${origin}${route}`;
+      session.emit('Network.requestWillBeSent', { requestId, request: { url, method } });
+      session.emit('Log.entryAdded', { entry: {
+        level: 'error', source: 'network', text: 'Failed to load resource: net::ERR_ABORTED',
+        url, networkRequestId: requestId,
+      } });
+      session.emit('Network.loadingFailed', { requestId, errorText });
+    }, expected, 0);
+  }
   await check(({ session }) => {
     session.emit('Runtime.consoleAPICalled', { type: 'warning' });
     session.emit('Log.entryAdded', { entry: { level: 'warning' } });
@@ -232,6 +249,37 @@ async function browserCases() {
   const { chromium, expect } = require('../../../client/node_modules/@playwright/test');
   const browser = await chromium.launch({ headless: true });
   try {
+    const page = await browser.newPage();
+    try {
+      await page.route('http://fixture.invalid/**', route =>
+        route.fulfill({ contentType: 'text/html', body: '<title>Fixture</title>' }));
+      await page.goto(origin.replace('https:', 'http:'));
+      for (const [method, route, reason, expected] of [
+        ['GET', '/api/navigation', 'navigation', false],
+        ['POST', '/api/write', 'aborted', true],
+        ['GET', '/api/reset', 'connectionreset', true],
+        ['GET', '/static/app.js', 'aborted', false],
+      ]) {
+        const url = new URL(route, page.url()).href;
+        let started;
+        const pending = new Promise(resolve => { started = resolve; });
+        await page.route(url, intercepted => {
+          started();
+          if (reason !== 'navigation') return intercepted.abort(reason);
+        });
+        const failed = page.waitForEvent('requestfailed', { predicate: r => r.url() === url, timeout: 5000 });
+        await page.evaluate(([url, method]) => { void fetch(url, { method }).catch(() => {}); }, [url, method]);
+        await pending;
+        if (reason === 'navigation') await page.goto(new URL('/next', url).href);
+        const request = await failed;
+        assert.equal(request.failure().errorText,
+          reason === 'connectionreset' ? 'net::ERR_CONNECTION_RESET' : 'net::ERR_ABORTED');
+        assert.equal(load().shouldReportApiRequestFailure(request), expected);
+        cases += 1;
+      }
+    } finally {
+      await page.close();
+    }
     for (const scenario of [
       'stale', 'version', 'overlap', 'identical-overlap', 'console', 'worker',
       'server-error', 'unexpected-selection', 'invalid-status',
