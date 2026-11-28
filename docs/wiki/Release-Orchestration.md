@@ -37,7 +37,9 @@ every full-release stage, including GHCR validation, whose workflow stays
 active by policy and is never enabled or disabled.
 The activation browser journey treats only an explicitly reported
 `net::ERR_ABORTED` API GET as an expected navigation cancellation; failed API
-writes and other request failures remain release blockers.
+writes and other unexpected request failures remain release blockers. A
+matching browser network-log error is ignored only for the same request ID
+and URL after Chromium confirms the same-origin API read was aborted.
 Usage and exit codes are in the
 [agents README](https://github.com/vasilyevstan/betstan/blob/master/infra/azure/agents/README.md).
 
