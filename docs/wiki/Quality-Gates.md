@@ -21,6 +21,10 @@ flowchart LR
 
 ## Proportionate verification
 
+Before opening a routine PR, the branch guard compares the tree of the proposed merge to the current target tree. Different commit IDs alone do not justify a sync or promotion. Carry the last `master` promotion into the next real change for `dev`; if nothing changes, open nothing. See [the pre-open commands](https://github.com/vasilyevstan/betstan/blob/master/CONTRIBUTING.md#branch-flow).
+
+This prevents routine PRs in the documented creation flow, not manually opened PRs at the server. An equal-tree deny at merge would also block [[Infrastructure|governed recovery]] when it needs a fresh control generation: the trusted publisher cannot establish from a reclaim result alone that the next generation is necessary and unused for both PR legs. Recovery keeps its existing exact-source checks; a label or PR description is not an exception.
+
 Ordinary bounded, reversible changes use relevant existing tests, inspection,
 or build checks. Documentation-only work normally needs applicable
 documentation checks, not application or infrastructure suites. Changes to
