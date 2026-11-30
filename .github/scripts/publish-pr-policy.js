@@ -5102,6 +5102,9 @@ async function qualityDecision({
       description: `PR #${pull.number} quality workflow did not succeed`,
       targetUrl: run.html_url,
       reason: `quality workflow conclusion is ${run.conclusion}`,
+      ...(run.conclusion === "failure" && transition.version === 4 && !authorization && !trust.inheritance && {
+        reportedSource: [transition.statusId, transition.transitionAt, qualityWorkflowRunEvidence(run)],
+      }),
     };
   }
 
@@ -5164,6 +5167,173 @@ function statusTargets(pull) {
   return pull.baseRef === "master"
     ? [pull.headSha, pull.mergeSha]
     : [pull.mergeSha];
+}
+
+function sourceFailureKey(controlSha, pull, quality, branchIds, qualityIds) {
+  const targets = statusTargets(pull);
+  if (!quality.reportedSource || !/^[0-9a-f]{40}$/.test(controlSha ?? "") ||
+      [branchIds, qualityIds].some(ids => ids.length !== targets.length ||
+        ids.some(id => !Number.isSafeInteger(id) || id < 1))) return null;
+  return fingerprint(JSON.stringify([controlSha, pull.number, pull.headRepository, pull.headRef,
+    pull.headSha, pull.baseRef, pull.baseSha, pull.mergeSha, pull.labelsFingerprint,
+    quality.reportedSource, branchIds, qualityIds]));
+}
+
+async function latestSourceFailureKey({
+  github, owner, repo, pull, branch, quality, controlSha,
+}) {
+  if (!branch.allowed || quality.state !== "failure" || !quality.reportedSource) return null;
+  const branchIds = [], qualityIds = [];
+  for (const sha of statusTargets(pull)) {
+    const statuses = await listCommitStatuses(github, owner, repo, sha);
+    const latest = context => statuses.find(status => status.context === `${context}/${pull.baseRef}`);
+    const branchStatus = latest(BRANCH_CONTEXT_PREFIX);
+    const qualityStatus = latest(QUALITY_CONTEXT_PREFIX);
+    if (branchStatus?.state !== "success" ||
+        branchStatus.description !== `PR #${pull.number}: ${branch.description}` ||
+        branchStatus.creator?.id !== GITHUB_ACTIONS_BOT.id ||
+        branchStatus.creator?.login !== GITHUB_ACTIONS_BOT.login ||
+        branchStatus.creator?.type !== GITHUB_ACTIONS_BOT.type ||
+        qualityStatus?.state !== "failure" ||
+        qualityStatus.description !== `PR #${pull.number} quality workflow did not succeed` ||
+        qualityStatus.target_url !== quality.targetUrl ||
+        qualityStatus.creator?.id !== GITHUB_ACTIONS_BOT.id ||
+        qualityStatus.creator?.login !== GITHUB_ACTIONS_BOT.login ||
+        qualityStatus.creator?.type !== GITHUB_ACTIONS_BOT.type) return null;
+    branchIds.push(branchStatus.id);
+    qualityIds.push(qualityStatus.id);
+  }
+  return sourceFailureKey(controlSha, pull, quality, branchIds, qualityIds);
+}
+
+async function reportedLabelFailure({ github, context, controlSha }) {
+  if (context.eventName !== "pull_request_target" ||
+      !["labeled", "unlabeled"].includes(context.payload.action) ||
+      !INFORMATIONAL_CONTEXT_LABEL_PATTERN.test(context.payload.label?.name || "")) return null;
+  const { owner, repo } = context.repo;
+  const pull = await getCurrentPull(
+    github, owner, repo, context.payload.pull_request.number,
+    eventPullIdentity(context.payload.pull_request),
+  );
+  const branch = branchDecision(pull, `${owner}/${repo}`);
+  if (pull.baseRef !== "dev") return null;
+  const getProtocol = async () => qualityProtocol((await github.rest.repos.getBranch({
+    owner, repo, branch: pull.baseRef,
+  })).data, pull.baseRef);
+  if (!branch.allowed || await getProtocol() !== "legacy" ||
+      await getBranchSha(github, owner, repo, "master") !== controlSha) return null;
+  const policyRunUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+  const quality = await qualityDecision({
+    github, owner, repo, pull, candidateRun: null, fallbackUrl: policyRunUrl,
+    workflowAuthorizations: TRUSTED_WORKFLOW_BLOB_AUTHORIZATIONS,
+    coverageAuthorizations: TRUSTED_COVERAGE_ASSET_AUTHORIZATIONS,
+    serverUrl: context.serverUrl, receiptBudget: createReceiptBudget(),
+  });
+  const key = await latestSourceFailureKey({
+    github, owner, repo, pull, branch, quality, controlSha,
+  });
+  if (!key) return null;
+  const { data: workflow } = await github.rest.actions.getWorkflow({
+    owner, repo, workflow_id: BRANCH_WORKFLOW,
+  });
+  if (!Number.isSafeInteger(workflow.id) || workflow.id < 1 ||
+      workflow.path !== BRANCH_WORKFLOW_PATH) return null;
+  const checkRuns = [];
+  let totalCount = null;
+  for (let page = 1; page <= 10; page += 1) {
+    const { data } = await github.rest.checks.listForRef({
+      owner, repo, ref: pull.headSha, filter: "all", per_page: 100, page,
+    });
+    if (!Array.isArray(data.check_runs) || !Number.isSafeInteger(data.total_count) ||
+        data.total_count < 0 || data.total_count > 1000 || data.check_runs.length > 100 ||
+        (totalCount !== null && totalCount !== data.total_count)) {
+      throw new Error("native publisher check inventory is incomplete");
+    }
+    totalCount = data.total_count;
+    checkRuns.push(...data.check_runs);
+    if (data.check_runs.length < 100) {
+      if (checkRuns.length !== totalCount) throw new Error("native publisher check inventory changed");
+      break;
+    }
+  }
+  if (totalCount === null || checkRuns.length !== totalCount) {
+    throw new Error("native publisher check inventory exceeds safe pagination");
+  }
+  const prior = checkRuns
+    .filter(check => check.name === "publish-current-pr-snapshot" &&
+      check.head_sha === pull.headSha)
+    .sort((a, b) => b.id - a.id)[0];
+  if (!prior || !Number.isSafeInteger(prior.id) || prior.app?.id !== 15368 ||
+      prior.app?.slug !== "github-actions" ||
+      prior.status !== "completed" || prior.conclusion !== "failure") return null;
+  const details = new RegExp(
+    `^${context.serverUrl.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/${owner}/${repo}/actions/runs/([1-9][0-9]*)/job/([1-9][0-9]*)$`,
+  ).exec(prior.details_url ?? "");
+  if (!details || Number(details[2]) !== prior.id || !prior.check_suite?.id) return null;
+  const runId = Number(details[1]);
+  const { data: previousRun } = await github.rest.actions.getWorkflowRun({ owner, repo, run_id: runId });
+  let sourceRunId;
+  try {
+    sourceRunId = JSON.parse(quality.reportedSource[2])[0];
+  } catch {
+    return null;
+  }
+  if (previousRun.id !== runId || previousRun.workflow_id !== workflow.id ||
+      previousRun.path !== BRANCH_WORKFLOW_PATH || previousRun.repository?.full_name !== `${owner}/${repo}` ||
+      previousRun.html_url !== `${context.serverUrl}/${owner}/${repo}/actions/runs/${runId}` ||
+      !Number.isSafeInteger(previousRun.run_attempt) || previousRun.run_attempt < 1 ||
+      previousRun.head_sha !== pull.headSha || previousRun.status !== "completed" ||
+      previousRun.conclusion !== prior.conclusion || previousRun.check_suite_id !== prior.check_suite.id ||
+      !["pull_request_target", "workflow_run"].includes(previousRun.event) ||
+      (previousRun.event === "pull_request_target" &&
+        previousRun.display_title !== `branch-policy PR ${pull.number}`) ||
+      (previousRun.event === "workflow_run" &&
+        previousRun.display_title !== `branch-policy PR ${sourceRunId}`)) return null;
+  const { data: previousJobs } = await github.rest.actions.listJobsForWorkflowRunAttempt({
+    owner, repo, run_id: runId, attempt_number: previousRun.run_attempt, page: 1, per_page: 100,
+  });
+  if (!Array.isArray(previousJobs.jobs) || previousJobs.jobs.length !== previousJobs.total_count ||
+      ![1, 2].includes(previousJobs.total_count)) return null;
+  const previous = previousJobs.jobs.filter(job => job.id === prior.id);
+  if (previous.length !== 1) return null;
+  const [job] = previous;
+  assertWorkflowJobInventoryEntry(job, previousRun);
+  const auxiliaryJobs = previousJobs.jobs.filter(candidate => candidate.id !== prior.id);
+  if (auxiliaryJobs.some(candidate => candidate.name !== "classify-previous-source-failure") ||
+      auxiliaryJobs.length > 1 ||
+      auxiliaryJobs.some(candidate => {
+        assertWorkflowJobInventoryEntry(candidate, previousRun);
+        return candidate.status !== "completed" ||
+          !["success", "skipped"].includes(candidate.conclusion);
+      })) return null;
+  const failedSteps = job.steps?.filter(step => step.conclusion === "failure") ?? [];
+  const reportStep = job.steps?.find(step => step.name === `Record exact quality failure evidence ${key}`);
+  if (job.name !== "publish-current-pr-snapshot" || job.conclusion !== prior.conclusion ||
+      reportStep?.conclusion !== "success" ||
+      (job.conclusion === "failure" &&
+        (failedSteps.length !== 1 || failedSteps[0].name !== "Publish PR-bound policy and quality statuses")) ||
+      (job.conclusion === "success" && failedSteps.length !== 0)) return null;
+
+  const currentPull = await getCurrentPull(github, owner, repo, pull.number, pull);
+  const currentQuality = await qualityDecision({
+    github, owner, repo, pull: currentPull, candidateRun: null, fallbackUrl: policyRunUrl,
+    workflowAuthorizations: TRUSTED_WORKFLOW_BLOB_AUTHORIZATIONS,
+    coverageAuthorizations: TRUSTED_COVERAGE_ASSET_AUTHORIZATIONS,
+    serverUrl: context.serverUrl,
+    receiptBudget: createReceiptBudget(),
+  });
+  const currentBranch = branchDecision(currentPull, `${owner}/${repo}`);
+  if (await latestSourceFailureKey({
+    github, owner, repo, pull: currentPull, branch: currentBranch, quality: currentQuality, controlSha,
+  }) !== key || await getBranchSha(github, owner, repo, "master") !== controlSha ||
+      qualityProtocol((await github.rest.repos.getBranch({
+        owner, repo, branch: currentPull.baseRef,
+      })).data, currentPull.baseRef) !== "legacy") return null;
+  return {
+    key,
+    publisherUrl: previousRun.html_url,
+    producerUrl: currentQuality.targetUrl,
+  };
 }
 
 async function assertCurrentPullSnapshot(
@@ -5296,7 +5466,9 @@ async function publishPrPolicy(arguments_) {
   } else {
     throw new Error("Unsupported quality publication event");
   }
-  for (const number of [...new Set(numbers)]) {
+  let publicationResult;
+  const uniqueNumbers = [...new Set(numbers)];
+  for (const number of uniqueNumbers) {
     if (!Number.isSafeInteger(number) || number < 1) throw new Error("Invalid publication PR number");
     const { data: pull } = await github.rest.pulls.get({ ...context.repo, pull_number: number });
     if (pull.state === "closed") {
@@ -5324,7 +5496,9 @@ async function publishPrPolicy(arguments_) {
           },
         },
       ) : context;
-      await publishLegacyPrPolicy({ ...arguments_, context: legacyContext, expectedPublication });
+      publicationResult = await publishLegacyPrPolicy({
+        ...arguments_, context: legacyContext, expectedPublication,
+      });
     }
     try {
       if (await readProtocol() !== protocol) {
@@ -5339,6 +5513,12 @@ async function publishPrPolicy(arguments_) {
       throw error;
     }
   }
+  if (uniqueNumbers.length === 1) return publicationResult;
+}
+
+async function confirmReportedLabelFailure(arguments_) {
+  const proof = await reportedLabelFailure(arguments_);
+  return proof?.key === arguments_.expectedKey ? proof : null;
 }
 
 function fullRunPullNumbers(run) {
@@ -5566,6 +5746,7 @@ async function publishLegacyPrPolicy({
   github,
   context,
   core,
+  controlSha,
   workflowAuthorizations = TRUSTED_WORKFLOW_BLOB_AUTHORIZATIONS,
   coverageAuthorizations = TRUSTED_COVERAGE_ASSET_AUTHORIZATIONS,
   authorizationNow,
@@ -5662,6 +5843,7 @@ async function publishLegacyPrPolicy({
   }
 
   let failed = false;
+  let reportKey = null;
   for (const item of work) {
     const pull = await getCurrentPull(
       github,
@@ -6106,15 +6288,23 @@ async function publishLegacyPrPolicy({
         `branch_published=${context.eventName !== "workflow_run"} ` +
         `quality=${quality.state} reason=${quality.reason}`,
     );
+    if (controlSha && quality.state === "failure") {
+      reportKey = await latestSourceFailureKey({
+        github, owner, repo, pull, branch, quality, controlSha,
+      }) ?? reportKey;
+    }
     failed ||= !branch.allowed || quality.state === "failure";
   }
 
   if (failed) {
     core.setFailed("Current pull request snapshot did not satisfy every gate");
   }
+  return reportKey ? { reportKey } : undefined;
 };
 
 module.exports = publishPrPolicy;
+module.exports.classifyReportedLabelFailure = reportedLabelFailure;
+module.exports.confirmReportedLabelFailure = confirmReportedLabelFailure;
 module.exports.publishLegacy = publishLegacyPrPolicy;
 module.exports.qualityProtocol = qualityProtocol;
 module.exports.latestFullQualityRun = latestFullQualityRun;
