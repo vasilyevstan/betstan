@@ -25,14 +25,65 @@ concurrency:
   queue: max
 
 jobs:
-  publish-current-pr-snapshot:
-    name: publish-current-pr-snapshot
+  classify-previous-source-failure:
+    name: classify-previous-source-failure
     if: >
-      github.event_name == 'pull_request_target' ||
-      github.event_name == 'workflow_dispatch' ||
-      github.event.workflow_run.event == 'pull_request' ||
-      github.event.workflow_run.event == 'pull_request_target' ||
-      github.event.workflow_run.event == 'workflow_dispatch'
+      github.event_name == 'pull_request_target' &&
+      (github.event.action == 'labeled' || github.event.action == 'unlabeled') &&
+      (startsWith(github.event.label.name, 'session:') || startsWith(github.event.label.name, 'feature:'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      attestations: read
+      checks: read
+      contents: read
+      issues: read
+      pull-requests: read
+      statuses: read
+    outputs:
+      report_key: ${{ steps.classify.outputs.report_key }}
+      publisher_url: ${{ steps.classify.outputs.publisher_url }}
+      producer_url: ${{ steps.classify.outputs.producer_url }}
+      control_sha: ${{ steps.classify.outputs.control_sha }}
+    steps:
+      - name: Checkout trusted policy code
+        id: checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Classify exact prior source failure
+        id: classify
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          POLICY_SHA: ${{ steps.checkout.outputs.commit }}
+        with:
+          script: |
+            const publishPolicy = require("./.github/scripts/publish-pr-policy.js");
+            const proof = await publishPolicy.classifyReportedLabelFailure({
+              github, context, controlSha: process.env.POLICY_SHA,
+            });
+            if (proof) {
+              core.setOutput("report_key", proof.key);
+              core.setOutput("publisher_url", proof.publisherUrl);
+              core.setOutput("producer_url", proof.producerUrl);
+              core.setOutput("control_sha", process.env.POLICY_SHA);
+            }
+
+  publish-current-pr-snapshot:
+    name: ${{ needs.classify-previous-source-failure.result == 'success' && needs.classify-previous-source-failure.outputs.report_key != '' && 'Previously reported source failure' || 'publish-current-pr-snapshot' }}
+    needs: [classify-previous-source-failure]
+    if: >
+      always() &&
+      !cancelled() &&
+      (github.event_name == 'pull_request_target' ||
+       github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'workflow_run' &&
+         (github.event.workflow_run.event == 'pull_request' ||
+          github.event.workflow_run.event == 'pull_request_target' ||
+          github.event.workflow_run.event == 'workflow_dispatch')))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -42,18 +93,57 @@ jobs:
       issues: read
       pull-requests: read
       statuses: write
+      checks: read
     steps:
       - name: Checkout trusted policy code
+        id: checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
-      - name: Publish PR-bound policy and quality statuses
+      - name: Confirm exact prior source failure
+        id: confirm-repeat
+        if: needs.classify-previous-source-failure.result == 'success' && needs.classify-previous-source-failure.outputs.report_key != ''
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         env:
           GH_TOKEN: ${{ github.token }}
+          EXPECTED_REPORT_KEY: ${{ needs.classify-previous-source-failure.outputs.report_key }}
+          EXPECTED_CONTROL_SHA: ${{ needs.classify-previous-source-failure.outputs.control_sha }}
         with:
           script: |
             const publishPolicy = require("./.github/scripts/publish-pr-policy.js");
-            await publishPolicy({ github, context, core });
+            let proof;
+            try {
+              proof = await publishPolicy.confirmReportedLabelFailure({
+                github, context, controlSha: process.env.EXPECTED_CONTROL_SHA,
+                expectedKey: process.env.EXPECTED_REPORT_KEY,
+              });
+            } catch (error) {
+              core.warning(`Prior-failure proof could not be revalidated; failing closed: ${error.message}`);
+            }
+            if (proof) {
+              core.info(`Exact repeat of ${proof.key}; original failure: ${proof.publisherUrl}; producer: ${proof.producerUrl}`);
+              await core.summary
+                .addHeading("Previously reported source failure", 3)
+                .addLink("Original publisher failure", proof.publisherUrl)
+                .addLink("Failed quality producer", proof.producerUrl)
+                .write();
+              return;
+            }
+            core.setFailed("Prior-failure proof changed or was incomplete; refusing to publish under the non-required check name. The original required failure remains authoritative.");
+      - name: Publish PR-bound policy and quality statuses
+        id: publish
+        if: needs.classify-previous-source-failure.result != 'success' || needs.classify-previous-source-failure.outputs.report_key == ''
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+          POLICY_SHA: ${{ steps.checkout.outputs.commit }}
+        with:
+          script: |
+            const publishPolicy = require("./.github/scripts/publish-pr-policy.js");
+            const result = await publishPolicy({ github, context, core, controlSha: process.env.POLICY_SHA });
+            if (result?.reportKey) core.setOutput("reported", result.reportKey);
+      - name: Record exact quality failure evidence ${{ steps.publish.outputs.reported || steps.confirm-repeat.outputs.reported }}
+        if: always() && (steps.publish.outputs.reported != '' || steps.confirm-repeat.outputs.reported != '')
+        run: echo 'The current required quality status remains authoritative.'
