@@ -667,6 +667,11 @@ async function execute({
   statusRead,
   beforeStatusWrite,
   statusWriteResponse,
+  controlSha,
+  checkRuns = [],
+  classifyOnly = false,
+  confirmOnly = false,
+  expectedKey,
   receiptIO,
 } = {}) {
   const statuses = statusSink || [];
@@ -896,6 +901,18 @@ async function execute({
           };
         },
       },
+      checks: {
+        listForRef: async ({ ref, filter, per_page: perPage, page }) => {
+          assert.equal(ref, currentPull.head.sha);
+          assert.equal(filter, "all");
+          return {
+            data: {
+              total_count: checkRuns.length,
+              check_runs: checkRuns.slice((page - 1) * perPage, page * perPage),
+            },
+          };
+        },
+      },
       actions: {
         getWorkflow: async ({ workflow_id: workflowId }) => ({
           data:
@@ -1047,8 +1064,19 @@ async function execute({
   if (coverageAuthorizations !== undefined) {
     policyArguments.coverageAuthorizations = coverageAuthorizations;
   }
-  await (currentProtocol ? publishPrPolicy : publishPrPolicy.publishLegacy)(policyArguments);
-  return { statuses, messages };
+  if (controlSha !== undefined) policyArguments.controlSha = controlSha;
+  let policyResult;
+  if (classifyOnly) {
+    policyResult = await publishPrPolicy.classifyReportedLabelFailure(policyArguments);
+  } else if (confirmOnly) {
+    policyResult = await publishPrPolicy.confirmReportedLabelFailure({
+      ...policyArguments,
+      expectedKey,
+    });
+  } else {
+    policyResult = await (currentProtocol ? publishPrPolicy : publishPrPolicy.publishLegacy)(policyArguments);
+  }
+  return { statuses, messages, policyResult };
 }
 
 async function testReceiptReadback() {
@@ -8424,6 +8452,217 @@ async function main() {
     path.join(__dirname, "../workflows/branch-policy.yml"),
     "utf8",
   );
+  const dedupPull = pull({
+    head: {
+      ref: "feature/deduplicate-policy-report",
+      sha: HEAD_SHA,
+      repo: { full_name: "example/repo" },
+    },
+    base: { ref: "dev", sha: BASE_SHA },
+  });
+  const failedQualityRun = workflowRun({
+    id: 102,
+    conclusion: "failure",
+  });
+  const dedupTransition = qualityTransitionStatus({
+    context: "trusted-quality-transition/dev",
+    description: transitionDescription({ version: 4 }),
+    target_url: workflowRunUrl(501),
+  });
+  const statusLedger = { [MERGE_SHA]: [dedupTransition] };
+  const firstFailure = await execute({
+    currentPull: dedupPull,
+    eventPull: dedupPull,
+    eventName: "pull_request_target",
+    eventAction: "edited",
+    run: failedQualityRun,
+    listedRuns: [failedQualityRun],
+    workflowRunsByHeadSha: { [HEAD_SHA]: [failedQualityRun] },
+    workflowRunsById: {
+      501: policyRun({
+        id: 501,
+        pull: dedupPull,
+        event: "pull_request_target",
+        createdAt: "2026-09-02T09:15:00.000Z",
+      }),
+    },
+    transitionStatuses: [dedupTransition],
+    commitStatusesByRef: statusLedger,
+    branchShas: { master: BASE_SHA, dev: BASE_SHA },
+    controlSha: BASE_SHA,
+  });
+  assert.match(firstFailure.policyResult?.reportKey ?? "", /^[0-9a-f]{32}$/);
+  assert(firstFailure.statuses.some(({ context, state }) =>
+    context === "pr-quality-gates/dev" && state === "failure",
+  ));
+
+  const repeatPull = pull({
+    ...dedupPull,
+    updated_at: "2026-09-02T11:00:00.000Z",
+    labels: [{ name: "session:deduplicate-policy-report" }],
+  });
+  const priorPublisherRun = {
+    id: 701,
+    workflow_id: 201,
+    path: ".github/workflows/branch-policy.yml",
+    event: "pull_request_target",
+    display_title: "branch-policy PR 63",
+    repository: { full_name: "example/repo" },
+    pull_requests: [{
+      number: 63,
+      head: { sha: HEAD_SHA },
+      base: { sha: BASE_SHA },
+    }],
+    head_sha: HEAD_SHA,
+    run_attempt: 1,
+    check_suite_id: 9001,
+    html_url: workflowRunUrl(701),
+    created_at: "2026-09-02T11:01:00.000Z",
+    status: "completed",
+    conclusion: "failure",
+  };
+  const priorJob = {
+    id: 800,
+    run_id: priorPublisherRun.id,
+    run_attempt: priorPublisherRun.run_attempt,
+    head_sha: HEAD_SHA,
+    name: "publish-current-pr-snapshot",
+    status: "completed",
+    conclusion: "failure",
+    steps: [
+      { name: "Publish PR-bound policy and quality statuses", conclusion: "failure" },
+      {
+        name: `Record exact quality failure evidence ${firstFailure.policyResult.reportKey}`,
+        conclusion: "success",
+      },
+    ],
+  };
+  const priorClassifierJob = {
+    id: 799,
+    run_id: priorPublisherRun.id,
+    run_attempt: priorPublisherRun.run_attempt,
+    head_sha: HEAD_SHA,
+    name: "classify-previous-source-failure",
+    status: "completed",
+    conclusion: "success",
+    steps: [],
+  };
+  const priorCheck = {
+    id: priorJob.id,
+    name: "publish-current-pr-snapshot",
+    head_sha: HEAD_SHA,
+    app: { id: 15368, slug: "github-actions" },
+    status: "completed",
+    conclusion: "failure",
+    details_url: `${workflowRunUrl(priorPublisherRun.id)}/job/${priorJob.id}`,
+    check_suite: { id: priorPublisherRun.check_suite_id },
+  };
+  const repeatOptions = {
+    currentPull: repeatPull,
+    eventPull: repeatPull,
+    eventName: "pull_request_target",
+    eventAction: "labeled",
+    eventLabelName: "session:deduplicate-policy-report",
+    run: failedQualityRun,
+    listedRuns: [failedQualityRun],
+    workflowRunsByHeadSha: { [HEAD_SHA]: [failedQualityRun] },
+    workflowRunsById: {
+      501: {
+        ...policyRun({
+          id: 501,
+          pull: repeatPull,
+          event: "pull_request_target",
+          createdAt: "2026-09-02T09:15:00.000Z",
+        }),
+      },
+      [priorPublisherRun.id]: priorPublisherRun,
+    },
+    workflowJobsByRunId: { [priorPublisherRun.id]: [priorJob, priorClassifierJob] },
+    transitionStatuses: [dedupTransition],
+    commitStatusesByRef: statusLedger,
+    branchShas: { master: BASE_SHA, dev: BASE_SHA },
+    controlSha: BASE_SHA,
+    checkRuns: [priorCheck],
+  };
+  const exactRepeat = await execute({ ...repeatOptions, classifyOnly: true });
+  assert.equal(exactRepeat.policyResult?.key, firstFailure.policyResult.reportKey);
+  assert.equal(exactRepeat.statuses.length, 0, "classification must not publish commit statuses");
+  assert.equal(exactRepeat.policyResult.publisherUrl, priorPublisherRun.html_url);
+  assert.equal(exactRepeat.policyResult.producerUrl, failedQualityRun.html_url);
+  const chainedRepeat = await execute({ ...repeatOptions, classifyOnly: true });
+  assert.equal(chainedRepeat.policyResult?.key, firstFailure.policyResult.reportKey);
+  const confirmedRepeat = await execute({
+    ...repeatOptions,
+    confirmOnly: true,
+    expectedKey: firstFailure.policyResult.reportKey,
+  });
+  assert.equal(confirmedRepeat.policyResult?.key, firstFailure.policyResult.reportKey);
+
+  const staleStatusLedger = {
+    [MERGE_SHA]: [{
+      id: 9999,
+      context: "pr-quality-gates/dev",
+      state: "failure",
+      description: "PR #63 quality workflow did not succeed",
+      target_url: failedQualityRun.html_url,
+      created_at: "2026-09-02T11:02:00.000Z",
+      creator: ACTIONS_BOT,
+    }, ...statusLedger[MERGE_SHA]],
+  };
+  const changedStatus = await execute({
+    ...repeatOptions,
+    classifyOnly: true,
+    commitStatusesByRef: staleStatusLedger,
+  });
+  assert.equal(changedStatus.policyResult, null, "changed scoped status must not be deduplicated");
+  const staleConfirmation = await execute({
+    ...repeatOptions,
+    confirmOnly: true,
+    expectedKey: firstFailure.policyResult.reportKey,
+    commitStatusesByRef: staleStatusLedger,
+  });
+  assert.equal(staleConfirmation.policyResult, null, "reporting boundary must revalidate scoped statuses");
+  const changedAttempt = await execute({
+    ...repeatOptions,
+    classifyOnly: true,
+    workflowRunsByHeadSha: {
+      [HEAD_SHA]: [{
+        ...failedQualityRun,
+        run_attempt: 2,
+        run_started_at: "2026-09-02T10:00:02.000Z",
+        updated_at: "2026-09-02T10:05:01.000Z",
+      }],
+    },
+  });
+  assert.equal(changedAttempt.policyResult, null, "different producer attempt must not be deduplicated");
+  const newerCheck = await execute({
+    ...repeatOptions,
+    classifyOnly: true,
+    checkRuns: [
+      priorCheck,
+      {
+        ...priorCheck,
+        id: 801,
+        status: "completed",
+        conclusion: "success",
+        details_url: `${workflowRunUrl(702)}/job/801`,
+        check_suite: { id: 9002 },
+      },
+    ],
+  });
+  assert.equal(newerCheck.policyResult, null, "a newer same-name check invalidates the first failure");
+  const failedClassifierJob = await execute({
+    ...repeatOptions,
+    classifyOnly: true,
+    workflowJobsByRunId: {
+      [priorPublisherRun.id]: [
+        priorJob,
+        { ...priorClassifierJob, conclusion: "failure" },
+      ],
+    },
+  });
+  assert.equal(failedClassifierJob.policyResult, null, "an auxiliary classifier failure is not suppressed");
+
   assert.match(
     branchPolicy,
     /concurrency:\s*\n\s*group: trusted-branch-policy-publisher-\$\{\{ github\.event\.workflow_run\.pull_requests\[0\]\.number && format\('source-quality PR \{0\}', github\.event\.workflow_run\.pull_requests\[0\]\.number\) \|\| github\.event\.workflow_run\.display_title \|\| format\('source-quality PR \{0\}', github\.event\.pull_request\.number \|\| inputs\.pr_number\) \}\}\s*\n\s*cancel-in-progress: false/,
@@ -8432,6 +8671,13 @@ async function main() {
     branchPolicy,
     /types:\s*\[opened, synchronize, reopened, edited, ready_for_review, labeled, unlabeled\]/,
   );
+  assert.match(branchPolicy, /needs\.classify-previous-source-failure\.outputs\.report_key/);
+  assert.match(branchPolicy, /'Previously reported source failure'/);
+  assert.match(branchPolicy, /confirmReportedLabelFailure/);
+  assert.match(branchPolicy, /refusing to publish under the non-required check name/);
+  assert.match(branchPolicy, /checks: read/);
+  assert.match(branchPolicy, /id: publish/);
+  assert.match(branchPolicy, /steps\.confirm-repeat\.outputs\.reported/);
   assert.match(
     branchPolicy,
     /permissions:\s*\n\s*actions: read\s*\n\s*attestations: read\s*\n\s*contents: read\s*\n\s*issues: read\s*\n\s*pull-requests: read\s*\n\s*statuses: write/,

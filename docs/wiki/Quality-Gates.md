@@ -455,6 +455,18 @@ replayed `opened`, a label event, or a manual refresh cannot create a
 superseding transition. Current or higher-cutoff failed origins,
 non-completed runs, and unknown, neutral, or skipped results remain unusable.
 
+Repeated informational `session:` or `feature:` label notifications on `dev`
+may be reported under a separate, non-required check only when the latest
+required publisher check records the same failed v4 source-quality run and
+attempt, and the current PR snapshot, control revision, and scoped status
+identities still match. The original `publish-current-pr-snapshot` failure
+remains red and merge-blocking; the repeat report links to that failure and its
+producer. If the initial classifier cannot prove a repeat, the required
+publisher runs normally. If the proof changes at the reporting boundary, the
+non-required reporter fails closed without writing statuses; the original
+required failure remains authoritative. Other label events and distinct
+failures are never coalesced.
+
 Credential boundaries, trusted status sources, exact snapshot targets and
 one-use receipts remain unchanged. Existing v3 markers retain their parsing,
 label-ledger authority, revocation tombstones and label/timestamp freshness:
