@@ -8,10 +8,22 @@ Never commit or push directly to `dev` or `master`, and never rewrite or force-p
 
 1. Integrate feature, fix and operations branches into `dev` by pull request.
 2. Promote to `master` only by an up-to-date PR from `dev`; other PRs into `master` are forbidden.
-3. Use ancestry-preserving merges. After a promotion, merge `origin/master` into the next `dev`-bound branch (a standalone sync PR only when nothing else precedes the next promotion).
+3. Use ancestry-preserving merges. Carry `origin/master` into the next **real** `dev`-bound change, including one already open. Do not open a routine ancestry-only PR or empty promotion, or add a dummy edit to create a diff.
 4. Exact-SHA CI is required: every required status must pass on the exact head and current tested merge snapshot; skipped, stale or pending checks are not success. `pr-merge-safety-stan.sh` decides, not GitHub's mergeable state. Read live protection for the required check names.
 
 Preserve unrelated tracked, staged and untracked work.
+
+Before opening a routine PR, fetch the protected tracking refs and run the guard on the exact branch you are submitting. For example, from a same-repository topic branch, after incorporating current `origin/master`:
+
+```bash
+git fetch origin refs/heads/dev:refs/remotes/origin/dev refs/heads/master:refs/remotes/origin/master &&
+  head=$(git branch --show-current) &&
+  BASE_REF=dev HEAD_REF="$head" ./infra/azure/agents/branch-policy-guard-stan.sh --before-open &&
+  git push origin "HEAD:refs/heads/$head" &&
+  gh pr create --base dev --head "$head"
+```
+
+For a promotion, check out the fetched `dev` tip and use `BASE_REF=master HEAD_REF=dev REPOSITORY=vasilyevstan/betstan` with the same guard before opening `dev` into `master`. A conflict, missing ref, stale ancestry or unchanged proposed merge tree stops routine creation. This is a **pre-open** guard, not a server-side veto. A governed recovery that requires a fresh control generation follows the [recovery runbook](docs/wiki/Infrastructure.md); an earlier reclaim, PR label or approval alone is not evidence that another generation is required. Existing protected merge and release checks still apply.
 
 ### Concurrent feature delivery
 

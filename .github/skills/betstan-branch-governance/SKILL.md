@@ -10,7 +10,7 @@ Use for branches, commits, pushes, PRs, CI gates, merges and production dispatch
 ## Required flow
 
 - Never commit or push directly to `dev` or `master`, or rewrite their history. Work enters `dev` by focused PR; only an up-to-date `dev` PR may target `master`.
-- Use ancestry-preserving merges. After a promotion, merge `origin/master` into the next `dev`-bound branch (or a standalone sync PR when nothing else precedes the next promotion) so the next promotion head contains it.
+- Use ancestry-preserving merges. Carry `origin/master` into the next real `dev`-bound branch, including an open one. Fetch protected refs and require `branch-policy-guard-stan.sh --before-open` on the intended head before routine PR creation (see CONTRIBUTING). No tree change means no routine PR or promotion. Governed fresh-generation recovery stays separate; the local guard is not a protected merge veto.
 - Require every strict, app-bound required status of the target branch on the current head, and the trusted base-scoped statuses on the unique current merge snapshot for `dev` and `master` alike; GitHub's clean merge state is not proof (currently `dev`: `publish-current-pr-snapshot`, `pr-quality-gates`, `oci-validate`; `master`: `branch-policy/master`, `pr-quality-gates/master`, `oci-validate`). Read live protection; this list is not authority.
 - PR body follows the [template](../../pull_request_template.md); add `session:`/`feature:` labels with `pr-context-labels-stan.sh` (informational only).
 - CLI-created, CLI-owned PRs (`copilot-cli-managed`) progress automatically via canonical helpers when gates pass. Every other PR needs `APPROVED_SHA` equal to its head; human promotions also `APPROVED_WORKFLOWS`.
