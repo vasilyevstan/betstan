@@ -1,7 +1,10 @@
+import { createHash } from "crypto";
 import { marketRevision, TennisMarketBet } from "../market/MarketBet";
-import { marketKey, marketObject, MarketValidationError } from "../market/MarketRules";
+import { marketKey, marketObject, marketText, MarketValidationError } from "../market/MarketRules";
 import { IEventOddsSelectedEvent } from "./IEventOddsSelectedEvent";
 import { IPlaceBetEvent, SlipRow } from "./IPlaceBetEvent";
+import { ISettleSlipRowEvent } from "./ISettleSlipRowEvent";
+import { LiveSettlementReason } from "./status/LiveSettlementReason";
 import { BetKind } from "./status/BetKind";
 import { ResultingStatus } from "./status/ResultingStatus";
 import {
@@ -28,8 +31,78 @@ export type SportOddsSelectedEvent = Omit<IEventOddsSelectedEvent, "data"> & {
   data: (IEventOddsSelectedEvent["data"] & { sport?: "FOOTBALL" }) | TennisRow<IEventOddsSelectedEvent["data"]>;
 };
 export type SportPlaceBetEvent = Omit<IPlaceBetEvent, "data"> & {
-  data: Omit<IPlaceBetEvent["data"], "rows"> & { rows: SportSlipRow[] };
+  data: Omit<IPlaceBetEvent["data"], "rows"> & { rows: SportSlipRow[]; submittedAt?: string; placementAttemptId?: string };
 };
+export type TennisSettlementReason = TennisLiveSettlement["settlementReason"] | LiveSettlementReason.ACCUMULATOR_SETTLED;
+export interface ITennisSettleSlipRowEvent extends Omit<ISettleSlipRowEvent, "data"> {
+  data: Omit<ISettleSlipRowEvent["data"], "marketType" | "settlementReason" | "winningSide"> & {
+    sport: "TENNIS"; eventId: string; oddsId: string; productId: string;
+    marketType?: TennisLiveMarketType; settlementReason: TennisSettlementReason;
+    productType?: TennisProductType; outcomeKey?: TennisOutcome; quoteId?: string;
+  };
+}
+export type SportSettleSlipRowEvent = (Omit<ISettleSlipRowEvent, "data"> & { data: ISettleSlipRowEvent["data"] & { sport?: "FOOTBALL" } }) | ITennisSettleSlipRowEvent;
+
+export function tennisProductId(eventId: string, type: TennisProductType): string {
+  if (!Object.values(TennisProductType).includes(type)) throw new MarketValidationError("Unknown tennis product");
+  return createHash("sha256").update(`tennis-product:${marketKey(eventId, "Event id")}:${type}`).digest("hex").slice(0, 32);
+}
+
+type StoredResultIdentity = Pick<SlipRow, "id" | "eventId" | "oddsId" | "productId" | "betKind" | "marketId" | "marketVersion" | "selectionId"> & {
+  sport?: string; productType?: TennisProductType; marketType?: string; outcomeKey?: TennisOutcome;
+  target?: TennisMarketTarget; marketBet?: { schemaVersion: number; quoteId: string };
+};
+
+/** Match economic output to an immutable placed row before updating bettor history. */
+export function assertTennisRowResult(row: StoredResultIdentity, data: ITennisSettleSlipRowEvent["data"]) {
+  if ("winningSide" in data || row.sport !== "TENNIS" || data.sport !== "TENNIS" || row.id !== data.slipRowId || row.eventId !== data.eventId ||
+    row.oddsId !== data.oddsId || row.productId !== data.productId || data.betKind !== row.betKind ||
+    ![ResultingStatus.ROW_WIN, ResultingStatus.ROW_LOSS, ResultingStatus.ROW_VOID].some(r => r === data.result)) {
+    throw new MarketValidationError("Tennis settlement does not match the frozen row");
+  }
+  const isVoid = data.result === ResultingStatus.ROW_VOID;
+  if (data.settlementReason !== "TENNIS_DECIDED" && data.settlementReason !== "TENNIS_MANUAL_UNPROVED" &&
+    data.settlementReason !== "TENNIS_NO_OCCURRENCE" && data.settlementReason !== LiveSettlementReason.ACCUMULATOR_SETTLED ||
+    isVoid !== (data.settlementReason !== "TENNIS_DECIDED") || (isVoid && data.winningSelection)) {
+    throw new MarketValidationError("Inconsistent tennis settlement disposition");
+  }
+  const checkChoice = (won: boolean) => {
+    if (!isVoid && won !== (data.result === ResultingStatus.ROW_WIN)) throw new MarketValidationError("Tennis decision conflicts with the selected outcome");
+  };
+  if (row.betKind === BetKind.LIVE) {
+    const type = data.marketType;
+    if (!type || type !== row.marketType || !row.target || row.marketBet || row.productType) throw new MarketValidationError("Missing or mixed live occurrence");
+    const id = tennisLiveMarketId(row.eventId, type, row.target);
+    const prefix = `${id}:${marketRevision(row.marketVersion)}:`;
+    if (row.marketId !== id || data.marketId !== id || data.marketVersion !== row.marketVersion || data.outcomeKey !== row.outcomeKey ||
+      data.productType !== undefined || data.quoteId !== undefined || row.selectionId !== prefix + tennisOutcomeKey(type, row.outcomeKey)) {
+      throw new MarketValidationError("Tennis settlement belongs to another occurrence");
+    }
+    if (data.settlementReason !== LiveSettlementReason.ACCUMULATOR_SETTLED) marketRevision(data.settlementSequence);
+    if (!isVoid) {
+      const winner = marketText(data.winningSelection, "Winning selection", 256);
+      if (!winner.startsWith(prefix)) throw new MarketValidationError("Wrong winning occurrence");
+      checkChoice(tennisOutcomeKey(type, winner.slice(prefix.length)) === row.outcomeKey);
+    }
+  } else {
+    if (row.betKind !== BetKind.PRE_MATCH || data.marketType !== undefined || data.marketId !== undefined || data.marketVersion !== undefined ||
+      data.settlementReason === "TENNIS_NO_OCCURRENCE") throw new MarketValidationError("Live decision on a pre-match row");
+    if (row.marketBet !== undefined) {
+      if (row.marketBet.schemaVersion !== 2 || row.productType || row.outcomeKey || data.quoteId !== row.marketBet.quoteId || data.outcomeKey !== undefined || data.productType !== undefined) {
+        throw new MarketValidationError("Tennis settlement belongs to another quote");
+      }
+    } else if (row.productType !== undefined) {
+      if ((data.settlementReason === "TENNIS_MANUAL_UNPROVED" && row.productType !== TennisProductType.OPENING_GAME_WINNER) ||
+        data.productType !== row.productType || data.outcomeKey !== row.outcomeKey || data.quoteId !== undefined ||
+        row.productId !== tennisProductId(row.eventId, row.productType) || row.oddsId !== `${row.productId}_${row.outcomeKey}`) {
+        throw new MarketValidationError("Tennis settlement belongs to another product");
+      }
+      if (!isVoid) checkChoice(tennisOutcomeKey(row.productType, data.winningSelection) === row.outcomeKey);
+    } else {
+      throw new MarketValidationError("Tennis pre-match settlement is missing its frozen product");
+    }
+  }
+}
 
 const setOutcomes: readonly TennisSetOutcome[] = ["SETS_2_0", "SETS_2_1", "SETS_1_2", "SETS_0_2"];
 

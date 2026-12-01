@@ -3,6 +3,7 @@ import {
   bindScoreRule,
   compileScoreRule,
   MarketDefinition,
+  MarketDefinitionFields,
   marketNumber,
   marketObject,
   MarketValidationError,
@@ -156,7 +157,10 @@ export function generateManualMarketOdds(
   definitionValue: unknown,
   requestValue: unknown,
 ): MarketOddsPreview {
-  const definition: MarketDefinition = parseMarketDefinition(definitionValue);
+  return generateManualOddsForDefinition(parseMarketDefinition(definitionValue), requestValue);
+}
+
+export function generateManualOddsForDefinition(definition: MarketDefinitionFields<unknown>, requestValue: unknown): MarketOddsPreview {
   const request = marketObject(requestValue, ["method", "values", "unlistedWeight"], "Odds generation");
   if (definition.settlementMode !== "MANUAL") {
     throw new MarketValidationError("Score-rule markets must use their retained model");

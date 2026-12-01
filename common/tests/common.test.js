@@ -193,6 +193,7 @@ test("cash-back terminal states and dedicated cash-back/market topics preserve p
     MARKET_PUBLISHED: "event:market:published",
     MARKET_SETTLED: "backoffice:market:settled",
     TENNIS_RESULT_REQUEST: "backoffice:tennis:result:request",
+    TENNIS_RESULT_DISPOSITION: "gamemaster:tennis:result:disposition",
   });
   assert.equal(new Set(Object.values(common.QueueNames)).size, Object.keys(common.QueueNames).length);
 });

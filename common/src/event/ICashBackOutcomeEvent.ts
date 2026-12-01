@@ -1,4 +1,5 @@
 import { IEvent } from "./IEvent";
+import type { EventSport } from "./Tennis";
 import {
   CashBackAcceptedReceipt,
   CashBackOperationIdentity,
@@ -12,23 +13,23 @@ import { CashBackSourceSnapshot } from "./ICashBackSourceEvent";
 import { BetAccountingEvidence } from "../accounting/BetAccounting";
 
 /** Internal offer proof; never forward this wholesale as a public HTTP DTO. */
-export interface CashBackQuoteEvidence {
+export interface CashBackQuoteEvidence<S extends EventSport = "FOOTBALL"> {
   readonly quoteFingerprint: string;
-  readonly originalManifest: CashBackOriginalManifest;
+  readonly originalManifest: CashBackOriginalManifest<S>;
   /** Validated against retained original selections AND monotonic resolved/void evidence. */
   readonly anySelectionResolved: false;
-  readonly currentQuotes: readonly [CashBackSelectionQuote, ...CashBackSelectionQuote[]];
+  readonly currentQuotes: readonly [CashBackSelectionQuote<S>, ...CashBackSelectionQuote<S>[]];
   /** Both owners for every selected event, ordered by (eventId, owner). */
-  readonly sources: readonly [CashBackSourceSnapshot, ...CashBackSourceSnapshot[]];
+  readonly sources: readonly [CashBackSourceSnapshot<S>, ...CashBackSourceSnapshot<S>[]];
 }
 
 /** Resulting -> Bet. Offers/unavailability cannot be mistaken for a durable decision. */
-export interface ICashBackOutcomeEvent extends IEvent {
+export interface ICashBackOutcomeEvent<S extends EventSport = "FOOTBALL"> extends IEvent {
   data: { readonly operation: CashBackOperationIdentity } & (
     | {
         readonly outcome: "QUOTED";
         readonly quote: CashBackQuote;
-        readonly evidence: CashBackQuoteEvidence;
+        readonly evidence: CashBackQuoteEvidence<S>;
         readonly receipt?: never;
       }
     | {

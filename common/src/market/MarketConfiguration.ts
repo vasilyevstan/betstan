@@ -6,6 +6,7 @@ import {
 import {
   bindMarketParameters,
   MarketDefinition,
+  MarketDefinitionFields,
   marketKey,
   marketNumber,
   marketObject,
@@ -13,9 +14,9 @@ import {
   parseMarketDefinition,
 } from "./MarketRules";
 import { marketDomainTime, marketOdds, marketRevision } from "./MarketBet";
-import { generateManualMarketOdds } from "./MarketPricing";
+import { generateManualOddsForDefinition } from "./MarketPricing";
 
-function parseGeneration(definition: MarketDefinition, value: unknown): ManualOddsGeneration | { method: "SCORE_MODEL" } {
+function parseGeneration(definition: MarketDefinitionFields<unknown>, value: unknown): ManualOddsGeneration | { method: "SCORE_MODEL" } {
   const input = marketObject(value, ["method", "values", "unlistedWeight"], "Generation inputs");
   if (input.method === "SCORE_MODEL") {
     marketObject(input, ["method"], "Modeled generation");
@@ -24,7 +25,7 @@ function parseGeneration(definition: MarketDefinition, value: unknown): ManualOd
     }
     return { method: "SCORE_MODEL" };
   }
-  generateManualMarketOdds(definition, input);
+  generateManualOddsForDefinition(definition, input);
   if (input.method === "EQUAL_CHANCE") return { method: "EQUAL_CHANCE" };
   const values = marketObject(input.values, definition.outcomes.map(outcome => outcome.key), "Generation values");
   const normalized: Record<string, number> = {};
@@ -39,7 +40,7 @@ function parseGeneration(definition: MarketDefinition, value: unknown): ManualOd
   };
 }
 
-export function parseMarketPricingInstruction(definition: MarketDefinition, value: unknown): MarketPricingInstruction {
+export function parseMarketPricingInstruction(definition: MarketDefinitionFields<unknown>, value: unknown): MarketPricingInstruction {
   const input = marketObject(value, ["method", "odds", "generatedFrom"], "Pricing instruction");
   if (input.method === "SCORE_MODEL") {
     marketObject(input, ["method"], "Modeled pricing");

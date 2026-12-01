@@ -3,7 +3,7 @@ import {
   assertMarketScore,
   BoundScoreRule,
   compileScoreRule,
-  MarketDefinition,
+  MarketDefinitionFields,
   marketKey,
   marketNumber,
   marketObject,
@@ -219,7 +219,9 @@ export function validateManualWinningOutcomes(
   result: unknown,
   winners: unknown,
 ): string[] {
-  const definition: MarketDefinition = parseMarketDefinition(definitionValue);
+  return validWinners(parseMarketDefinition(definitionValue), result, winners);
+}
+function validWinners(definition: MarketDefinitionFields<unknown>, result: unknown, winners: unknown): string[] {
   if (definition.settlementMode !== "MANUAL") {
     throw new MarketValidationError("Score-rule markets settle from final scores, not manual decisions");
   }
@@ -258,6 +260,9 @@ export function assertMarketSlipCompatibility(rows: readonly {
 }
 
 export function parseManualMarketDecision(value: unknown, definition: unknown): ManualMarketDecision {
+  return parseDecisionForDefinition(value, parseMarketDefinition(definition));
+}
+export function parseDecisionForDefinition(value: unknown, definition: MarketDefinitionFields<unknown>): ManualMarketDecision {
   const input = marketObject(value, [
     "schemaVersion", "decisionId", "eventId", "marketId", "rulesRevision",
     "reviewedRevision", "decidedAt", "result", "winningOutcomeKeys",
@@ -274,7 +279,7 @@ export function parseManualMarketDecision(value: unknown, definition: unknown): 
     reviewedRevision: marketRevision(input.reviewedRevision),
     decidedAt: marketDomainTime(input.decidedAt, "Decision time"),
     result: input.result,
-    winningOutcomeKeys: validateManualWinningOutcomes(definition, input.result, input.winningOutcomeKeys),
+    winningOutcomeKeys: validWinners(definition, input.result, input.winningOutcomeKeys),
   };
 }
 

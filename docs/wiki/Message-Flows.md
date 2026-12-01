@@ -171,11 +171,8 @@ and public Event snapshots preserve that choice. Replayed creation cannot
 change an already initialized event's mode. `cashBackEnabled` remains
 Backoffice-owned source authority rather than a second mirrored decision.
 
-Common source candidate `1.1.0-rc.5` declares the optional field; all eight
-backend consumers remain pinned to published `1.1.0-rc.4`. Event and Gamemaster
-use narrow additive type bridges until a coordinated package upgrade removes
-them. The wire reader still validates supplied booleans. This is not a
-local-package link or a claim that rc.5 has been published.
+All eight backend consumers pin the published `1.1.0-rc.5`, which declares
+the optional field. The wire reader still validates supplied booleans.
 
 ### Tennis contracts (source candidate, not an active flow)
 
@@ -188,9 +185,12 @@ prices the joint outcome rather than multiplying correlated odds.
 The public Backoffice tennis result request is a separate, non-settling
 message. Only a Gamecenter final can supply settlement evidence; a live final
 references its closing sequence. A request, an HTTP acknowledgement, or a
-score displayed in the browser is not a payout instruction. Consumers still
-pin the predecessor: these declarations do not establish that tennis is
-available to bettors.
+score displayed in the browser is not a payout instruction. The `1.1.0-rc.6`
+candidate adds a nonpayable Gamecenter disposition so Backoffice can tell a
+rejected request from one still waiting. Row settlement identifies the original
+tennis product, live occurrence or pre-match quote. Cash-back contracts can
+carry the exact tennis exposure without changing the historical football
+format. These contracts do not establish that tennis is available to bettors.
 
 ## Selecting odds and building a board
 

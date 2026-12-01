@@ -132,6 +132,26 @@ export interface ITennisResultRequest extends IEvent {
   };
 }
 
+/** A receipt for the public form, not a payable result. */
+export interface ITennisResultDisposition extends IEvent {
+  data: Omit<ITennisResultRequest["data"], "sets"> & {
+    decidedAt: string; disposition: "ACCEPTED" | "STALE" | "REJECTED"; reason?: string;
+  };
+}
+export function parseTennisResultDisposition(raw: unknown): ITennisResultDisposition["data"] {
+  const data = marketObject(raw, ["sport", "requestId", "eventId", "receivedAt", "expectedRevision", "decidedAt", "disposition", "reason"], "Tennis result disposition");
+  if (data.sport !== "TENNIS" || (data.disposition !== "ACCEPTED" && data.disposition !== "STALE" && data.disposition !== "REJECTED")) {
+    throw new MarketValidationError("Unknown tennis result disposition");
+  }
+  const receivedAt = marketDomainTime(data.receivedAt, "Request receipt time"), decidedAt = marketDomainTime(data.decidedAt, "Adjudication time");
+  if (Date.parse(decidedAt) < Date.parse(receivedAt) || (data.disposition === "ACCEPTED" && data.reason !== undefined)) {
+    throw new MarketValidationError("Inconsistent tennis result disposition");
+  }
+  return { sport: data.sport, requestId: marketKey(data.requestId, "Request id"), eventId: marketKey(data.eventId, "Event id"),
+    receivedAt, expectedRevision: count(data.expectedRevision, Number.MAX_SAFE_INTEGER), decidedAt, disposition: data.disposition,
+    ...(data.reason === undefined ? {} : { reason: marketText(data.reason, "Disposition reason", 240) }) };
+}
+
 export function parseTennisResultRequest(raw: unknown): ITennisResultRequest["data"] {
   const data = marketObject(raw, ["sport", "requestId", "eventId", "receivedAt", "expectedRevision", "sets"], "Tennis result request");
   if (data.sport !== "TENNIS") throw new MarketValidationError("Manual result request must identify tennis");
@@ -213,6 +233,15 @@ export function parseTennisFinalSets(raw: unknown): TennisSetScore[] {
   if (!Array.isArray(raw) || (raw.length !== 2 && raw.length !== 3)) {
     throw new MarketValidationError("A completed singles match requires two or three sets");
   }
+  const parsed = parseTennisCompletedSets(raw);
+  const home = parsed.filter(s => s.homeGames > s.awayGames).length;
+  if (Math.max(home, parsed.length - home) !== 2) throw new MarketValidationError("Match is not complete");
+  return parsed;
+}
+
+/** Legal, ordered set evidence on a live scoreboard, not necessarily a final. */
+export function parseTennisCompletedSets(raw: unknown): TennisSetScore[] {
+  if (!Array.isArray(raw) || raw.length > 3) throw new MarketValidationError("Invalid completed sets");
   let homeSets = 0, awaySets = 0;
   const parsed: TennisSetScore[] = [];
   for (const value of raw) {
@@ -238,7 +267,6 @@ export function parseTennisFinalSets(raw: unknown): TennisSetScore[] {
     if (homeGames > awayGames) homeSets++;
     else awaySets++;
   }
-  if (Math.max(homeSets, awaySets) !== 2) throw new MarketValidationError("Match is not complete");
   return parsed;
 }
 

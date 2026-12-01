@@ -2,6 +2,26 @@ import { BetKind } from "./status/BetKind";
 import { BetStatus } from "./status/BetStatus";
 import { LiveMarketStatus } from "./status/LiveMarketStatus";
 import { LiveMarketType } from "./status/LiveMarketType";
+import type { EventSport, TennisLiveMarketType, TennisMarketTarget, TennisPlayer, TennisProductType } from "./Tennis";
+import type { TennisSetOutcome } from "./TennisBet";
+import type { TennisMarketBet } from "../market/MarketBet";
+
+export type TennisCashBackExposure =
+  | { readonly kind: "NATIVE"; readonly productType: TennisProductType.MATCH_WINNER | TennisProductType.OPENING_GAME_WINNER; readonly outcomeKey: TennisPlayer }
+  | { readonly kind: "NATIVE"; readonly productType: TennisProductType.CORRECT_SET_SCORE; readonly outcomeKey: TennisSetOutcome }
+  | { readonly kind: "QUOTED"; readonly marketBet: TennisMarketBet };
+
+type LiveExposure<M extends TennisLiveMarketType, T extends TennisMarketTarget["kind"], O> = {
+  readonly marketType: M; readonly target: Extract<TennisMarketTarget, { kind: T }>; readonly outcomeKey: O;
+};
+type TennisLiveExposure =
+  | LiveExposure<TennisLiveMarketType.MATCH_WINNER, "MATCH", TennisPlayer>
+  | LiveExposure<TennisLiveMarketType.CORRECT_SET_SCORE, "MATCH", TennisSetOutcome>
+  | LiveExposure<TennisLiveMarketType.CURRENT_SET_WINNER, "SET", TennisPlayer>
+  | LiveExposure<TennisLiveMarketType.CURRENT_GAME_WINNER | TennisLiveMarketType.NEXT_GAME_WINNER, "GAME", TennisPlayer>
+  | LiveExposure<TennisLiveMarketType.DEUCE, "GAME", "YES" | "NO">
+  | LiveExposure<TennisLiveMarketType.NEXT_POINT_WINNER, "POINT", TennisPlayer>
+  | LiveExposure<TennisLiveMarketType.NEXT_OUT, "OUT", TennisPlayer>;
 
 /**
  * Integer nominal Stanbucks minor units (1 = 0.01), not wallet money.
@@ -71,23 +91,24 @@ interface CashBackSelectionBase {
 }
 
 /** Preserve original IDs. A side or array position is not selection identity. */
-export type CashBackSelectionIdentity = CashBackSelectionBase & (
-  | {
+type SelectionBySport = CashBackSelectionBase & (
+  | ({
       readonly betKind: BetKind.PRE_MATCH;
       readonly marketId?: never;
       readonly marketVersion?: never;
       readonly selectionId?: never;
-    }
-  | {
+    } & ({ readonly sport?: "FOOTBALL" } | { readonly sport: "TENNIS"; readonly exposure: TennisCashBackExposure }))
+  | ({
       readonly betKind: BetKind.LIVE;
       readonly marketId: string;
-      readonly marketType: LiveMarketType;
       readonly marketVersion: number;
       readonly selectionId: string;
-    }
+    } & ({ readonly sport?: "FOOTBALL"; readonly marketType: LiveMarketType }
+      | ({ readonly sport: "TENNIS" } & TennisLiveExposure)))
 );
 
-export type CashBackAcceptedSelection = CashBackSelectionIdentity & {
+export type CashBackSelectionIdentity<S extends EventSport = "FOOTBALL"> = Extract<SelectionBySport, { readonly sport?: S }>;
+export type CashBackAcceptedSelection<S extends EventSport = "FOOTBALL"> = CashBackSelectionIdentity<S> & {
   readonly acceptedOdds: CashBackDecimalOdds;
 };
 
@@ -95,24 +116,24 @@ export type CashBackAcceptedSelection = CashBackSelectionIdentity & {
  * Complete validated placement evidence, retained before any void-row pruning.
  * Surviving rows or unknown legacy evidence cannot establish this manifest.
  */
-export interface CashBackOriginalManifest {
+export interface CashBackOriginalManifest<S extends EventSport = "FOOTBALL"> {
   readonly fingerprint: string;
   readonly selections: readonly [
-    CashBackAcceptedSelection,
-    ...CashBackAcceptedSelection[],
+    CashBackAcceptedSelection<S>,
+    ...CashBackAcceptedSelection<S>[],
   ];
 }
 
 /** One exact quote identity owns one validity window, even at unchanged odds. */
-export type CashBackSelectionQuote = {
+export type CashBackSelectionQuote<S extends EventSport = "FOOTBALL"> = {
   readonly odds: CashBackDecimalOdds;
   readonly quoteFingerprint: string;
   readonly quoteValidUntil: string;
 } & (
-  | (Extract<CashBackSelectionIdentity, { betKind: BetKind.PRE_MATCH }> & {
+  | (Extract<CashBackSelectionIdentity<S>, { betKind: BetKind.PRE_MATCH }> & {
       readonly quoteVersion?: never;
     })
-  | (Extract<CashBackSelectionIdentity, { betKind: BetKind.LIVE }> & {
+  | (Extract<CashBackSelectionIdentity<S>, { betKind: BetKind.LIVE }> & {
       readonly quoteVersion: number;
       readonly marketStatus: LiveMarketStatus.OPEN;
     })

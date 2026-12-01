@@ -150,7 +150,7 @@ export function tennisPriceCells(value: unknown): TennisPriceCell[] {
 
 type Facts = Pick<TennisPriceCell, "homeSets" | "awaySets"> & { openingGameWinner: TennisPlayer | "VOID_UNPROVED" };
 
-function matches(rule: TennisRule, facts: Facts): boolean | "VOID" {
+export function matchesTennisRule(rule: TennisRule, facts: Facts): boolean | "VOID" {
   switch (rule.kind) {
     case "MATCH_WINNER": return (facts.homeSets === 2 ? "HOME" : "AWAY") === rule.player;
     case "OPENING_GAME_WINNER": return facts.openingGameWinner === "VOID_UNPROVED" ? "VOID" : facts.openingGameWinner === rule.player;
@@ -164,7 +164,7 @@ export function priceTennisCombination(model: unknown, rules: readonly TennisRul
   if (!rules.length || rules.length > MAX_BUILDER_SELECTIONS) throw new MarketValidationError("Select 1-10 tennis outcomes");
   const parsed = rules.map(parseTennisRule);
   const cells = tennisPriceCells(model);
-  const eligible = cells.filter(cell => parsed.every(rule => matches(rule, cell) === true));
+  const eligible = cells.filter(cell => parsed.every(rule => matchesTennisRule(rule, cell) === true));
   if (!eligible.length || eligible.length === cells.length) throw new MarketValidationError("Tennis selection is impossible or already certain");
   const probability = eligible.reduce((p, cell) => p + cell.probability, 0);
   return Math.min(MAX_MARKET_ODDS, Math.max(MIN_MARKET_ODDS, Math.round(100 / (probability * MARKET_MARGIN)) / 100));
@@ -172,7 +172,7 @@ export function priceTennisCombination(model: unknown, rules: readonly TennisRul
 
 export function gradeTennisRule(raw: TennisRule, result: TennisFinalResult): "WIN" | "LOSS" | "VOID" {
   const homeSets = result.sets.filter(set => set.homeGames > set.awayGames).length;
-  const won = matches(parseTennisRule(raw), { homeSets, awaySets: result.sets.length - homeSets, openingGameWinner: result.openingGameWinner });
+  const won = matchesTennisRule(parseTennisRule(raw), { homeSets, awaySets: result.sets.length - homeSets, openingGameWinner: result.openingGameWinner });
   return won === "VOID" ? won : won ? "WIN" : "LOSS";
 }
 
