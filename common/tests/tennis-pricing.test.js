@@ -48,7 +48,7 @@ test("a Builder prices a joint probability, never multiplies two logically impli
 
 test("grading uses final sets and opening evidence, with loss taking precedence over void and pending", () => {
   const manual = parseTennisFinalResult({
-    source: "MANUAL", requestId: "before-serve", openingGameWinner: "VOID_UNPROVED",
+    source: "MANUAL", requestId: "result-only", openingGameWinner: "VOID_UNPROVED",
     sets: [{ homeGames: 4, awayGames: 6 }, { homeGames: 7, awayGames: 6, tiebreak: { homePoints: 7, awayPoints: 5 } }, { homeGames: 6, awayGames: 3 }],
   });
   assert.equal(gradeTennisRule(first("HOME"), manual), "VOID");

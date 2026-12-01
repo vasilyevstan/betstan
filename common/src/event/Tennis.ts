@@ -264,9 +264,19 @@ export function parseTennisFinalResult(raw: unknown): TennisFinalResult {
 /** The durable confirmed prefix is the only live input to a public result decision. */
 export function adjudicateTennisManualResult(
   request: ITennisResultRequest["data"],
+  fixture: { eventId: string; kickoffAt: string; mode: "LIVE" | "RESULT_ONLY"; revision: number },
   confirmed: { score: TennisScore; openingGameWinner: TennisPlayer | null } | null,
 ): TennisFinalResult {
-  const { sets, requestId } = parseTennisResultRequest(request);
+  const { sets, requestId, eventId, expectedRevision, receivedAt } = parseTennisResultRequest(request);
+  if (eventId !== fixture.eventId || expectedRevision !== fixture.revision) {
+    throw new MarketValidationError("Tennis result request belongs to a different match or revision");
+  }
+  if (receivedAt < marketDomainTime(fixture.kickoffAt, "Trusted match start")) {
+    throw new MarketValidationError("Tennis result request precedes the match start");
+  }
+  if (fixture.mode === "LIVE" ? !confirmed : fixture.mode !== "RESULT_ONLY" || confirmed !== null) {
+    throw new MarketValidationError("Missing or conflicting confirmed tennis lifecycle");
+  }
   if (confirmed) {
     const prefix = confirmed.score;
     for (const [i, played] of prefix.sets.entries()) {
@@ -283,7 +293,7 @@ export function adjudicateTennisManualResult(
       throw new MarketValidationError("Manual result contradicts the current game or tiebreak");
     }
   }
-  // A 6-0 first set proves its opening game even for a result entered before serve.
+  // A 6-0 first set proves its opening game even when no points were broadcast.
   const forced = sets[0].homeGames === 0 ? "AWAY" : sets[0].awayGames === 0 ? "HOME" : "VOID_UNPROVED";
   return parseTennisFinalResult({ source: "MANUAL", requestId, sets, openingGameWinner: confirmed?.openingGameWinner ?? forced });
 }

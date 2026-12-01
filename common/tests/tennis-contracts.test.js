@@ -102,12 +102,19 @@ test("manual conclusions preserve the confirmed prefix, not any private future",
   const confirmed = { openingGameWinner: "AWAY", score: {
     sets: [set(4, 6)], homeGames: 6, awayGames: 6, homePoints: 7, awayPoints: 7, tiebreak: true, server: "AWAY",
   } };
-  assert.equal(adjudicateTennisManualResult(request, confirmed).openingGameWinner, "AWAY");
-  assert.equal(adjudicateTennisManualResult(request, null).openingGameWinner, "VOID_UNPROVED");
-  assert.equal(adjudicateTennisManualResult({ ...request, sets: [set(0, 6), set(3, 6)] }, null).openingGameWinner, "AWAY");
+  const fixture = { mode: "LIVE", kickoffAt: request.receivedAt, revision: 17, eventId: request.eventId };
+  const resultOnly = { ...fixture, mode: "RESULT_ONLY" };
+  assert.equal(adjudicateTennisManualResult(request, fixture, confirmed).openingGameWinner, "AWAY");
+  assert.equal(adjudicateTennisManualResult(request, resultOnly, null).openingGameWinner, "VOID_UNPROVED");
+  assert.equal(adjudicateTennisManualResult({ ...request, sets: [set(0, 6), set(3, 6)] }, resultOnly, null).openingGameWinner, "AWAY");
+  assert.throws(() => adjudicateTennisManualResult(request, fixture, null));
+  assert.throws(() => adjudicateTennisManualResult(request, resultOnly, confirmed));
+  for (const change of [{ kickoffAt: "2026-01-01T10:00:00.001Z" }, { revision: 18 }, { eventId: "other-match" }]) {
+    assert.throws(() => adjudicateTennisManualResult(request, { ...resultOnly, ...change }, null));
+  }
   for (const sets of [[set(2, 6), ...request.sets.slice(1)],
     [set(4, 6), tiebreak(7, 6, 7, 5), set(6, 3)], [set(4, 6), set(7, 5), set(6, 3)]]) {
-    assert.throws(() => adjudicateTennisManualResult({ ...request, sets }, confirmed));
+    assert.throws(() => adjudicateTennisManualResult({ ...request, sets }, fixture, confirmed));
   }
 });
 
