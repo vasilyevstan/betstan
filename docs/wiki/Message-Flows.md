@@ -177,6 +177,21 @@ use narrow additive type bridges until a coordinated package upgrade removes
 them. The wire reader still validates supplied booleans. This is not a
 local-package link or a claim that rc.5 has been published.
 
+### Tennis contracts (source candidate, not an active flow)
+
+Tennis uses the existing creation, Gamecenter live-update and final-result
+routes with an explicit sport. It carries ordered set scores and the actual
+opening-game winner instead of football goals. A live pick identifies one
+occurrence; the next point or game cannot inherit it. The pre-match Builder
+prices the joint outcome rather than multiplying correlated odds.
+
+The public Backoffice tennis result request is a separate, non-settling
+message. Only a Gamecenter final can supply settlement evidence; a live final
+references its closing sequence. A request, an HTTP acknowledgement, or a
+score displayed in the browser is not a payout instruction. Consumers still
+pin the predecessor: these declarations do not establish that tennis is
+available to bettors.
+
 ## Selecting odds and building a board
 
 ```mermaid
