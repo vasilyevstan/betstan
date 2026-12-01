@@ -1,13 +1,13 @@
 import {
   BetAccountingEvidence, BetAccountingMovement, CashBackOperationIdentity, CashBackQuote, CashBackQuoteEvidence, CashBackReceipt,
   CashBackSourceReleaseRequest, CashBackSourceReply, CashBackSourceReserveRequest,
-  CashBackSourceSnapshotRequest, ICashBackOutcomeEvent, ICashBackRequestEvent,
+  CashBackSourceSnapshotRequest, ICashBackOutcomeEvent, ICashBackRequestEvent, EventSport,
 } from "@betstan/common";
 import { Schema, model } from "mongoose";
 
 export interface CashBackObligation {
-  request: CashBackSourceReserveRequest;
-  grant?: Extract<CashBackSourceReply, { outcome: "GRANTED" }>;
+  request: CashBackSourceReserveRequest<EventSport>;
+  grant?: Extract<CashBackSourceReply<EventSport>, { outcome: "GRANTED" }>;
   releaseRequest?: CashBackSourceReleaseRequest;
   released: boolean;
 }
@@ -16,7 +16,7 @@ export interface CashBackPending {
   state: "UNDECIDED" | "ACCEPTED" | "REJECTED";
   operation: CashBackOperationIdentity;
   quote: CashBackQuote;
-  evidence: CashBackQuoteEvidence;
+  evidence: CashBackQuoteEvidence<EventSport>;
   obligations: CashBackObligation[];
   receipt?: CashBackReceipt;
   accounting?: BetAccountingEvidence;
@@ -52,11 +52,11 @@ export interface CashBackOperationRecord {
   operation: CashBackOperationIdentity;
   request: Extract<ICashBackRequestEvent["data"], { action: "QUOTE" }>;
   stage: "SNAPSHOTS" | "QUOTED" | "CONFIRMING" | "UNAVAILABLE" | "TERMINAL";
-  snapshotRequests: CashBackSourceSnapshotRequest[];
-  snapshotReplies: CashBackSourceReply[];
+  snapshotRequests: CashBackSourceSnapshotRequest<EventSport>[];
+  snapshotReplies: CashBackSourceReply<EventSport>[];
   quote?: CashBackQuote;
-  evidence?: CashBackQuoteEvidence;
-  outcome?: ICashBackOutcomeEvent["data"];
+  evidence?: CashBackQuoteEvidence<EventSport>;
+  outcome?: ICashBackOutcomeEvent<EventSport>["data"];
   outcomePending: boolean;
   confirmRequested: boolean;
   createdAt: Date;

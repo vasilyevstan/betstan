@@ -18,6 +18,7 @@ import {
   submissionMatchesPlacementAttempt,
   submissionMatchesPlacementPayload,
   submittedPlacementAttemptIdOf,
+  toPlaceBetRows,
 } from "../model/slipSupport";
 import {
   SlipSubmissionWorker,
@@ -347,7 +348,16 @@ router.post("/api/slip/bet", async (req: Request, res: Response) => {
     if (slipHasMixedBetKinds(preparedDraft, betKind)) {
       return res.status(400).send({ message: "slip contains mixed bet kinds" });
     }
-    try { assertMarketSlipCompatibility(Array.from(preparedDraft.rows)); }
+    try {
+      const rows = toPlaceBetRows(preparedDraft);
+      assertMarketSlipCompatibility(rows.flatMap(row => row.sport === "TENNIS" ? [] : [row]));
+      for (const row of rows) {
+        if (row.sport === "TENNIS" && rows.some(other => other !== row && other.eventId === row.eventId
+            && (other.sport !== "TENNIS" || other.marketBet || row.marketBet))) {
+          throw new MarketValidationError("Use one pre-match Builder for selections on the same tennis match");
+        }
+      }
+    }
     catch (error) {
       if (!(error instanceof MarketValidationError)) throw error;
       return res.status(409).send({ message: error.message });

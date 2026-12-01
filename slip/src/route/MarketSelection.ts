@@ -3,7 +3,7 @@ import axios from "axios";
 import { Types } from "mongoose";
 import {
   BetKind, BUILDER_PRODUCT_NAME, CUSTOM_MARKET_PRODUCT_NAME, marketDomainTime, marketKey,
-  marketObject, marketText, MarketValidationError, parseMarketBet,
+  marketObject, marketText, MarketValidationError, parseMarketBet, parseTennisMarketBet, readEventSport,
 } from "@betstan/common";
 import {
   parseExpectedBoardFingerprint, parseExpectedBoardRevision, PlainSlipRow, upsertDraftSlipRow,
@@ -21,9 +21,10 @@ async function loadSelection(ownerId: string, quoteId: string, cookie: string): 
   });
   const data = marketObject(response.data, [
     "userId", "eventId", "eventName", "eventTime", "oddsId", "oddsValue", "oddsName", "productName", "productId",
-    "betKind", "selectedAt", "quoteValidUntil", "marketBet",
+    "betKind", "selectedAt", "quoteValidUntil", "marketBet", "sport", "home", "away",
   ], "Quoted selection");
-  const quote = parseMarketBet(data.marketBet);
+  const sport = readEventSport(data.sport);
+  const quote = sport === "TENNIS" ? parseTennisMarketBet(data.marketBet) : parseMarketBet(data.marketBet);
   if (data.userId !== ownerId || quote.quoteId !== quoteId || data.eventId !== quote.eventId
     || data.oddsValue !== quote.odds || data.betKind !== BetKind.PRE_MATCH
     || Date.now() >= Date.parse(quote.expiresAt)) {
@@ -31,6 +32,7 @@ async function loadSelection(ownerId: string, quoteId: string, cookie: string): 
   }
   const eventTime = marketDomainTime(data.eventTime, "Kickoff time");
   return {
+    ...(sport === "TENNIS" ? { sport, home: marketText(data.home, "First player", 80), away: marketText(data.away, "Second player", 80) } : {}),
     _id: new Types.ObjectId(), eventId: quote.eventId,
     eventName: marketText(data.eventName, "Event name", 240), eventTime, timestamp: eventTime,
     oddsId: marketKey(data.oddsId, "Odds id"), oddsValue: quote.odds,

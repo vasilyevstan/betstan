@@ -3,7 +3,7 @@ import {
   AListener,
   BetKind,
   IAmqpConnection,
-  IEventOddsSelectedEvent,
+  SportOddsSelectedEvent,
   QueueNames,
 } from "@betstan/common";
 import { Types } from "mongoose";
@@ -24,13 +24,18 @@ import {
 } from "../../service/TelemetryReporter";
 
 const buildSlipRow = (
-  event: IEventOddsSelectedEvent,
+  event: SportOddsSelectedEvent,
   betKind: BetKind
 ): PlainSlipRow => {
   const rowTimestamp =
     event.data.eventTime || event.timestamp || new Date().toISOString();
 
   return {
+    ...(event.data.sport === undefined ? {} : { sport: event.data.sport }),
+    ...("home" in event.data ? { home: event.data.home, away: event.data.away } : {}),
+    ...("productType" in event.data ? { productType: event.data.productType } : {}),
+    ...("outcomeKey" in event.data ? { outcomeKey: event.data.outcomeKey } : {}),
+    ...("target" in event.data ? { target: event.data.target, targetLabel: event.data.targetLabel } : {}),
     _id: new Types.ObjectId(),
     eventId: event.data.eventId,
     eventName: event.data.eventName,
@@ -43,7 +48,7 @@ const buildSlipRow = (
     eventTime: event.data.eventTime,
     betKind,
     marketId: event.data.marketId,
-    marketType: event.data.marketType,
+    marketType: "marketType" in event.data ? event.data.marketType : undefined,
     marketVersion: event.data.marketVersion,
     quoteVersion: event.data.quoteVersion,
     selectionId: event.data.selectionId,
@@ -54,7 +59,7 @@ const buildSlipRow = (
   };
 };
 
-class OddsClickedListener extends AListener<IEventOddsSelectedEvent> {
+class OddsClickedListener extends AListener<SportOddsSelectedEvent> {
   serviceName: string = "slip_odds_clicked";
   queue: QueueNames.EVENT_ODDS_SELECTED = QueueNames.EVENT_ODDS_SELECTED;
 
@@ -75,7 +80,7 @@ class OddsClickedListener extends AListener<IEventOddsSelectedEvent> {
       });
   }
 
-  async onMessage(event: IEventOddsSelectedEvent, msg: ConsumeMessage) {
+  async onMessage(event: SportOddsSelectedEvent, msg: ConsumeMessage) {
     const userId = event.data.userId;
     const betKind = normalizeBetKind(event.data.betKind);
 

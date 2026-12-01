@@ -1,4 +1,4 @@
-import { BetKind, parseMarketBet } from "@betstan/common";
+import { BetKind, parseMarketBet, parseTennisMarketBet } from "@betstan/common";
 
 /** IDs from accepted placement authority, never names or current market prices. */
 export interface AccountingScope {
@@ -32,7 +32,7 @@ export function placementAccountingScope(data: { betKind?: unknown; rows: any[] 
         marketIds.push(row.marketId);
       }
       if (row.marketBet != null) {
-        const quote = parseMarketBet(row.marketBet);
+        const quote = row.sport === "TENNIS" ? parseTennisMarketBet(row.marketBet) : parseMarketBet(row.marketBet);
         if (quote.eventId !== row.eventId || quote.odds !== row.oddsValue) return;
         builder = builder || quote.kind === "BUILDER";
         for (const selection of quote.selections) {

@@ -15,6 +15,7 @@ export const RiskHistory = document("RiskHistory", {
 });
 export const RiskOperation = document("RiskOperation", { fingerprint: String, result: Schema.Types.Mixed });
 export const RiskPosition = document("RiskPosition", {
+  replayData: Schema.Types.Mixed,
   fingerprint: String, accountingFingerprint: String, selectionFingerprint: String, event: Schema.Types.Mixed, facts: Schema.Types.Mixed,
   userId: String, receivedAt: String, submittedAt: String, decisionDueAt: String, evidenceDeadline: String,
   policy: Schema.Types.Mixed, state: String, reserved: Boolean, reason: String,

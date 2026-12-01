@@ -8,13 +8,15 @@ import {
   LiveMarketStatus,
   LiveMarketType,
   TeamSide,
+  ITennisLiveUpdateEvent, SportLiveUpdateEvent,
 } from "@betstan/common";
+import { tennisPublicLive, validateLiveSport } from "./TennisProjection";
 import {
   LiveIncidentType as CompatibleLiveIncidentType,
   TeamSide as CompatibleTeamSide,
 } from "../compat/LiveContract";
 import { ProductType } from "../data/product/ProductType";
-import { Event } from "../model/Event";
+import { confirmedFixtureFilter, Event } from "../model/Event";
 import {
   buildHasOfflineIntentExpression,
   buildHasUnresolvedVisibilityAuthorityExpression,
@@ -75,6 +77,7 @@ export interface PublicLiveSnapshot {
 }
 
 export interface PublicEventSnapshot {
+  sport?: "FOOTBALL" | "TENNIS";
   liveEnabled?: boolean;
   _id?: string;
   id: string;
@@ -86,20 +89,31 @@ export interface PublicEventSnapshot {
   products: PublicEventProduct[];
   home?: string;
   away?: string;
-  live?: PublicLiveSnapshot;
+  live?: PublicLiveSnapshot | (ReturnType<typeof tennisPublicLive> & {
+    minute?: never; addedTime?: never; homeScore?: never; awayScore?: never; incidentHistoryComplete?: never;
+  });
 }
 
 type UnknownRecord = Record<string, unknown>;
 const EVENT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
+// Absent is historical football, never a wildcard for all sports.
+const sportFilter = (sport: unknown) => {
+  if (sport === "TENNIS") return { sport: "TENNIS" };
+  if (sport === undefined || sport === "FOOTBALL") return { $or: [{ sport: "FOOTBALL" }, { sport: { $exists: false } }] };
+  throw new Error("Unrecognized fixture sport");
+};
+
 const removeExpiredEventProjections = async (
   currentEventId: string,
-  referenceKickoff: Date
+  referenceKickoff: Date,
+  sport: unknown
 ): Promise<void> => {
   const cutoff = new Date(referenceKickoff.getTime() - EVENT_RETENTION_MS);
   await Event.deleteMany({
     eventId: { $ne: currentEventId },
     time: { $lt: cutoff },
+    $and: [sportFilter(sport)],
     $or: [
       { status: EventStatus.RESULTED },
       { visibility: EventVisibility.OFFLINE },
@@ -807,7 +821,7 @@ const buildLiveUpdateOperations = (
 export const buildLiveEventId = (eventId: string, sequence: number): string =>
   `${eventId}:${sequence}`;
 
-export const isLivePhase = (phase: EventPhase | undefined): boolean =>
+export const isLivePhase = (phase: EventPhase | ITennisLiveUpdateEvent["data"]["phase"] | undefined): boolean =>
   phase !== undefined &&
   phase !== EventPhase.PRE_MATCH &&
   phase !== EventPhase.FULL_TIME;
@@ -824,6 +838,7 @@ export const createPublicEventSnapshot = (
   const snapshot: PublicEventSnapshot = {
     id: eventId,
     eventId,
+    ...(eventDocument.sport === "TENNIS" || eventDocument.sport === "FOOTBALL" ? { sport: eventDocument.sport } : {}),
     name: asString(eventDocument.name) ?? "",
     time: toIsoString(eventDocument.time) ?? "",
     status: (eventDocument.status as EventStatus) ?? FALLBACK_EVENT_STATUS,
@@ -846,11 +861,9 @@ export const createPublicEventSnapshot = (
     snapshot.away = away;
   }
 
-  const liveSnapshot = normalizeStoredLiveSnapshot(
-    eventDocument.live,
-    maxIncidents,
-    maxMarkets
-  );
+  const liveSnapshot = eventDocument.sport === "TENNIS" && eventDocument.live
+    ? tennisPublicLive(eventId, eventDocument.live, maxIncidents)
+    : normalizeStoredLiveSnapshot(eventDocument.live, maxIncidents, maxMarkets);
   if (liveSnapshot) {
     snapshot.live = liveSnapshot;
   } else {
@@ -870,15 +883,26 @@ export const sanitizePublicEventSnapshot = (
   );
 
 export const createPublicEventSnapshotFromLiveUpdate = (
-  event: ILiveEventUpdateEvent,
+  event: SportLiveUpdateEvent,
   seedSnapshot?: PublicEventSnapshot
 ): PublicEventSnapshot => {
+  validateLiveSport(event);
+  if (seedSnapshot && ((event.data.sport === "TENNIS") !== (seedSnapshot.sport === "TENNIS")
+      || (event.data.sport === "TENNIS" && (seedSnapshot.liveEnabled === false || seedSnapshot.home !== event.data.home || seedSnapshot.away !== event.data.away
+        || seedSnapshot.time !== event.data.kickoffAt)))) throw new Error("Live update conflicts with fixture identity");
   const seedSequence = seedSnapshot?.live?.sequence;
   if (seedSequence !== undefined && seedSequence >= event.data.sequence) {
     return seedSnapshot as PublicEventSnapshot;
   }
 
   const { maxIncidents, maxMarkets } = getPublicEventConfig();
+  if (event.data.sport === "TENNIS") {
+    const d = event.data;
+    const history = seedSnapshot?.live?.incidentHistory ?? [];
+    return createPublicEventSnapshot({ ...seedSnapshot, eventId: d.eventId, sport: d.sport, name: seedSnapshot?.name ?? d.eventName,
+      time: d.kickoffAt, home: d.home, away: d.away, visibility: seedSnapshot?.visibility ?? EventVisibility.OFFLINE,
+      live: { ...d, currentMarkets: d.markets, incidentHistory: [...history, ...d.incidents] } });
+  }
   const data = event.data as LiveEventUpdateData;
   const kickoffAt =
     toIsoString(data.kickoffAt) ??
@@ -890,7 +914,7 @@ export const createPublicEventSnapshotFromLiveUpdate = (
     maxIncidents,
     incidents: data.incidents,
     incident: data.incident,
-    seedHistory: cloneIncidentHistory(seedSnapshot?.live?.incidentHistory ?? []),
+    seedHistory: cloneIncidentHistory(seedSnapshot?.live && !("tennisScore" in seedSnapshot.live) ? seedSnapshot.live.incidentHistory : []),
     incidentsComplete: data.incidentsComplete,
   });
 
@@ -983,6 +1007,7 @@ export const listPublicEvents = async (
   };
 
   const events = await Event.find({
+    ...confirmedFixtureFilter,
     $or: [
       { time: { $gte: lowerBound, $lte: upperBound }, ...visibilityFilter },
       retainedFinishedFilter,
@@ -1011,13 +1036,38 @@ export const listPublicEvents = async (
 };
 
 export const applyLiveEventUpdate = async (
-  event: ILiveEventUpdateEvent
+  event: SportLiveUpdateEvent
 ): Promise<PublicEventSnapshot | null> => {
-  const filter = buildLiveUpdateFilter(event.data.eventId, event.data.sequence);
-  const updateOperations = buildLiveUpdateOperations(event);
+  validateLiveSport(event);
+  const { eventId, sequence } = event.data;
+  const tennis = event.data.sport === "TENNIS";
+  const identity = event.data.sport === "TENNIS"
+    ? { sport: "TENNIS", home: event.data.home, away: event.data.away, time: new Date(event.data.kickoffAt), liveEnabled: { $ne: false },
+      $or: [{ tennisFinal: { $exists: false } }, event.data.phase === "FULL_TIME" ? {
+        "tennisFinal.terminal.closingSequence": sequence, "tennisFinal.occurredAt": event.data.occurredAt,
+        "tennisFinal.result.sets": { $eq: event.data.tennisScore.sets },
+      } : { "tennisFinal.terminal.closingSequence": { $gt: sequence } }] }
+    : sportFilter(event.data.sport);
+  const filter = { ...buildLiveUpdateFilter(eventId, sequence), $and: [identity] };
+  let updateOperations: UnknownRecord;
+  if (event.data.sport === "TENNIS") {
+    const d = event.data;
+    const { maxIncidents } = getPublicEventConfig();
+    const live = tennisPublicLive(eventId, { ...d, currentMarkets: d.markets, incidentHistory: d.incidents }, maxIncidents);
+    updateOperations = {
+      $setOnInsert: { eventId, sport: "TENNIS", time: new Date(d.kickoffAt), name: d.eventName, home: d.home, away: d.away,
+        status: EventStatus.NO_RESULT, visibility: EventVisibility.OFFLINE,
+        visibilityInitialized: false, eventMetadataInitialized: false, products: [], source: "EXTERNAL" },
+      $set: { "live.sequence": sequence, "live.phase": d.phase, "live.occurredAt": d.occurredAt, "live.kickoffAt": d.kickoffAt,
+        "live.bettingStatus": live.bettingStatus, "live.tennisScore": live.tennisScore, "live.currentMarkets": live.currentMarkets },
+      $push: { "live.incidentHistory": { $each: live.incidentHistory, $slice: -maxIncidents } },
+    };
+  } else {
+    updateOperations = buildLiveUpdateOperations({ ...event, data: event.data });
+  }
 
   await Event.updateOne(
-    { eventId: event.data.eventId, live: null },
+    { eventId, live: null, $and: [identity] },
     { $unset: { live: 1 } }
   );
 
@@ -1039,6 +1089,15 @@ export const applyLiveEventUpdate = async (
   const currentEvent = await Event.findOne({ eventId: event.data.eventId }).lean();
   if (!currentEvent) {
     return null;
+  }
+  if (tennis !== (currentEvent.sport === "TENNIS")) throw new Error("Live update conflicts with stored sport");
+  if (event.data.sport === "TENNIS" && (currentEvent.home !== event.data.home || currentEvent.away !== event.data.away
+      || currentEvent.time.toISOString() !== event.data.kickoffAt || currentEvent.liveEnabled === false)) {
+    throw new Error("Tennis update conflicts with fixture identity or live mode");
+  }
+  if (event.data.sport === "TENNIS" && currentEvent.tennisFinal &&
+    !await Event.exists({ _id: currentEvent._id, $and: [identity] })) {
+    throw new Error("Live update conflicts with the confirmed tennis terminal");
   }
 
   let currentRecord = currentEvent as unknown as UnknownRecord;
@@ -1114,7 +1173,9 @@ export const applyLiveEventUpdate = async (
             eventId: { $ne: event.data.eventId },
             visibility: EventVisibility.ONLINE,
             "live.phase": EventPhase.FULL_TIME,
-            time: { $lt: kickoffDate },
+            $and: [sportFilter(currentRecord.sport), {
+              $or: [{ time: { $lt: kickoffDate } }, { time: kickoffDate, eventId: { $lt: event.data.eventId } }],
+            }],
           },
           {
             $set: {
@@ -1123,7 +1184,7 @@ export const applyLiveEventUpdate = async (
             },
           }
         );
-        await removeExpiredEventProjections(event.data.eventId, kickoffDate);
+        await removeExpiredEventProjections(event.data.eventId, kickoffDate, currentRecord.sport);
       }
     }
   }

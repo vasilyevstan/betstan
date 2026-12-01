@@ -1,4 +1,5 @@
 import { Schema, model } from "mongoose";
+import { TennisLiveSettlement } from "@betstan/common";
 import {
   LiveMarketType,
   LiveSettlementReason,
@@ -6,6 +7,7 @@ import {
 } from "../compat/LiveContract";
 
 const liveSettlementLedgerSchema = new Schema({
+  sport: { type: String, enum: ["FOOTBALL", "TENNIS"] },
   eventId: {
     type: String,
     required: true,
@@ -58,5 +60,16 @@ const LiveSettlementLedger = model(
   "LiveSettlementLedger",
   liveSettlementLedgerSchema
 );
+interface TennisOccurrence {
+  sport: "TENNIS"; eventId: string; marketId: string; marketVersion: number; occurredAt: string;
+  settlementSequence: number; settlement: TennisLiveSettlement; fingerprint: string;
+}
+const tennisSchema = new Schema<TennisOccurrence>({
+  sport: { type: String, required: true, enum: ["TENNIS"] }, eventId: { type: String, required: true },
+  marketId: { type: String, required: true }, marketVersion: { type: Number, required: true },
+  occurredAt: { type: String, required: true }, settlementSequence: { type: Number, required: true },
+  settlement: { type: Schema.Types.Mixed, required: true }, fingerprint: { type: String, required: true },
+});
+export const TennisLiveLedger = model("TennisLiveLedger", tennisSchema, LiveSettlementLedger.collection.name);
 
 export default LiveSettlementLedger;

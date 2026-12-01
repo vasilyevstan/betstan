@@ -1,20 +1,22 @@
 import { ConsumeMessage } from "amqplib";
+import { isDeepStrictEqual } from "util";
 import {
   AListener,
   EventVisibility,
-  INewEventEvent,
+  fixtureSport, parseTennisNewEvent, SportNewEvent,
   QueueNames,
 } from "@betstan/common";
 import EventTemplate from "../../data/EventTemplate";
+import { tennisEventTemplate } from "../../data/TennisEventTemplate";
 import { Event } from "../../model/Event";
 
-class NewEventListener extends AListener<INewEventEvent> {
+class NewEventListener extends AListener<SportNewEvent> {
   serviceName: string = "event_new_event";
   queue: QueueNames.NEW_EVENT = QueueNames.NEW_EVENT;
 
-  async onMessage(event: INewEventEvent, msg: ConsumeMessage) {
-    // Additive Common candidate field; published predecessor producers omit it.
-    const data: INewEventEvent["data"] & { liveEnabled?: boolean } = event.data;
+  async onMessage(event: SportNewEvent, msg: ConsumeMessage) {
+    const data = event.data;
+    const tennis = fixtureSport(data) === "TENNIS" ? parseTennisNewEvent(data) : undefined;
     if (data.liveEnabled !== undefined && typeof data.liveEnabled !== "boolean") {
       throw new Error("Invalid event live capability");
     }
@@ -36,7 +38,7 @@ class NewEventListener extends AListener<INewEventEvent> {
     }
 
     // in the future all events and products must come from backoffice
-    const newEvent = new EventTemplate(
+    const newEvent = tennis ? tennisEventTemplate(tennis.id, new Date(tennis.time), tennis, tennis.tennisModel) : new EventTemplate(
       data.id,
       data.home,
       data.away,
@@ -77,6 +79,13 @@ class NewEventListener extends AListener<INewEventEvent> {
     await Event.updateOne(
       {
         eventId: data.id,
+        eventMetadataInitialized: { $ne: true },
+        $and: [tennis ? { $or: [
+          { sport: { $exists: false }, "live.sequence": { $exists: false } },
+          { sport: "TENNIS", home: tennis.home, away: tennis.away, time: new Date(tennis.time),
+            liveEnabled: tennis.liveEnabled !== false,
+            $or: [{ tennisModel: { $exists: false } }, { tennisModel: tennis.tennisModel }] },
+        ] } : { $or: [{ sport: { $exists: false } }, { sport: "FOOTBALL" }] }],
         $or: [
           { eventMetadataInitialized: false },
           { visibilityInitialized: false },
@@ -88,13 +97,19 @@ class NewEventListener extends AListener<INewEventEvent> {
           },
         ],
       },
-      {
-        $set: {
-          ...eventMetadata,
-          eventMetadataInitialized: true,
-        },
-      }
+      // Ordinary Mongoose updates strip immutable paths even on a placeholder.
+      // The one-time predicate above binds the transition; store all user text literally.
+      tennis ? [{ $set: Object.fromEntries(Object.entries({ ...eventMetadata, eventMetadataInitialized: true })
+        .map(([key, value]) => [key, { $literal: value }])) }]
+        : { $set: { ...eventMetadata, eventMetadataInitialized: true } }
     );
+
+    const stored = await Event.findOne({ eventId: data.id }, "sport tennisModel liveEnabled home away time").lean();
+    if (!stored || (stored.sport ?? "FOOTBALL") !== (tennis ? "TENNIS" : "FOOTBALL") ||
+      (tennis && (stored.home !== tennis.home || stored.away !== tennis.away || stored.time.toISOString() !== tennis.time ||
+        (stored.liveEnabled !== false) !== (tennis.liveEnabled !== false) || !isDeepStrictEqual(stored.tennisModel, tennis.tennisModel)))) {
+      throw new Error("Conflicting fixture creation authority");
+    }
 
     for (const pendingVisibility of [
       EventVisibility.OFFLINE,

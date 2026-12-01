@@ -4,6 +4,7 @@ import {
   CashBackSourceReleaseRequest,
   CashBackSourceReserveRequest,
   CashBackSourceSnapshotRequest,
+  EventSport,
   EventStatus,
   EventVisibility,
 } from "@betstan/common";
@@ -45,7 +46,7 @@ const createEvent = async () => Event.create({
   visibility: EventVisibility.ONLINE,
 });
 
-const reserveRequest = async (operationId = "operation-one"): Promise<CashBackSourceReserveRequest> => {
+const reserveRequest = async (operationId = "operation-one"): Promise<CashBackSourceReserveRequest<EventSport>> => {
   const snapshot = snapshotRequest(operationId);
   const reply = await handleCashBackSourceRequest(snapshot);
   if (reply.outcome !== "SNAPSHOT") throw new Error(`Unexpected snapshot ${reply.outcome}`);
@@ -67,7 +68,7 @@ const reserveRequest = async (operationId = "operation-one"): Promise<CashBackSo
   };
 };
 
-const releaseRequest = (reserve: CashBackSourceReserveRequest): CashBackSourceReleaseRequest => ({
+const releaseRequest = (reserve: CashBackSourceReserveRequest<EventSport>): CashBackSourceReleaseRequest => ({
   action: "RELEASE",
   requestId: `release-${reserve.operation.operationId}`,
   reserveRequestId: reserve.requestId,

@@ -8,6 +8,7 @@ jest.mock("@betstan/common", () => {
   const ack = jest.fn();
   const channel = {
     ack,
+    prefetch: jest.fn(),
     nack: jest.fn(),
     assertExchange: jest.fn(),
     assertQueue: jest.fn(),

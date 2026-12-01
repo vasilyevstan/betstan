@@ -136,6 +136,48 @@ const buildPlacementRaceEvent = () => ({
 });
 
 describe('EventList', () => {
+  it('alternates only the pre-match shelf, keeps real start times and routes tennis picks through the normal Slip', async () => {
+    const make = (id, sport, hours, products = []) => ({ ...preMatchEvent, eventId: id, name: id, sport, products,
+      time: new Date(Date.now() + hours * 3600000).toISOString() });
+    const products = [
+      { type: 'TENNIS_MATCH_WINNER', id: 'win', name: 'Who will win?', odds: [{ id: 'home', name: 'First player', value: 1.8 }] },
+      { type: 'TENNIS_CORRECT_SET_SCORE', id: 'sets', name: 'Correct score (sets)', odds: [{ id: 'two-one', name: '2–1', value: 4.1 }] },
+      { type: 'TENNIS_OPENING_GAME_WINNER', id: 'opening', name: 'Opening game winner', odds: [{ id: 'away', name: 'Second player', value: 2.3 }] },
+      ...preMatchEvent.products,
+    ];
+    useLiveEvents.mockReturnValue({ events: [make('F2', undefined, 4), make('T2', 'TENNIS', 3), make('T3', 'TENNIS', 5),
+      make('F1', 'FOOTBALL', 2), make('T1', 'TENNIS', 1, products)], feedState: 'open', isLoading: false });
+    render(<EventList uiVariant="v2" />);
+    const shelf = within(screen.getByRole('region', { name: 'Pre-match' }));
+    expect(shelf.getAllByRole('article').map(el => el.getAttribute('aria-label'))).toEqual(['F1', 'T1', 'F2', 'T2', 'T3']);
+    expect(within(screen.getByRole('complementary', { name: 'Next live event' })).getByText('T1')).toBeInTheDocument();
+    const card = within(shelf.getByRole('article', { name: 'T1' }));
+    expect(card.getByText('Who will win?')).toBeInTheDocument();
+    expect(card.getByText('2–1')).toBeInTheDocument();
+    expect(card.queryByText('Draw')).not.toBeInTheDocument();
+    fireEvent.click(card.getByRole('button', { name: /Opening game winner Second player/ }));
+    await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/event/odds', { eventId: 'T1', productId: 'opening', oddsId: 'away' }));
+  });
+
+  it('shows all eight live tennis markets, the actual server and a rally-out hitter, without football minute or draw', () => {
+    const types = ['MATCH_WINNER', 'CORRECT_SET_SCORE', 'CURRENT_SET_WINNER', 'CURRENT_GAME_WINNER', 'NEXT_GAME_WINNER',
+      'NEXT_POINT_WINNER', 'NEXT_OUT', 'DEUCE'];
+    const tennis = { ...liveEvent, name: 'Court match', sport: 'TENNIS', eventId: 'court-1', home: 'First player', away: 'Second player',
+      live: { phase: 'TENNIS_PLAY', bettingStatus: 'OPEN', currentMarkets: types.map((type, i) => ({
+        ...buildLiveMarket({ marketId: `court-${i}`, marketType: `TENNIS_${type}`, marketVersion: 1, quoteVersion: 1 }), targetLabel: 'Set 2, game 3',
+      })), incidentHistory: [{ type: 'TENNIS_POINT_WON', winner: 'AWAY', ending: { kind: 'RALLY_OUT', hitter: 'HOME' } }],
+      tennisScore: { sets: [{ homeGames: 4, awayGames: 6 }], homeGames: 1, awayGames: 1, homePoints: 4, awayPoints: 3, server: 'AWAY', tiebreak: false } } };
+    useLiveEvents.mockReturnValue({ events: [liveEvent, tennis], feedState: 'open', isLoading: false });
+    render(<EventList uiVariant="v2" />);
+    const card = within(screen.getByRole('article', { name: tennis.name }));
+    expect(card.getAllByRole('button')).toHaveLength(8);
+    expect(card.getByRole('table', { name: /Live tennis score/ })).toHaveTextContent('AD');
+    expect(card.getByRole('row', { name: /Second player Serving/ })).toBeInTheDocument();
+    expect(card.getByText('First player hits out. Point to Second player.')).toBeInTheDocument();
+    expect(card.queryByRole('progressbar')).not.toBeInTheDocument();
+    expect(screen.getByRole('article', { name: liveEvent.name })).toBeInTheDocument();
+  });
+
   beforeEach(() => {
     axios.post.mockReset();
     axios.post.mockResolvedValue({});

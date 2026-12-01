@@ -321,6 +321,7 @@ backoffice_cash_back_source
 backoffice_market_published
 backoffice_new_event
 backoffice_result_set
+backoffice_tennis_result_disposition
 bet_cash_back_outcome
 bet_moderation_result
 bet_place_bet
@@ -335,6 +336,7 @@ event_result
 gamemaster_cash_back_source
 gamemaster_new_event
 gamemaster_result_set
+gamemaster_tennis_result_request
 moderation_event_result
 moderation_live_event_update
 moderation_place_bet
@@ -345,6 +347,7 @@ resulting_cash_back_source_reply
 resulting_live_event_update
 resulting_market_settled
 resulting_moderation_result
+resulting_new_event
 resulting_place_bet
 resulting_result
 slip_moderation_result

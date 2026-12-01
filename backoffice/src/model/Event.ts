@@ -1,10 +1,10 @@
-import { CashBackSourceReply, EventStatus, EventVisibility } from "@betstan/common";
+import { CashBackSourceReply, EventSport, EventStatus, EventVisibility } from "@betstan/common";
 import { Schema, model } from "mongoose";
 import { eventMarketSchema } from "./EventMarket";
 
 export interface BackofficeCashBackHold {
   requestFingerprint: string;
-  grant: Extract<CashBackSourceReply, { outcome: "GRANTED" }>;
+  grant: Extract<CashBackSourceReply<EventSport>, { outcome: "GRANTED" }>;
 }
 
 const cashBackHoldSchema = new Schema<BackofficeCashBackHold>({
@@ -13,6 +13,11 @@ const cashBackHoldSchema = new Schema<BackofficeCashBackHold>({
 }, { _id: false });
 
 const eventSchema = new Schema({
+  sport: { type: String, enum: ["FOOTBALL", "TENNIS"], immutable: true },
+  tennisModel: { type: Schema.Types.Mixed, immutable: true },
+  tennisModelPublication: { type: Schema.Types.Mixed, select: false },
+  tennisResult: Schema.Types.Mixed,
+  tennisReceipts: { type: [Schema.Types.Mixed], default: undefined, select: false },
   liveEnabled: { type: Boolean, default: true },
   cashBackEnabled: { type: Boolean, default: true },
   customMarkets: { type: [eventMarketSchema], default: [], select: false },
@@ -95,6 +100,9 @@ const eventSchema = new Schema({
 });
 
 eventSchema.index({ eventId: 1 }, { unique: true });
+eventSchema.index({ "tennisReceipts.requestId": 1 }, { unique: true, partialFilterExpression: {
+  "tennisReceipts.requestId": { $exists: true },
+} });
 eventSchema.index({ creationRequestId: 1 }, { unique: true, sparse: true });
 
 const Event = model("Event", eventSchema);

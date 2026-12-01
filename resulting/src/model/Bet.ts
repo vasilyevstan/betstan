@@ -2,8 +2,9 @@ import {
   BetKind,
   BetStatus,
   CashBackFinancialSnapshot,
-  CashBackOriginalManifest,
+  CashBackOriginalManifest, EventSport,
   ResultingStatus,
+  TennisLiveMarketType, TennisProductType,
 } from "@betstan/common";
 import { Schema, model } from "mongoose";
 import { cashBackPendingSchema } from "./CashBackOperation";
@@ -14,6 +15,10 @@ import {
 } from "../compat/LiveContract";
 
 const rowSchema = new Schema({
+  sport: { type: String, enum: ["FOOTBALL", "TENNIS"] },
+  home: String, away: String,
+  productType: { type: String, enum: Object.values(TennisProductType) },
+  outcomeKey: String, target: Schema.Types.Mixed, targetLabel: String,
   marketBet: { type: Schema.Types.Mixed },
   id: {
     type: String,
@@ -68,7 +73,7 @@ const rowSchema = new Schema({
   marketType: {
     type: String,
     required: false,
-    enum: Object.values(LiveMarketType),
+    enum: [...Object.values(LiveMarketType), ...Object.values(TennisLiveMarketType)],
   },
   marketVersion: {
     type: Number,
@@ -108,7 +113,7 @@ const rowSchema = new Schema({
   settlementReason: {
     type: String,
     required: false,
-    enum: Object.values(LiveSettlementReason),
+    enum: [...Object.values(LiveSettlementReason), "TENNIS_DECIDED", "TENNIS_NO_OCCURRENCE", "TENNIS_MANUAL_UNPROVED"],
   },
   settlementSequence: {
     type: Number,
@@ -146,7 +151,7 @@ const financialSchema = new Schema<CashBackFinancialSnapshot>({
   cumulativeReturnMinor: { type: Number, required: true },
 }, { _id: false });
 
-const manifestSchema = new Schema<CashBackOriginalManifest>({
+const manifestSchema = new Schema<CashBackOriginalManifest<EventSport>>({
   fingerprint: { type: String, required: true },
   selections: { type: [Schema.Types.Mixed], required: true },
 }, { _id: false });

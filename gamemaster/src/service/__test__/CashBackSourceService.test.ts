@@ -1,6 +1,6 @@
 import {
   BetKind, BettingStatus, CashBackSourceReleaseRequest, CashBackSourceReserveRequest,
-  CashBackSourceSnapshotRequest, EventPhase, EventStatus, ILiveEventUpdateEvent,
+  CashBackSourceSnapshotRequest, EventPhase, EventSport, EventStatus, ILiveEventUpdateEvent,
   LiveMarketStatus, LiveMarketType, TeamSide,
 } from "@betstan/common";
 import { Event } from "../../model/Event";
@@ -67,7 +67,7 @@ const createLiveEvent = async () => {
 
 const reserveRequest = async (
   operationId = "one", betKind = BetKind.LIVE
-): Promise<CashBackSourceReserveRequest> => {
+): Promise<CashBackSourceReserveRequest<EventSport>> => {
   const request = snapshotRequest(operationId, betKind);
   const reply = await handleCashBackSourceRequest(request);
   if (reply.outcome !== "SNAPSHOT") throw new Error(`Unexpected snapshot ${reply.outcome}`);
@@ -83,7 +83,7 @@ const reserveRequest = async (
   };
 };
 
-const releaseRequest = (reserve: CashBackSourceReserveRequest): CashBackSourceReleaseRequest => ({
+const releaseRequest = (reserve: CashBackSourceReserveRequest<EventSport>): CashBackSourceReleaseRequest => ({
   action: "RELEASE", requestId: `release-${reserve.operation.operationId}`,
   reserveRequestId: reserve.requestId, operation: reserve.operation, participant: reserve.participant,
   requestedAt: new Date().toISOString(), baseGeneration: reserve.expected.baseGeneration,

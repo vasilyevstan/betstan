@@ -1,7 +1,7 @@
 import { ConsumeMessage } from "amqplib";
 import {
   AListener,
-  ISettleSlipRowEvent,
+  SportSettleSlipRowEvent,
   QueueNames,
 } from "@betstan/common";
 import { PendingBetUpdateKind } from "../../model/PendingBetUpdate";
@@ -11,7 +11,7 @@ import {
   parkPendingBetUpdate,
 } from "../../service/betHistory";
 
-class SettleSlipRowListener extends AListener<ISettleSlipRowEvent> {
+class SettleSlipRowListener extends AListener<SportSettleSlipRowEvent> {
   serviceName: string = "bet_settle_slip_row";
   queue: QueueNames.SETTLE_SLIP_ROW = QueueNames.SETTLE_SLIP_ROW;
 
@@ -20,7 +20,7 @@ class SettleSlipRowListener extends AListener<ISettleSlipRowEvent> {
     await this.channel.prefetch(1);
   }
 
-  async onMessage(event: ISettleSlipRowEvent, msg: ConsumeMessage) {
+  async onMessage(event: SportSettleSlipRowEvent, msg: ConsumeMessage) {
     const { data } = event;
 
     // Loads, applies and saves under optimistic-concurrency retry so a

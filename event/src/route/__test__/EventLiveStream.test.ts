@@ -64,7 +64,7 @@ class MockResponse extends EventEmitter {
   }
 }
 
-const buildSnapshot = (sequence: number): PublicEventSnapshot => ({
+const buildSnapshot = (sequence: number) => ({
   _id: "event-id",
   id: "event-id",
   eventId: "event-id",
@@ -100,7 +100,7 @@ const buildSnapshot = (sequence: number): PublicEventSnapshot => ({
       },
     ],
   },
-});
+} satisfies PublicEventSnapshot);
 
 const buildDirtySnapshot = (): PublicEventSnapshot =>
   ({

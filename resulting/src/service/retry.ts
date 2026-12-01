@@ -1,12 +1,12 @@
 import {
   IAmqpConnection,
-  IEventResultEvent,
-  ILiveEventUpdateEvent,
+  SportResultEvent, SportLiveUpdateEvent, SportNewEvent,
   IModerationResultEvent,
-  IPlaceBetEvent,
-  IMarketSettledEvent,
+  SportPlaceBetEvent,
 } from "@betstan/common";
+import type { ManualResultEvent } from "../model/ManualMarketLedger";
 import SettleSlipPublisher from "../event/publisher/SettleSlipPublisher";
+import { registerTennisFixture } from "./tennisAuthority";
 import SettleSlipRowPublisher from "../event/publisher/SettleSlipRowPublisher";
 import RetryRecord, {
   RetryRecordKind,
@@ -95,7 +95,7 @@ interface LeaseHeartbeatState {
   workerId: string;
 }
 
-export function retryIdentityForPlaceBet(event: IPlaceBetEvent): string {
+export function retryIdentityForPlaceBet(event: SportPlaceBetEvent): string {
   return event.data.slipId;
 }
 
@@ -105,12 +105,12 @@ export function retryIdentityForModerationResult(
   return event.data.slipId;
 }
 
-export function retryIdentityForEventResult(event: IEventResultEvent): string {
+export function retryIdentityForEventResult(event: SportResultEvent): string {
   return event.data.eventId;
 }
 
 export function retryIdentityForLiveEventUpdate(
-  event: ILiveEventUpdateEvent
+  event: SportLiveUpdateEvent
 ): string {
   return `${event.data.eventId}:${event.data.sequence}`;
 }
@@ -334,11 +334,14 @@ async function processRetryRecord(
   }
 
   switch (retryRecord.kind as RetryRecordKind) {
+    case "NEW_EVENT":
+      await registerTennisFixture(retryRecord.payload as SportNewEvent);
+      return;
     case "MARKET_SETTLED":
-      await processManualMarketResult(retryRecord.payload as IMarketSettledEvent, publishers);
+      await processManualMarketResult(retryRecord.payload as ManualResultEvent, publishers);
       return;
     case "PLACE_BET":
-      await upsertPlaceBet(retryRecord.payload as IPlaceBetEvent, publishers);
+      await upsertPlaceBet(retryRecord.payload as SportPlaceBetEvent, publishers);
       return;
     case "MODERATION_RESULT":
       await applyModerationResult(
@@ -348,13 +351,13 @@ async function processRetryRecord(
       return;
     case "EVENT_RESULT":
       await processFinalScore(
-        retryRecord.payload as IEventResultEvent,
+        retryRecord.payload as SportResultEvent,
         publishers
       );
       return;
     case "LIVE_EVENT_UPDATE":
       await processLiveUpdate(
-        retryRecord.payload as ILiveEventUpdateEvent,
+        retryRecord.payload as SportLiveUpdateEvent,
         publishers
       );
       return;

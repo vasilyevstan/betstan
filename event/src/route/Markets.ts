@@ -1,7 +1,7 @@
 import express, { Request, Response, RequestHandler } from "express";
 import {
   generateManualMarketOdds, generateScoreMarketOdds, marketKey, marketObject, MarketValidationError,
-  parseMarketDefinition,
+  parseMarketDefinition, parseTennisMarketDefinition, generateTennisMarketOdds, generateManualOddsForDefinition,
 } from "@betstan/common";
 import { findMarketEvent } from "../service/MarketProjectionService";
 import {
@@ -40,10 +40,18 @@ router.get("/api/event/events/:eventId/markets", run(async (req, res) => {
 router.post("/api/event/events/:eventId/markets/preview", run(async (req, res) => {
   requireMarketWriting();
   const body = marketObject(req.body, ["definition", "parameters", "generation"], "Odds preview");
-  const definition = parseMarketDefinition(body.definition);
   const event = await findMarketEvent(marketKey(req.params.eventId, "Event id"));
   if (!event) throw new MarketUnavailableError("Event not found");
   const generation = marketObject(body.generation, ["method", "values", "unlistedWeight"], "Generation inputs");
+  if (event.sport === "TENNIS") {
+    const definition = parseTennisMarketDefinition(body.definition);
+    if (generation.method === "SCORE_MODEL") {
+      marketObject(generation, ["method"], "Modeled generation");
+      res.send(generateTennisMarketOdds(definition, body.parameters, event.tennisModel));
+    } else res.send(generateManualOddsForDefinition(definition, generation));
+    return;
+  }
+  const definition = parseMarketDefinition(body.definition);
   if (generation.method === "SCORE_MODEL") {
     marketObject(generation, ["method"], "Modeled generation");
     if (!event.pricingModel) throw new MarketValidationError("This event has no retained pricing model");

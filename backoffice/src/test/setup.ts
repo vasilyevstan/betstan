@@ -22,6 +22,7 @@ jest.mock("@betstan/common", () => {
   }
 
   class APublisher<T> {
+    protected confirmChannel = channel;
     constructor(public connection: unknown) {}
     async init() {}
     async initConfirmChannel() {}

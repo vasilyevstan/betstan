@@ -244,9 +244,10 @@ being processed can finish, and per-event switches still apply when it is on.
 The switch is a separate Backoffice setting, not a policy revision. A stale
 change returns a conflict and shows the current value.
 
-In **Markets**, **Pre-match** lists built-in 1X2, Correct Score and all
-saved templates, including archived templates. **Live** lists registered
-live market types. Same-name templates remain distinct from built-ins. Registered
+In **Markets**, **Pre-match** lists native football and tennis products and
+saved templates from both libraries, including archived templates. **Live**
+lists predefined markets grouped by sport. A football Correct Score switch
+does not block a tennis correct-set-score bet. Same-name templates remain distinct from built-ins. Registered
 types are not a promise that every simulation engine or event offers them.
 Turning a market off saves an enabled **Block bets** rule, so new bets on it
 are declined as **Declined: Block bets** while the market stays visible.
@@ -259,8 +260,8 @@ If a switched-off market's template is later deleted, its rule stays active
 and is listed as **Market: Deleted market** until it is removed.
 
 Template switches retain `templateIds`. Built-in switches use a DENY-only,
-global `marketTypes` selector: `PRE_MATCH:1X2`, `PRE_MATCH:CS`, or a registered
-`LIVE:<type>`. Native product IDs vary by event. Moderation obtains their types
+global `marketTypes` selector: for example `PRE_MATCH:1X2`, `PRE_MATCH:CS`,
+`PRE_MATCH:TENNIS_CORRECT_SET_SCORE` or `LIVE:TENNIS_NEXT_OUT`. Native product IDs vary by event. Moderation obtains their types
 from Event's separate `standardMarkets` catalogue metadata, including Standard
 selections inside Builders; it never trusts a submitted name or market type.
 Live enforcement uses the trusted mirror's current type inside the contended

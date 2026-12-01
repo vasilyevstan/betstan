@@ -5,6 +5,7 @@ import {
   EventStatus,
   EventVisibility,
   ILiveEventUpdateEvent,
+  ITennisLiveUpdateEvent, TennisLiveMarketType, tennisLiveMarketId,
   LiveIncidentType,
   LiveMarketStatus,
   LiveMarketType,
@@ -23,6 +24,33 @@ import { Event } from "../../model/Event";
 afterEach(() => {
   jest.restoreAllMocks();
   jest.useRealTimers();
+});
+
+it("reconstructs the Gamecenter tennis occurrence and its public score without changing the fixture on replay", async () => {
+  const eventId = "tennis-one", time = "2030-01-01T12:00:00.000Z";
+  const target = { kind: "POINT" as const, set: 1, game: 1, point: 1 };
+  const type = TennisLiveMarketType.NEXT_POINT_WINNER, marketId = tennisLiveMarketId(eventId, type, target);
+  const update: ITennisLiveUpdateEvent = { sender: "gamemaster_live_event_update", data: {
+    sport: "TENNIS", eventId, sequence: 1, kickoffAt: time, occurredAt: time, phase: "TENNIS_PLAY", home: "One", away: "Two", eventName: "One - Two",
+    bettingStatus: BettingStatus.OPEN, tennisScore: { sets: [], homeGames: 0, awayGames: 0, homePoints: 0, awayPoints: 0, server: "HOME", tiebreak: false },
+    incidents: [{ type: "TENNIS_MATCH_STARTED", id: `${eventId}:1:0`, occurredAt: time }], settlements: [],
+    markets: [{ marketId, marketType: type, target, targetLabel: "Set 1, game 1, point 1", status: LiveMarketStatus.OPEN, marketVersion: 1, quoteVersion: 1,
+      quoteValidUntil: "2030-01-01T12:00:13.000Z", selections: [TeamSide.HOME, TeamSide.AWAY].map(side => ({
+        selectionId: `${marketId}:1:${side}`, side, label: side === TeamSide.HOME ? "One" : "Two", odds: 1.8,
+      })) }],
+  } };
+  await Event.create({ eventId, sport: "TENNIS", home: "One", away: "Two", time, name: "One - Two", visibility: EventVisibility.ONLINE, products: [] });
+  const before = await getStoredPublicEventSnapshot(eventId);
+  const streamed = createPublicEventSnapshotFromLiveUpdate(update, before);
+  const stored = await applyLiveEventUpdate(update);
+  expect(stored).toEqual(streamed);
+  expect(stored?.live).toMatchObject({ tennisScore: update.data.tennisScore, incidentHistory: update.data.incidents, currentMarkets: update.data.markets });
+  expect(stored?.live).not.toHaveProperty("minute");
+  expect(await applyLiveEventUpdate(update)).toBeNull();
+  const changedPlayers = { ...update, data: { ...update.data, sequence: 2, home: "Two", away: "One", incidents: [] } };
+  expect(() => createPublicEventSnapshotFromLiveUpdate(changedPlayers, streamed)).toThrow(/fixture identity/);
+  await expect(applyLiveEventUpdate(changedPlayers)).rejects.toThrow(/fixture identity/);
+  expect(await getStoredPublicEventSnapshot(eventId)).toEqual(stored);
 });
 
 const buildRawEventDocument = () => {

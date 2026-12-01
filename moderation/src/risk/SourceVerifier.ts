@@ -3,7 +3,11 @@ import https from "https";
 import { IModerationAffectedRow, ModerationDeclineReason } from "@betstan/common";
 import { builtinMarketId } from "./BuiltinMarkets";
 
-export interface RiskSourceCheck { kickoffAt: string; affectedRows: IModerationAffectedRow[]; marketTypes?: string[] }
+export interface StandardClassification { eventId: string; productId: string; marketTypeId: string }
+export interface RiskSourceCheck {
+  kickoffAt: string; affectedRows: IModerationAffectedRow[]; marketTypes?: string[];
+  tennisStandards?: StandardClassification[];
+}
 
 export async function readEventAuthority(path: string): Promise<unknown> {
   const configured = process.env.EVENT_SERVICE_URL;
@@ -40,6 +44,10 @@ export async function readEventAuthority(path: string): Promise<unknown> {
  */
 export async function verifyRiskSource(eventId: string, rows: any[], now = new Date(), requireMarketTypes = false): Promise<RiskSourceCheck> {
   const catalogue: any = await readEventAuthority(`/api/event/events/${encodeURIComponent(eventId)}/markets`);
+  return checkCatalogue(catalogue, eventId, rows, now, requireMarketTypes);
+}
+
+export function checkCatalogue(catalogue: any, eventId: string, rows: any[], now: Date, requireMarketTypes: boolean): RiskSourceCheck {
   if (catalogue === null) throw new Error("Event authority unavailable");
   if (!catalogue?.event || catalogue.event.eventId !== eventId
     || !["ONLINE", "OFFLINE"].includes(catalogue.event.visibility)
@@ -55,16 +63,36 @@ export async function verifyRiskSource(eventId: string, rows: any[], now = new D
     return result;
   }
   for (const row of rows) {
-    if (requireMarketTypes && row.betKind !== "LIVE") {
+    const sport = catalogue.event.sport === undefined ? "FOOTBALL" : catalogue.event.sport;
+    if ((sport !== "FOOTBALL" && sport !== "TENNIS") || (row.sport === undefined ? "FOOTBALL" : row.sport) !== sport) {
+      throw new Error("Conflicting Event sport authority");
+    }
+    if (sport === "TENNIS" && (row.home !== catalogue.event.home || row.away !== catalogue.event.away
+        || typeof row.home !== "string" || typeof row.away !== "string" || row.home === row.away)) {
+      throw new Error("Conflicting tennis player authority");
+    }
+    if (sport === "TENNIS" && row.betKind !== "LIVE" && now.getTime() >= Date.parse(catalogue.event.time)) {
+      affectedRows.push({ rowId: row.id, declineReason: ModerationDeclineReason.EVENT_STARTED });
+      continue;
+    }
+    if (sport === "TENNIS" && row.betKind === "LIVE" && typeof catalogue.event.liveEnabled !== "boolean") {
+      throw new Error("Missing tennis live authority");
+    }
+    if ((requireMarketTypes || sport === "TENNIS") && row.betKind !== "LIVE") {
       const productIds = row.marketBet
         ? row.marketBet.selections.filter((selection: any) => selection.origin === "STANDARD").map((selection: any) => selection.marketId)
         : [row.productId];
       for (const productId of productIds) {
         if (!Array.isArray(catalogue.standardMarkets)) throw new Error("Built-in market authority unavailable");
         const matches = catalogue.standardMarkets.filter((product: any) => product.marketId === productId);
-        const id = matches.length === 1 ? builtinMarketId("PRE_MATCH", matches[0].marketType) : undefined;
+        const id = matches.length === 1 ? builtinMarketId("PRE_MATCH", matches[0].marketType, sport) : undefined;
         if (!id) throw new Error("Incomplete built-in market type authority");
-        result.marketTypes!.push(id);
+        if (sport === "TENNIS" && !row.marketBet && (matches[0].marketType !== row.productType ||
+            row.oddsId !== `${productId}_${row.outcomeKey}`)) throw new Error("Conflicting tennis product or outcome");
+        result.marketTypes?.push(id);
+        if (sport === "TENNIS" && requireMarketTypes) {
+          (result.tennisStandards ??= []).push({ eventId, productId, marketTypeId: id });
+        }
       }
     }
     if (row.betKind === "LIVE" && catalogue.event.liveEnabled === false) {

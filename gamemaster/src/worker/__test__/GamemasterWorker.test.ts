@@ -1,6 +1,6 @@
 import mongoose from "mongoose";
 import { ConsumeMessage } from "amqplib";
-import { EventStatus, IEventResultEvent, messengerWrapper } from "@betstan/common";
+import { createTennisPricingModel, EventStatus, IEventResultEvent, messengerWrapper, parseTennisResultEvent } from "@betstan/common";
 
 import EventResultListener from "../../event/listener/EventResultListener";
 import LiveEventUpdatePublisher from "../../event/publisher/LiveEventUpdatePublisher";
@@ -57,6 +57,51 @@ beforeEach(() => {
 });
 
 const baseKickoff = new Date("2025-01-01T12:00:00.000Z");
+
+it("replays the exact confirmed tennis publication intent after restart, then emits one canonical final without football scores", async () => {
+  const eventId = "tennis-worker-replay";
+  await Event.create({ eventId, sport: "TENNIS", tennisModel: createTennisPricingModel(eventId),
+    home: "One", away: "Two", name: "One - Two", time: baseKickoff, liveSeed: "ab".repeat(32) });
+  const live = jest.mocked(LiveEventUpdatePublisher.prototype.publishWithConfirm);
+  const result = jest.mocked(ResultSetPublisher.prototype.publishWithConfirm);
+  live.mockRejectedValueOnce(new Error("lost confirm"));
+  const atStart = () => new GamemasterWorker({ clock: createStaticClock(baseKickoff) });
+  await expect(atStart().checkEventsOnce()).rejects.toThrow("lost confirm");
+  await atStart().checkEventsOnce();
+  expect(live.mock.calls[0][0]).toEqual(live.mock.calls[1][0]);
+  const opening = live.mock.calls.find(([m]) => m.data.sequence === 1)?.[0].data;
+  expect(opening).toMatchObject({ sport: "TENNIS", phase: "TENNIS_PLAY", markets: expect.any(Array) });
+  expect(opening?.markets).toHaveLength(8);
+  expect(opening).not.toHaveProperty("minute");
+  const late = new GamemasterWorker({ clock: createStaticClock(new Date(+baseKickoff + 600_000)), liveKickoffsEnabled: () => false });
+  for (let i = 0; i < 4 && !result.mock.calls.length; i++) await late.checkEventsOnce();
+  const terminal = live.mock.calls.at(-1)?.[0].data;
+  expect(terminal).toMatchObject({ phase: "FULL_TIME", markets: [] });
+  expect(result).toHaveBeenCalledTimes(1);
+  const final = parseTennisResultEvent({ ...result.mock.calls[0][0], sender: "gamemaster_result_set" });
+  expect(final.data.terminal).toEqual({ mode: "LIVE", closingSequence: terminal?.sequence });
+  expect(final.data.result.source).toBe("SIMULATED");
+  expect(final.data).not.toHaveProperty("homeScore");
+  await late.checkEventsOnce();
+  expect(result).toHaveBeenCalledTimes(1);
+  expect(await EventArchive.findOne({ eventId }).lean()).toMatchObject({ sport: "TENNIS", tennisResult: final.data.result });
+});
+
+it.each([true, false])("results tennis without issuing live offers when the global start gate is closed (fixture liveEnabled=%s)", async liveEnabled => {
+  const eventId = "tennis-dark";
+  await Event.create({ eventId, sport: "TENNIS", tennisModel: createTennisPricingModel(eventId),
+    home: "One", away: "Two", time: baseKickoff, liveEnabled });
+  const runAt = (time: Date) => new GamemasterWorker({ clock: createStaticClock(time), liveKickoffsEnabled: () => false }).checkEventsOnce();
+  await runAt(new Date(+baseKickoff - 1000));
+  expect(ResultSetPublisher.prototype.publishWithConfirm).not.toHaveBeenCalled();
+  await runAt(baseKickoff);
+  expect(LiveEventUpdatePublisher.prototype.publishWithConfirm).not.toHaveBeenCalled();
+  const sent = jest.mocked(ResultSetPublisher.prototype.publishWithConfirm).mock.calls;
+  expect(sent).toHaveLength(1);
+  const final = parseTennisResultEvent({ ...sent[0][0], sender: "gamemaster_result_set" });
+  expect(final.data).toMatchObject({ eventId, occurredAt: baseKickoff.toISOString(), terminal: { mode: "RESULT_ONLY" }, result: { source: "SIMULATED" } });
+  expect(await EventArchive.findOne({ eventId }).lean()).toMatchObject({ liveEnabled, tennisResult: final.data.result });
+});
 
 it("reports failed, stale and stopped ticks unhealthy, but an empty successful tick healthy", async () => {
   let now = baseKickoff.getTime();

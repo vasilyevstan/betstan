@@ -59,6 +59,7 @@ export const COUNTDOWN_WINDOW_MS = 10 * 60 * 1000;
 
 const EVENT_PHASE_LABELS = Object.freeze({
   PRE_MATCH: 'Pre-match',
+  TENNIS_PLAY: 'In play',
   FIRST_HALF: 'First half',
   FIRST_HALF_STOPPAGE: 'First-half added time',
   HALF_TIME: 'Half-time',
@@ -68,6 +69,14 @@ const EVENT_PHASE_LABELS = Object.freeze({
 });
 
 const LIVE_MARKET_LABELS = Object.freeze({
+  TENNIS_MATCH_WINNER: 'Match winner',
+  TENNIS_CORRECT_SET_SCORE: 'Correct set score',
+  TENNIS_CURRENT_SET_WINNER: 'Current set winner',
+  TENNIS_CURRENT_GAME_WINNER: 'Current game winner',
+  TENNIS_NEXT_GAME_WINNER: 'Next game winner',
+  TENNIS_NEXT_POINT_WINNER: 'Next point winner',
+  TENNIS_NEXT_OUT: 'Next out',
+  TENNIS_DEUCE: 'Deuce: Yes/No',
   NEXT_YELLOW_CARD: 'Next Yellow Card',
   NEXT_RED_CARD: 'Next Red Card',
   NEXT_CORNER: 'Next Corner Kick',
@@ -96,6 +105,9 @@ const DECLINE_REASON_LABELS = Object.freeze({
 });
 
 const SETTLEMENT_REASON_LABELS = Object.freeze({
+  TENNIS_DECIDED: 'Settled by confirmed play',
+  TENNIS_NO_OCCURRENCE: 'Target did not occur',
+  TENNIS_MANUAL_UNPROVED: 'Void: result did not establish this outcome',
   INCIDENT: 'Settled by incident',
   HALF_TIME: 'Settled at half-time',
   SECOND_HALF_TIME_RESULT: 'Settled by second-half result',
@@ -127,6 +139,8 @@ const FINISHED_STRUCTURAL_INCIDENT_LABELS = Object.freeze({
 });
 
 const FINISHED_KEY_MOMENT_TYPES = new Set([
+  'TENNIS_SET_WON',
+  'TENNIS_MATCH_WON',
   'GOAL',
   'PENALTY_SCORED',
   'PENALTY_MISSED',
@@ -524,6 +538,23 @@ export const getSideLabel = (side, event) => {
 
 export const formatIncident = (incident, event) => {
   const type = incident?.type;
+  if (event?.sport === 'TENNIS') {
+    const winner = getSideLabel(incident?.winner, event);
+    switch (type) {
+      case 'TENNIS_MATCH_STARTED': return 'First serve';
+      case 'TENNIS_SET_STARTED': return `Set ${incident.set} begins`;
+      case 'TENNIS_TIEBREAK_STARTED': return `Set ${incident.set}: tiebreak`;
+      case 'TENNIS_GAME_STARTED': return `Set ${incident.set}, game ${incident.game} begins`;
+      case 'TENNIS_DEUCE_REACHED': return `Deuce in game ${incident.game}, set ${incident.set}`;
+      case 'TENNIS_POINT_WON':
+        if (incident.ending?.kind === 'RALLY_OUT') return `${getSideLabel(incident.ending.hitter, event)} hits out. Point to ${winner}.`;
+        return `${winner} wins the point${incident.ending?.kind === 'DOUBLE_FAULT' ? ' on a double fault' : ''}`;
+      case 'TENNIS_GAME_WON': return `${winner} wins game ${incident.game} of set ${incident.set}`;
+      case 'TENNIS_SET_WON': return `${winner} wins set ${incident.set}`;
+      case 'TENNIS_MATCH_WON': return `${winner} wins the match`;
+      default: return null;
+    }
+  }
   if (!INCIDENT_LABELS[type]) {
     return null;
   }
@@ -796,6 +827,15 @@ const extractSecondHalfScoreLabel = (value) => {
  * parsing the raw identifier itself for an embedded market-type/side token before giving up.
  */
 export const formatLegacyLiveSelectionLabel = (value, row, perspective = 'selected') => {
+  if (row?.sport === 'TENNIS') {
+    const prefix = `${row.marketId}:${row.marketVersion}:`;
+    const outcome = typeof value === 'string' && value.startsWith(prefix) ? value.slice(prefix.length) : value;
+    if (outcome === 'HOME' || outcome === 'AWAY') return outcome === 'HOME' ? row.home || 'First player' : row.away || 'Second player';
+    if (outcome === 'YES' || outcome === 'NO') return outcome === 'YES' ? 'Yes' : 'No';
+    const sets = typeof outcome === 'string' && /^SETS_(2_[01]|[01]_2)$/.test(outcome);
+    if (sets) return outcome.slice(5).replace('_', '–');
+    return value;
+  }
   if (!looksLikeRawLiveSelectionLabel(value)) {
     return value;
   }

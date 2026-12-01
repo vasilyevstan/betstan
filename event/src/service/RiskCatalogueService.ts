@@ -1,19 +1,22 @@
 import { EventPhase, EventStatus, EventVisibility, marketKey, MarketValidationError } from "@betstan/common";
-import { Event } from "../model/Event";
+import { confirmedFixtureFilter, Event } from "../model/Event";
 import { buildHasOfflineIntentExpression, buildHasUnresolvedVisibilityAuthorityExpression } from "../model/visibilityAuthorityExpressions";
 import { createPublicEventSnapshot, PublicEventSnapshot } from "../live/LiveEventReadModel";
 import { marketCatalog, MarketUnavailableError } from "./MarketQuoteService";
 
 const activePhases = Object.values(EventPhase).filter(phase => ![EventPhase.PRE_MATCH, EventPhase.FULL_TIME].includes(phase));
 const eligible = (now: Date) => ({
+  ...confirmedFixtureFilter,
   visibility: EventVisibility.ONLINE, status: EventStatus.NO_RESULT,
   $expr: { $not: [{ $or: [buildHasOfflineIntentExpression(), buildHasUnresolvedVisibilityAuthorityExpression()] }] },
   $or: [
     { time: { $gt: now }, $or: [{ "live.phase": { $exists: false } }, { "live.phase": EventPhase.PRE_MATCH }] },
     { "live.phase": { $in: activePhases } },
+    { sport: "TENNIS", "live.phase": "TENNIS_PLAY" },
   ],
 });
 const identity = (event: PublicEventSnapshot) => ({
+  ...(event.sport ? { sport: event.sport } : {}),
   eventId: event.eventId, name: event.name, time: event.time, phase: event.live?.phase ?? EventPhase.PRE_MATCH,
 });
 export interface RiskChoiceOffer {

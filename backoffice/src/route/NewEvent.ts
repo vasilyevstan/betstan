@@ -3,6 +3,7 @@ import { Event } from "../model/Event";
 import {
   EventStatus,
   EventVisibility,
+  createTennisPricingModel,
   messengerWrapper,
 } from "@betstan/common";
 import mongoose from "mongoose";
@@ -22,6 +23,15 @@ router.post("/api/backoffice/new_event", async (req: Request, res: Response) => 
   const visibility = req.body.visibility ?? EventVisibility.ONLINE;
   const liveEnabled = req.body.liveEnabled ?? true;
   const cashBackEnabled = req.body.cashBackEnabled ?? true;
+  const sport = req.body.sport === undefined ? "FOOTBALL" : req.body.sport;
+  if (sport !== "FOOTBALL" && sport !== "TENNIS") {
+    res.status(400).send({ message: "Choose Football or Tennis" });
+    return;
+  }
+  if (sport === "TENNIS" && home.toLowerCase() === away.toLowerCase()) {
+    res.status(400).send({ message: "Enter two different tennis players" });
+    return;
+  }
   if ((req.body.liveEnabled !== undefined && typeof req.body.liveEnabled !== "boolean")
     || (req.body.cashBackEnabled !== undefined && typeof req.body.cashBackEnabled !== "boolean")) {
     res.status(400).send({ message: "Live game and cash-back settings must be on or off" });
@@ -73,6 +83,7 @@ router.post("/api/backoffice/new_event", async (req: Request, res: Response) => 
     visibility,
     ...(liveEnabled ? {} : { liveEnabled: false }),
     ...(cashBackEnabled ? {} : { cashBackEnabled: false }),
+    ...(sport === "TENNIS" ? { sport } : {}),
   });
   const existingEvent = await Event.findOne({ creationRequestId }).select(
     "+creationRequestId +creationRequestFingerprint "
@@ -99,10 +110,16 @@ router.post("/api/backoffice/new_event", async (req: Request, res: Response) => 
     return;
   }
 
+  if (sport === "TENNIS" && process.env.TENNIS_CREATION_ENABLED !== "true") {
+    res.status(503).send({ message: "New tennis matches are not enabled" });
+    return;
+  }
   const eventTime = new Date(Date.now() + delaySeconds * 1000);
+  const eventId = new mongoose.Types.ObjectId().toHexString();
 
   const event = new Event({
-    eventId: new mongoose.Types.ObjectId().toHexString(),
+    eventId,
+    ...(sport === "TENNIS" ? { sport, tennisModel: createTennisPricingModel(eventId) } : {}),
     name: `${home} - ${away}`,
     time: eventTime.toISOString(),
     home,

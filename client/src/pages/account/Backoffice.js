@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import { format } from 'date-fns';
+import TennisResultForm from './TennisResultForm';
 
 const MAX_TEAM_NAME_LENGTH = 80;
 const BACKOFFICE_KICKOFF_DELAY_SECONDS = 15 * 60;
@@ -59,6 +60,7 @@ const HandleBackoffice = ({ onChanged, refreshToken }) => {
   const [visibilityFilter, setVisibilityFilter] = useState('ALL');
   const [newEventHome, setNewEventHome] = useState('');
   const [newEventAway, setNewEventAway] = useState('');
+  const [newEventSport, setNewEventSport] = useState('FOOTBALL');
   const [newEventLiveEnabled, setNewEventLiveEnabled] = useState(true);
   const [newEventCashBackEnabled, setNewEventCashBackEnabled] = useState(true);
   const [isLoading, setIsLoading] = useState(true);
@@ -239,7 +241,11 @@ const HandleBackoffice = ({ onChanged, refreshToken }) => {
     const home = newEventHome.trim();
     const away = newEventAway.trim();
     if (!home || !away) {
-      setActionError('Enter both home and away team names.');
+      setActionError(newEventSport === 'TENNIS' ? 'Enter both player names.' : 'Enter both home and away team names.');
+      return;
+    }
+    if (newEventSport === 'TENNIS' && home.toLowerCase() === away.toLowerCase()) {
+      setActionError('Enter two different players.');
       return;
     }
     if (!creationRequestId.current) {
@@ -253,6 +259,7 @@ const HandleBackoffice = ({ onChanged, refreshToken }) => {
         away,
         kickoffDelaySeconds: BACKOFFICE_KICKOFF_DELAY_SECONDS,
         requestId: creationRequestId.current,
+        ...(newEventSport === 'TENNIS' ? { sport: newEventSport } : {}),
         ...(!newEventLiveEnabled ? { liveEnabled: false } : {}),
         ...(!newEventCashBackEnabled ? { cashBackEnabled: false } : {}),
       }),
@@ -291,8 +298,8 @@ const HandleBackoffice = ({ onChanged, refreshToken }) => {
           <h3 className="h5 backoffice-event__name" id={`backoffice-event-${event.eventId}`}>{eventName}</h3>
           <p className="backoffice-kickoff">
             {kickoffLabel
-              ? <>Kickoff: <time dateTime={event.time}>{kickoffLabel}</time></>
-              : 'Kickoff time unavailable'}
+              ? <>{event.sport === 'TENNIS' ? 'Tennis · Match start:' : 'Kickoff:'} <time dateTime={event.time}>{kickoffLabel}</time></>
+              : event.sport === 'TENNIS' ? 'Match start unavailable' : 'Kickoff time unavailable'}
           </p>
           <div className="backoffice-states">
             <span className="backoffice-state">{event.liveEnabled === false ? 'Pre-match only' : 'Pre-match and live'}</span>
@@ -306,6 +313,7 @@ const HandleBackoffice = ({ onChanged, refreshToken }) => {
           </div>
         </header>
         <div className="backoffice-event__controls">
+          {event.sport === 'TENNIS' ? <TennisResultForm event={event} createRequestId={createRequestId} disabled={Boolean(busyAction)} /> :
           <form className="backoffice-scores" aria-label={`Final result for ${eventName}`}
             aria-describedby="backoffice-result-help" onSubmit={(submitEvent) => {
             submitEvent.preventDefault();
@@ -359,7 +367,7 @@ const HandleBackoffice = ({ onChanged, refreshToken }) => {
             >
               {busyAction === resultActionId ? 'Saving...' : 'Save final result'}
             </button>
-          </form>
+          </form>}
           <div className={`backoffice-event__actions${canAnalyse ? ' backoffice-event__actions--analysis' : ''}`}>
             <button
               type="button"
@@ -416,8 +424,17 @@ const HandleBackoffice = ({ onChanged, refreshToken }) => {
           submitEvent.preventDefault();
           createNewEvent();
         }}>
+          <div className="backoffice-field backoffice-create__sport">
+            <label className="form-label" htmlFor="backoffice-new-sport">Sport</label>
+            <select id="backoffice-new-sport" className="form-select backoffice-control" value={newEventSport}
+              disabled={Boolean(busyAction)} onChange={event => {
+                creationRequestId.current = ''; setNewEventSport(event.target.value);
+              }}>
+              <option value="FOOTBALL">Football</option><option value="TENNIS">Tennis</option>
+            </select>
+          </div>
           <div className="backoffice-field">
-            <label className="form-label" htmlFor="backoffice-new-home">Home team</label>
+            <label className="form-label" htmlFor="backoffice-new-home">{newEventSport === 'TENNIS' ? 'First player' : 'Home team'}</label>
             <input
               id="backoffice-new-home"
               value={newEventHome}
@@ -431,7 +448,7 @@ const HandleBackoffice = ({ onChanged, refreshToken }) => {
             />
           </div>
           <div className="backoffice-field">
-            <label className="form-label" htmlFor="backoffice-new-away">Away team</label>
+            <label className="form-label" htmlFor="backoffice-new-away">{newEventSport === 'TENNIS' ? 'Second player' : 'Away team'}</label>
             <input
               id="backoffice-new-away"
               value={newEventAway}
@@ -471,7 +488,9 @@ const HandleBackoffice = ({ onChanged, refreshToken }) => {
             {busyAction === 'create' ? 'Creating...' : 'Create'}
           </button>
         </form>
-        <p className="backoffice-help">Kickoff is scheduled 15 minutes after creation. Pre-match-only events receive an automatic final result at kickoff without a live game. Event mode is fixed at creation; cash back can be changed later.</p>
+        <p className="backoffice-help">{newEventSport === 'TENNIS'
+          ? 'First serve is scheduled 15 minutes after creation. Pre-match-only matches receive an automatic final result at their start without a live game.'
+          : 'Kickoff is scheduled 15 minutes after creation. Pre-match-only events receive an automatic final result at kickoff without a live game.'} Event mode is fixed at creation; cash back can be changed later.</p>
       </div>
     </div>
     <section className="backoffice-discovery" aria-label="Find events">
@@ -479,7 +498,7 @@ const HandleBackoffice = ({ onChanged, refreshToken }) => {
         <div className="backoffice-field backoffice-search">
           <label className="form-label" htmlFor="backoffice-search">Search events</label>
           <input id="backoffice-search" type="search" className="form-control backoffice-control"
-            placeholder="Event or team name" value={searchTerm}
+            placeholder="Event, team or player name" value={searchTerm}
             onChange={(event) => changeFilter(setSearchTerm, event.target.value)} />
         </div>
         <div className="backoffice-field">

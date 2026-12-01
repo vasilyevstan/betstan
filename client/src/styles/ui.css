@@ -2051,6 +2051,11 @@ body {
   gap: 0.75rem;
 }
 
+.backoffice-create__sport {
+  grid-column: 1 / -1;
+  width: min(100%, 14rem);
+}
+
 .backoffice-save-result {
   grid-column: 1 / -1;
 }

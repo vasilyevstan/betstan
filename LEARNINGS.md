@@ -24,6 +24,7 @@ Working guide, not policy: [CONTRIBUTING.md](CONTRIBUTING.md) owns rules, [agent
 - Persist deterministic simulation transitions.
 - One quote identity must map to one validity interval; a material change creates a new quote version even with unchanged prices.
 - Compare submission time with expiry and the earliest authority-ending boundary, including equality. Use exact IDs, never position.
+- Exercise live admission against Event's actual catalogue. A mock that supplies an explicit `liveEnabled: true` can hide an omitted field and leave a valid ticket pending.
 
 ## UI, timelines and access
 

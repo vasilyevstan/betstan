@@ -2,6 +2,7 @@ import {
   BettingStatus,
   EventPhase,
   LiveMarketStatus,
+  TennisLiveMarketType,
 } from "@betstan/common";
 import { Schema, model } from "mongoose";
 import {
@@ -35,6 +36,7 @@ const selectionSchema = new Schema(
 
 const marketSchema = new Schema(
   {
+    target: Schema.Types.Mixed, targetLabel: String,
     marketId: {
       type: String,
       required: true,
@@ -42,7 +44,7 @@ const marketSchema = new Schema(
     marketType: {
       type: String,
       required: true,
-      enum: Object.values(LiveMarketType),
+      enum: [...Object.values(LiveMarketType), ...Object.values(TennisLiveMarketType)],
     },
     marketVersion: {
       type: Number,
@@ -147,6 +149,7 @@ const marketHistorySchema = new Schema(
 
 const settlementSchema = new Schema(
   {
+    marketType: String, target: Schema.Types.Mixed,
     marketId: {
       type: String,
       required: true,
@@ -158,7 +161,7 @@ const settlementSchema = new Schema(
     settlementReason: {
       type: String,
       required: true,
-      enum: Object.values(LiveSettlementReason),
+      enum: [...Object.values(LiveSettlementReason), "TENNIS_DECIDED", "TENNIS_NO_OCCURRENCE", "TENNIS_MANUAL_UNPROVED"],
     },
     settlementSequence: {
       type: Number,
@@ -166,7 +169,7 @@ const settlementSchema = new Schema(
     },
     winningSide: {
       type: String,
-      required: true,
+      required: function (this: { settlementReason?: string }) { return !this.settlementReason?.startsWith("TENNIS_"); },
       enum: Object.values(TeamSide),
     },
     winningSelection: {
@@ -178,6 +181,14 @@ const settlementSchema = new Schema(
 );
 
 const liveEventMirrorSchema = new Schema({
+  sport: { type: String, enum: ["FOOTBALL", "TENNIS"] },
+  tennisScore: Schema.Types.Mixed,
+  tennisHistoryComplete: Boolean,
+  tennisWindows: { type: [new Schema({
+    marketId: String, marketVersion: Number, quoteVersion: Number, openedAt: String, endedAt: String,
+    openSequence: Number, endSequence: Number, endedBySuspension: Boolean, offer: Schema.Types.Mixed,
+    home: String, away: String, kickoffAt: String,
+  }, { _id: false })], default: undefined },
   eventId: {
     type: String,
     required: true,
@@ -198,7 +209,7 @@ const liveEventMirrorSchema = new Schema({
   },
   minute: {
     type: Number,
-    required: true,
+    required: function (this: { sport?: string }) { return this.sport !== "TENNIS"; },
   },
   addedTime: {
     type: Number,
@@ -207,15 +218,15 @@ const liveEventMirrorSchema = new Schema({
   phase: {
     type: String,
     required: true,
-    enum: Object.values(EventPhase),
+    enum: [...Object.values(EventPhase), "TENNIS_PLAY"],
   },
   homeScore: {
     type: Number,
-    required: true,
+    required: function (this: { sport?: string }) { return this.sport !== "TENNIS"; },
   },
   awayScore: {
     type: Number,
-    required: true,
+    required: function (this: { sport?: string }) { return this.sport !== "TENNIS"; },
   },
   bettingStatus: {
     type: String,

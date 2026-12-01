@@ -1,6 +1,6 @@
-import { APublisher, IEventResultEvent, QueueNames } from "@betstan/common";
+import { APublisher, SportResultEvent, QueueNames } from "@betstan/common";
 
-class ResultSetPublisher extends APublisher<IEventResultEvent> {
+class ResultSetPublisher extends APublisher<SportResultEvent> {
   serviceName: string = "gamemaster_result_set";
   queue: QueueNames.EVENT_RESULT = QueueNames.EVENT_RESULT;
 
@@ -12,7 +12,7 @@ class ResultSetPublisher extends APublisher<IEventResultEvent> {
     await super.initConfirmChannel();
   }
 
-  async publishWithConfirm(data: IEventResultEvent): Promise<void> {
+  async publishWithConfirm(data: SportResultEvent): Promise<void> {
     await super.publishWithConfirm(data);
   }
 }

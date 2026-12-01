@@ -4,7 +4,8 @@ import {
   BetKind, BettingStatus, CashBackSelectionIdentity, CashBackSelectionQuote,
   CashBackSourceDenialReason, CashBackSourceEvidence, CashBackSourceReleaseRequest,
   CashBackSourceReply, CashBackSourceRequest, CashBackSourceReserveRequest,
-  EventPhase, EventStatus, ILiveEventUpdateEvent, LiveMarketStatus,
+  EventPhase, EventStatus, SportLiveUpdateEvent, LiveMarketStatus, EventSport,
+  tennisLiveMarketId, tennisOutcomeKey,
 } from "@betstan/common";
 import { Event } from "../model/Event";
 import { EventArchive } from "../model/EventArchive";
@@ -12,9 +13,11 @@ import { GamemasterCashBackHold } from "../model/liveStateFields";
 
 interface SourceRecord {
   eventId: string;
+  sport?: EventSport;
+  liveEnabled?: boolean;
   time: Date;
   status: EventStatus;
-  phase?: EventPhase;
+  phase?: EventPhase | "TENNIS_PLAY";
   liveSequence?: number;
   liveConfirmedReplayCursor?: number;
   cashBackGeneration?: number;
@@ -22,7 +25,7 @@ interface SourceRecord {
   cashBackAuthorityAt?: Date;
   cashBackHold?: GamemasterCashBackHold;
   cashBackArchived?: boolean;
-  cashBackAuthoritySnapshot?: ILiveEventUpdateEvent["data"];
+  cashBackAuthoritySnapshot?: SportLiveUpdateEvent["data"];
   pendingAuthority: boolean;
   observedAt: Date;
 }
@@ -34,15 +37,15 @@ const time = (value: unknown): value is string =>
   && new Date(value).toISOString() === value;
 const digest = (value: unknown): string =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
-const operationParts = (request: CashBackSourceRequest): readonly unknown[] => [
+const operationParts = (request: CashBackSourceRequest<EventSport>): readonly unknown[] => [
   request.operation.clientOperationId, request.operation.operationId,
   request.operation.fingerprint, request.operation.userId, request.operation.slipId,
   request.operation.betKind, request.participant.owner, request.participant.eventId,
 ];
 
 const deny = (
-  request: CashBackSourceRequest, reason: CashBackSourceDenialReason, observedAt: Date
-): CashBackSourceReply => {
+  request: CashBackSourceRequest<EventSport>, reason: CashBackSourceDenialReason, observedAt: Date
+): CashBackSourceReply<EventSport> => {
   console.warn("gamemaster_cash_back_denied", {
     requestId: request.requestId, eventId: request.participant.eventId, reason,
   });
@@ -60,7 +63,7 @@ const readSource = async (eventId: string): Promise<SourceRecord | undefined> =>
     { $match: { eventId } },
     // Pricing must never read the private seed, timeline or future transitions.
     { $project: {
-      eventId: 1, time: 1, status: 1, phase: 1,
+      eventId: 1, time: 1, status: 1, phase: 1, sport: 1, liveEnabled: 1,
       liveSequence: 1, liveConfirmedReplayCursor: 1,
       cashBackGeneration: 1, cashBackAuthorityRevision: 1, cashBackAuthorityAt: 1,
       cashBackHold: 1, cashBackArchived: 1, cashBackAuthoritySnapshot: 1,
@@ -68,6 +71,8 @@ const readSource = async (eventId: string): Promise<SourceRecord | undefined> =>
       pendingAuthority: { $or: [
         { $ne: [{ $ifNull: ["$cashBackAuthorityIntent", null] }, null] },
         { $ne: [{ $ifNull: ["$pendingResult", null] }, null] },
+        { $ne: [{ $ifNull: ["$tennisManualDecision", null] }, null] },
+        { $ne: [{ $ifNull: ["$tennisResult", null] }, null] },
         { $ne: [{ $ifNull: ["$resultPublishedAt", null] }, null] },
         { $ne: [{ $ifNull: ["$simulationFailure.quarantinedAt", null] }, null] },
       ] },
@@ -78,15 +83,15 @@ const readSource = async (eventId: string): Promise<SourceRecord | undefined> =>
 
 const buildEvidence = (
   record: SourceRecord,
-  request: Exclude<CashBackSourceRequest, CashBackSourceReleaseRequest>
-): CashBackSourceEvidence | CashBackSourceDenialReason => {
+  request: Exclude<CashBackSourceRequest<EventSport>, CashBackSourceReleaseRequest>
+): CashBackSourceEvidence<EventSport> | CashBackSourceDenialReason => {
   if (record.cashBackArchived) return "ARCHIVED";
   if (record.status !== EventStatus.NO_RESULT || record.phase === EventPhase.FULL_TIME) return "RESOLVED";
   if (record.pendingAuthority) return "AUTHORITY_CHANGE_PENDING";
   const phase = record.phase;
   if (
     !counter(record.cashBackGeneration) || !counter(record.cashBackAuthorityRevision)
-    || !phase || !Object.values(EventPhase).includes(phase)
+    || !phase || !(phase === "TENNIS_PLAY" ? record.sport === "TENNIS" : Object.values(EventPhase).includes(phase))
     || !(record.time instanceof Date) || !Number.isFinite(record.time.getTime())
     || !(record.cashBackAuthorityAt instanceof Date)
     || !Number.isFinite(record.cashBackAuthorityAt.getTime())
@@ -97,7 +102,9 @@ const buildEvidence = (
   ) return "GENERATION_EXHAUSTED";
   const kickoffAt = record.time.toISOString();
   let cutoffAt: string | null = kickoffAt;
-  let quoteEvidence: Extract<CashBackSourceEvidence, { owner: "GAMEMASTER" }>["quoteEvidence"];
+  if (request.action === "SNAPSHOT" && (!Array.isArray(request.selections) ||
+    request.selections.some(s => (s.sport ?? "FOOTBALL") !== (record.sport ?? "FOOTBALL")))) return "UNKNOWN_AUTHORITY";
+  let quoteEvidence: Extract<CashBackSourceEvidence<EventSport>, { owner: "GAMEMASTER" }>["quoteEvidence"];
   if (request.operation.betKind === BetKind.PRE_MATCH) {
     if (phase !== EventPhase.PRE_MATCH || record.observedAt.getTime() >= record.time.getTime()) {
       return "DEADLINE_REACHED";
@@ -107,25 +114,31 @@ const buildEvidence = (
     const snapshot = record.cashBackAuthoritySnapshot;
     if (
       !snapshot || snapshot.eventId !== record.eventId || snapshot.phase !== phase
+      || (snapshot.sport ?? "FOOTBALL") !== (record.sport ?? "FOOTBALL")
+      || (record.sport === "TENNIS" && (record.liveEnabled === false || phase !== "TENNIS_PLAY" || snapshot.kickoffAt !== kickoffAt
+        || !counter(snapshot.sequence) || snapshot.sequence < 1 || !Array.isArray(snapshot.settlements)))
       || snapshot.sequence !== record.liveSequence
       || snapshot.sequence !== record.liveConfirmedReplayCursor
       || snapshot.bettingStatus !== BettingStatus.OPEN
       || !Array.isArray(snapshot.markets)
     ) return "UNKNOWN_AUTHORITY";
-    const selections: readonly CashBackSelectionIdentity[] =
+    const selections: readonly CashBackSelectionIdentity<EventSport>[] =
       request.action === "SNAPSHOT"
         ? request.selections
         : request.expected.evidence.owner === "GAMEMASTER"
           && request.expected.evidence.quoteEvidence.kind === "LIVE"
           ? request.expected.evidence.quoteEvidence.quotes : [];
     if (!Array.isArray(selections) || selections.length === 0) return "PROTOCOL_ERROR";
-    const quotes: Extract<CashBackSelectionQuote, { betKind: BetKind.LIVE }>[] = [];
+    const quotes: Extract<CashBackSelectionQuote<EventSport>, { betKind: BetKind.LIVE }>[] = [];
     for (const selection of selections) {
       if (selection.betKind !== BetKind.LIVE || selection.eventId !== record.eventId) return "PROTOCOL_ERROR";
-      const market = snapshot.markets.find(candidate =>
+      if (snapshot.sport === "TENNIS" && snapshot.settlements.some(s => s.marketId === selection.marketId &&
+        s.marketVersion === selection.marketVersion)) return "RESOLVED";
+      const markets = snapshot.markets.filter(candidate =>
         candidate.marketId === selection.marketId && candidate.marketVersion === selection.marketVersion
       );
-      if (!market) return "UNKNOWN_AUTHORITY";
+      if (markets.length !== 1) return "UNKNOWN_AUTHORITY";
+      const market = markets[0];
       if (market.status === LiveMarketStatus.SETTLED) return "RESOLVED";
       if (market.status === LiveMarketStatus.SUSPENDED) return "SUSPENDED";
       if (market.status === LiveMarketStatus.CLOSED) return "QUOTE_CHANGED";
@@ -139,19 +152,32 @@ const buildEvidence = (
         || !time(market.quoteValidUntil)
       ) return "UNKNOWN_AUTHORITY";
       if (record.observedAt.getTime() >= Date.parse(market.quoteValidUntil)) return "DEADLINE_REACHED";
-      const quote: Extract<CashBackSelectionQuote, { betKind: BetKind.LIVE }> = {
-        betKind: BetKind.LIVE, slipRowId: selection.slipRowId,
+      const fields = {
+        betKind: BetKind.LIVE as const, slipRowId: selection.slipRowId,
         eventId: selection.eventId, productId: selection.productId, oddsId: selection.oddsId,
-        marketId: market.marketId, marketType: market.marketType,
+        marketId: market.marketId,
         marketVersion: market.marketVersion, selectionId: selected[0].selectionId,
-        quoteVersion: market.quoteVersion, marketStatus: LiveMarketStatus.OPEN,
+        quoteVersion: market.quoteVersion, marketStatus: LiveMarketStatus.OPEN as const,
         odds: String(selected[0].odds), quoteValidUntil: market.quoteValidUntil,
         quoteFingerprint: digest([
           market.marketId, market.marketVersion, selected[0].selectionId,
           market.quoteVersion, selected[0].odds, market.quoteValidUntil,
         ]),
       };
-      quotes.push(quote);
+      if (selection.sport === "TENNIS") {
+        if (snapshot.sport !== "TENNIS" || !("target" in market) || !isDeepStrictEqual(selection.target, market.target) ||
+          selection.productId !== market.marketId || selection.oddsId !== `${market.marketId}:${selection.selectionId}`) return "QUOTE_CHANGED";
+        try {
+          if (tennisLiveMarketId(record.eventId, selection.marketType, selection.target) !== market.marketId ||
+            selection.selectionId !== `${market.marketId}:${market.marketVersion}:${tennisOutcomeKey(selection.marketType, selection.outcomeKey)}`) return "QUOTE_CHANGED";
+        } catch { return "UNKNOWN_AUTHORITY"; }
+        const { target, outcomeKey, marketType, sport } = selection;
+        // Target/type/outcome correlation validated above; never copy arbitrary request fields.
+        quotes.push({ ...fields, sport, target, outcomeKey, marketType } as Extract<CashBackSelectionQuote<"TENNIS">, { betKind: BetKind.LIVE }>);
+      } else {
+        if (snapshot.sport === "TENNIS") return "UNKNOWN_AUTHORITY";
+        quotes.push({ ...fields, marketType: selection.marketType });
+      }
     }
     const [first, ...rest] = quotes;
     if (!first) return "PROTOCOL_ERROR";
@@ -163,6 +189,7 @@ const buildEvidence = (
     authorityFingerprint: digest([
       record.eventId, record.cashBackAuthorityRevision, phase,
       record.liveSequence ?? 0, kickoffAt, quoteEvidence,
+      ...(record.sport === "TENNIS" ? [record.sport] : []),
     ]),
     occurredAt: record.cashBackAuthorityAt.toISOString(),
     kickoffAt, cutoffAt,
@@ -175,8 +202,8 @@ const buildEvidence = (
 };
 
 export const handleCashBackSourceRequest = async (
-  request: CashBackSourceRequest
-): Promise<CashBackSourceReply> => {
+  request: CashBackSourceRequest<EventSport>
+): Promise<CashBackSourceReply<EventSport>> => {
   if (
     !request || !request.operation || !request.participant
     || request.participant.owner !== "GAMEMASTER"
@@ -260,6 +287,7 @@ export const handleCashBackSourceRequest = async (
       cashBackAuthorityRevision: record.cashBackAuthorityRevision,
       cashBackHold: { $exists: false }, cashBackAuthorityIntent: { $exists: false },
       cashBackArchived: { $ne: true }, pendingResult: null, resultPublishedAt: null,
+      tennisManualDecision: null, tennisResult: null, "simulationFailure.quarantinedAt": null,
       status: EventStatus.NO_RESULT,
       $expr: { $lt: ["$$NOW", new Date(deadline)] },
     },
@@ -293,7 +321,7 @@ export const handleCashBackSourceRequest = async (
 
 const release = async (
   request: CashBackSourceReleaseRequest, record: SourceRecord
-): Promise<CashBackSourceReply> => {
+): Promise<CashBackSourceReply<EventSport>> => {
   const decision = request.decision;
   if (
     !counter(request.baseGeneration) || request.baseGeneration > Number.MAX_SAFE_INTEGER - 2

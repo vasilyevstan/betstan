@@ -8,6 +8,7 @@ import { DeleteSlipRow } from "./route/DeleteSlipRow";
 import { CleanSlip } from "./route/CleanSlip";
 import { PlaceBet } from "./route/PlaceBet";
 import { MarketSelection } from "./route/MarketSelection";
+import { PlacementReceipt } from "./route/PlacementReceipt";
 
 const cors = require("cors");
 const app = express();
@@ -21,6 +22,7 @@ app.get("/health", (_req, res) => {
 
 app.use(cors());
 app.use(json());
+app.use(PlacementReceipt);
 app.use(
   cookieSession({
     signed: false,

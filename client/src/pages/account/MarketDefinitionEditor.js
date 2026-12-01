@@ -6,8 +6,8 @@ import MarketLayoutEditor from './MarketLayoutEditor';
 
 const numberInput = (value) => value === '' ? '' : Number(value);
 const newRule = () => ({ kind: 'COMPARE', metric: 'TOTAL_GOALS', comparison: 'GT', value: 2.5 });
-export const blankMarketDefinition = () => ({
-  schemaVersion: 1, name: '', settlementMode: 'MANUAL', outcomeMode: 'EXCLUSIVE', coverage: 'COMPLETE',
+export const blankMarketDefinition = (sport = 'FOOTBALL') => ({
+  ...(sport === 'TENNIS' ? { schemaVersion: 2, sport } : { schemaVersion: 1 }), name: '', settlementMode: 'MANUAL', outcomeMode: 'EXCLUSIVE', coverage: 'COMPLETE',
   terms: '', parameters: [], outcomes: [{ key: '', label: '' }, { key: '', label: '' }],
 });
 
@@ -26,8 +26,36 @@ const renameReference = (rule, from, to) => {
     return typeof rule.value === 'object' && rule.value.parameter === from ? { ...rule, value: { parameter: to } } : rule;
   }
   if (rule.kind === 'NOT') return { ...rule, rule: renameReference(rule.rule, from, to) };
-  return { ...rule, rules: rule.rules.map((child) => renameReference(child, from, to)) };
+  if (rule.rules) return { ...rule, rules: rule.rules.map((child) => renameReference(child, from, to)) };
+  return rule.sets?.parameter === from ? { ...rule, sets: { parameter: to } } : rule;
 };
+
+const tennisConditions = {
+  MATCH_WINNER: 'Match winner', OPENING_GAME_WINNER: 'Opening game winner', CORRECT_SET_SCORE: 'Correct score in sets',
+  PLAYER_SETS: 'Sets won by one player', TOTAL_SETS: 'Total sets played',
+};
+const tennisRule = (kind = 'MATCH_WINNER', player = 'HOME') => {
+  if (kind === 'CORRECT_SET_SCORE') return { kind, homeSets: 2, awaySets: 0 };
+  if (kind === 'TOTAL_SETS') return { kind, sets: 2 };
+  return { kind, player, ...(kind === 'PLAYER_SETS' ? { sets: 1 } : {}) };
+};
+const TennisRuleEditor = ({ rule, parameters, onChange }) => <div className="market-rule market-form-grid">
+  <label>Condition<select className="form-select" value={rule.kind} onChange={(e) => onChange(tennisRule(e.target.value, rule.player))}>
+    {Object.entries(tennisConditions).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+  </select></label>
+  {rule.player && <label>Player<select className="form-select" value={rule.player} onChange={(e) => onChange({ ...rule, player: e.target.value })}>
+    <option value="HOME">First-listed player</option><option value="AWAY">Second-listed player</option>
+  </select></label>}
+  {rule.kind === 'CORRECT_SET_SCORE' && <label>Final score in sets<select className="form-select" value={`${rule.homeSets}-${rule.awaySets}`}
+    onChange={(e) => { const [homeSets, awaySets] = e.target.value.split('-').map(Number); onChange({ ...rule, homeSets, awaySets }); }}>
+    {['2-0', '2-1', '1-2', '0-2'].map(value => <option key={value} value={value}>{value.replace('-', '–')}</option>)}
+  </select></label>}
+  {'sets' in rule && <label>Set count<select className="form-select" value={typeof rule.sets === 'object' ? `param:${rule.sets.parameter}` : rule.sets}
+    onChange={(e) => onChange({ ...rule, sets: e.target.value.startsWith('param:') ? { parameter: e.target.value.slice(6) } : Number(e.target.value) })}>
+    {(rule.kind === 'PLAYER_SETS' ? [0, 1, 2] : [2, 3]).map(n => <option key={n} value={n}>{n}</option>)}
+    {parameters.map(p => <option key={p.localId} value={`param:${p.key}`}>Parameter: {p.label || p.key}</option>)}
+  </select></label>}
+</div>;
 
 const RuleEditor = ({ rule, parameters, onChange, depth = 1 }) => <div className="market-rule">
   <div className="market-form-grid">
@@ -108,6 +136,8 @@ const MarketDefinitionEditor = ({ initial, initialLayout, disabled, onSave, onCa
     return { ...previous, parameters, outcomes };
   });
   const automatic = definition.settlementMode === 'FINAL_SCORE';
+  const tennis = definition.sport === 'TENNIS';
+  const ConditionEditor = tennis ? TennisRuleEditor : RuleEditor;
   const save = () => {
     const { parameters, outcomes, layout, ...rest } = definition;
     if (layoutError(layout, outcomes)) return;
@@ -132,8 +162,8 @@ const MarketDefinitionEditor = ({ initial, initialLayout, disabled, onSave, onCa
           const settlementMode = event.target.value;
           setDefinition((previous) => ({
             ...previous, settlementMode,
-            outcomes: previous.outcomes.map((outcome) => settlementMode === 'MANUAL'
-              ? outcome : { ...outcome, rule: outcome.rule || newRule() }),
+            outcomes: previous.outcomes.map((outcome, i) => settlementMode === 'MANUAL'
+              ? outcome : { ...outcome, rule: outcome.rule || (tennis ? tennisRule('MATCH_WINNER', i === 1 ? 'AWAY' : 'HOME') : newRule()) }),
           }));
         }}>
           <option value="MANUAL">Manual</option>
@@ -157,7 +187,7 @@ const MarketDefinitionEditor = ({ initial, initialLayout, disabled, onSave, onCa
         onChange={(layout) => change('layout', layout)}
         onRename={(key, label) => updateOutcome(definition.outcomes.findIndex((outcome) => outcome.key === key), { label })} />
       <h3 className="market-subheading">Parameters</h3>
-      <p className="market-help">A number chosen per event, such as a goals line. It is locked once the market is published.</p>
+      <p className="market-help">A number chosen per event, such as {tennis ? 'a set count' : 'a goals line'}. It is locked once the market is published.</p>
       {definition.parameters.map((parameter, index) => <fieldset className="market-parameter" key={parameter.localId}>
         <legend>Parameter {index + 1}</legend>
         <div className="market-form-grid">
@@ -177,12 +207,13 @@ const MarketDefinitionEditor = ({ initial, initialLayout, disabled, onSave, onCa
       </fieldset>)}
       <button className={marketActionClass()} type="button" disabled={definition.parameters.length >= 16}
         onClick={() => change('parameters', deriveKeys([...definition.parameters, ...withLocalIdentity([
-          { key: '', label: '', minimum: 0, maximum: 99, defaultValue: 2.5 },
+          { key: '', label: '', minimum: 0, maximum: tennis ? 3 : 99, defaultValue: tennis ? 2 : 2.5 },
         ])], 'parameter'))}>
         Add parameter
       </button>
       <h3 className="market-subheading">Outcomes</h3>
-      {automatic ? <p className="market-help">Each outcome wins when its condition matches the final score (0-99 goals per team). Exclusive outcomes must not overlap.</p> : null}
+      {automatic ? <p className="market-help">{tennis ? 'Use the best-of-three set score or the opening game winner.'
+        : 'Each outcome wins when its condition matches the final score (0-99 goals per team).'} Exclusive outcomes must not overlap.</p> : null}
       {definition.outcomes.map((outcome, index) => <fieldset className="market-definition-outcome" key={outcome.localId}>
         <legend>Outcome {index + 1}</legend>
         <div className="market-form-grid">
@@ -191,13 +222,13 @@ const MarketDefinitionEditor = ({ initial, initialLayout, disabled, onSave, onCa
           <label>Outcome key<input className="form-control" required maxLength={64} pattern="[a-zA-Z0-9][a-zA-Z0-9_-]*"
             value={outcome.key} onChange={(event) => updateOutcome(index, { key: event.target.value, keyEdited: true })} /></label>
         </div>
-        {automatic ? <RuleEditor rule={outcome.rule} parameters={definition.parameters}
+        {automatic ? <ConditionEditor rule={outcome.rule} parameters={definition.parameters}
           onChange={(rule) => updateOutcome(index, { rule })} /> : null}
         <button className={`${marketActionClass()} mt-2`} type="button" disabled={definition.outcomes.length <= 1}
           onClick={() => change('outcomes', definition.outcomes.filter((_, position) => position !== index))}>Remove outcome {index + 1}</button>
       </fieldset>)}
       <button className={marketActionClass()} type="button" disabled={definition.outcomes.length >= 64} onClick={() => change('outcomes', deriveKeys([
-        ...definition.outcomes, ...withLocalIdentity([{ key: '', label: '', ...(automatic ? { rule: newRule() } : {}) }]),
+        ...definition.outcomes, ...withLocalIdentity([{ key: '', label: '', ...(automatic ? { rule: tennis ? tennisRule() : newRule() } : {}) }]),
       ], 'outcome'))}>Add outcome</button>
       <PlayerPreview definition={definition} layout={definition.layout} note="default values; odds are set per event"
         parameters={Object.fromEntries(definition.parameters.map((parameter) => [parameter.key, parameter.defaultValue]))} />

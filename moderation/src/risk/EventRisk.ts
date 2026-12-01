@@ -7,7 +7,7 @@ import { readEventAuthority } from "./SourceVerifier";
 import { getPolicy, readBook, readiness, riskEnabled, RiskState } from "./Store";
 import { builtinMarketId } from "./BuiltinMarkets";
 
-interface EventSummary { eventId: string; name: string; time: string; phase: string }
+interface EventSummary { eventId: string; name: string; time: string; phase: string; sport?: "FOOTBALL" | "TENNIS" }
 interface BookSnapshot {
   policy: Policy; positions?: AnalysisPosition[]; asOf: string;
   analysis: { ready: boolean; code: string };
@@ -22,18 +22,20 @@ const identifier = (value: unknown): value is string => typeof value === "string
 function summary(value: unknown): EventSummary {
   const event = record(value);
   if (!identifier(event.eventId) || !text(event.name) || !text(event.time) || !Number.isFinite(Date.parse(event.time))
-    || !["PRE_MATCH", "FIRST_HALF", "FIRST_HALF_STOPPAGE", "HALF_TIME", "SECOND_HALF", "SECOND_HALF_STOPPAGE"].includes(String(event.phase))) return invalidSource();
-  return { eventId: event.eventId, name: event.name, time: event.time, phase: String(event.phase) };
+    || (event.sport !== undefined && event.sport !== "FOOTBALL" && event.sport !== "TENNIS")
+    || !(event.sport === "TENNIS" ? ["PRE_MATCH", "TENNIS_PLAY"] :
+      ["PRE_MATCH", "FIRST_HALF", "FIRST_HALF_STOPPAGE", "HALF_TIME", "SECOND_HALF", "SECOND_HALF_STOPPAGE"]).includes(String(event.phase))) return invalidSource();
+  return { eventId: event.eventId, name: event.name, time: event.time, phase: String(event.phase), ...(event.sport ? { sport: event.sport } : {}) };
 }
-function offer(value: unknown, eventId: string): AnalysisChoice {
+function offer(value: unknown, eventId: string, sport: EventSummary["sport"]): AnalysisChoice {
   const choice = record(value);
   if (!["STANDARD", "TEMPLATE", "LIVE"].includes(String(choice.origin)) || !identifier(choice.marketId)
     || !text(choice.outcomeKey) || !text(choice.marketName) || !text(choice.label)
     || typeof choice.odds !== "number" || !Number.isFinite(choice.odds) || choice.odds < 1
     || typeof choice.sourceOpen !== "boolean"
     || choice.betKind !== (choice.origin === "LIVE" ? "LIVE" : "PRE_MATCH")) return invalidSource();
-  const builtin = choice.origin === "TEMPLATE" ? undefined : builtinMarketId(String(choice.betKind), choice.marketType);
-  if (choice.origin !== "TEMPLATE" && choice.marketType !== undefined && !builtin) return invalidSource();
+  const builtin = choice.origin === "TEMPLATE" ? undefined : builtinMarketId(String(choice.betKind), choice.marketType, sport);
+  if (choice.origin !== "TEMPLATE" && (sport === "TENNIS" || choice.marketType !== undefined) && !builtin) return invalidSource();
   const base = {
     eventId, marketId: choice.marketId, marketName: choice.marketName, label: choice.label, odds: choice.odds, sourceOpen: choice.sourceOpen,
     ...(builtin ? { builtinMarketId: builtin } : {}),
@@ -121,7 +123,7 @@ export async function getEventRisk(eventId: string, stakeMinor: number) {
   const event = summary(catalogue.event);
   if (event.eventId !== eventId || !Array.isArray(catalogue.choices)) return invalidSource();
   if (catalogue.choices.length > 1000) throw new RiskError("EVENT_VIEW_CAPACITY_UNAVAILABLE", "This event exceeds the bounded 1000-choice view; no partial analysis is shown", 503);
-  const choices = catalogue.choices.map(value => offer(value, eventId));
+  const choices = catalogue.choices.map(value => offer(value, eventId, event.sport));
   if (new Set(choices.map(choiceId)).size !== choices.length) return invalidSource();
   const snapshot = await bookSnapshot();
   if (choices.some(choice => choice.origin !== "TEMPLATE" && !choice.builtinMarketId

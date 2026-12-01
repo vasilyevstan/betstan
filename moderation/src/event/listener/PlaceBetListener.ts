@@ -1,11 +1,11 @@
 import { ConsumeMessage } from "amqplib";
-import { AListener, IPlaceBetEvent, QueueNames } from "@betstan/common";
+import { AListener, SportPlaceBetEvent, QueueNames } from "@betstan/common";
 import BetModerationResultPublisher from "../publisher/BetModerationResultPublisher";
 import ModerationService from "../../service/ModerationService";
 import { RiskError } from "../../risk/Policy";
 import mongoose from "mongoose";
 
-class PlaceBetListener extends AListener<IPlaceBetEvent> {
+class PlaceBetListener extends AListener<SportPlaceBetEvent> {
   serviceName: string = "moderation_place_bet";
   queue: QueueNames.SLIP_BET = QueueNames.SLIP_BET;
 
@@ -21,7 +21,7 @@ class PlaceBetListener extends AListener<IPlaceBetEvent> {
     this.moderationService = new ModerationService(this.publisher);
   }
 
-  async onMessage(event: IPlaceBetEvent, msg: ConsumeMessage) {
+  async onMessage(event: SportPlaceBetEvent, msg: ConsumeMessage) {
     try {
       await this.moderationService.handlePlaceBet(event);
       this.ack(msg);

@@ -4,6 +4,7 @@ import jwt from "jsonwebtoken";
 
 jest.mock("@betstan/common", () => {
   const mocked = jest.createMockFromModule<typeof import("@betstan/common")>("@betstan/common");
+  const actual = jest.requireActual<typeof import("@betstan/common")>("@betstan/common");
   class AListener<T> {
     ack = jest.fn();
     channel = { prefetch: jest.fn(), nack: jest.fn() };
@@ -11,7 +12,7 @@ jest.mock("@betstan/common", () => {
     async init() {}
     listen = jest.fn();
   }
-  return { ...mocked, AListener };
+  return { ...actual, AListener, APublisher: mocked.APublisher, messengerWrapper: mocked.messengerWrapper };
 });
 jest.setTimeout(60000);
 

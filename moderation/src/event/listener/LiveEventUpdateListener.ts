@@ -1,9 +1,9 @@
 import { ConsumeMessage } from "amqplib";
-import { AListener, ILiveEventUpdateEvent, QueueNames } from "@betstan/common";
+import { AListener, SportLiveUpdateEvent, QueueNames } from "@betstan/common";
 import BetModerationResultPublisher from "../publisher/BetModerationResultPublisher";
 import ModerationService from "../../service/ModerationService";
 
-class LiveEventUpdateListener extends AListener<ILiveEventUpdateEvent> {
+class LiveEventUpdateListener extends AListener<SportLiveUpdateEvent> {
   serviceName: string = "moderation_live_event_update";
   queue: QueueNames.LIVE_EVENT_UPDATE = QueueNames.LIVE_EVENT_UPDATE;
 
@@ -21,7 +21,7 @@ class LiveEventUpdateListener extends AListener<ILiveEventUpdateEvent> {
     this.moderationService = new ModerationService(this.publisher);
   }
 
-  async onMessage(event: ILiveEventUpdateEvent, msg: ConsumeMessage) {
+  async onMessage(event: SportLiveUpdateEvent, msg: ConsumeMessage) {
     try {
       const updated = await this.moderationService.upsertLiveEventMirror(event);
       if (updated) await this.moderationService.replayParkedForEvent(event.data.eventId);
