@@ -86,6 +86,21 @@ events require compatible deployed readers and recovery paths: do not
 downgrade to consumers that ignore the field while affected events or creation
 publications remain outstanding. See the release compatibility contract.
 
+The tennis candidate defines separate fixture, live-update, native pick and
+result variants. Missing sport on a historical football fixture stays valid;
+a tennis fixture requires its discriminator and retained serve model. The
+model is public, not a match seed. Pre-match tennis Builder quotes use the
+joint distribution of final set score and opening-game winner, and keep the
+original rules and versions. Live identities include the game, set, point or
+out occurrence. `backoffice:tennis:result:request` is a request, never payable
+result evidence. Publishing this package does not emit a tennis event or
+enable a market. All readers and settlement owners must support the new
+variants before producers start writing them.
+
+Common compatibility tests use the published package from the eight service
+lockfiles as well as the older compatibility fixtures. An unpublished source
+build is not evidence that the services have adopted it.
+
 ## Cash-back candidate contracts — feature not active
 
 The additive cash-back declarations are available in this source candidate.

@@ -13,6 +13,7 @@ import {
   parseMarketDefinition,
 } from "./MarketRules";
 import { MAX_MARKET_ODDS, MIN_MARKET_ODDS } from "./MarketPricing";
+import { parseTennisRule, TennisRule } from "./TennisPricing";
 
 export const CUSTOM_MARKET_PRODUCT_NAME = "Custom market";
 export const BUILDER_PRODUCT_NAME = "Bet Builder";
@@ -43,10 +44,12 @@ interface MarketSelectionDetails extends MarketSelectionIdentity {
   terms: string;
 }
 
-export type MarketSelectionSnapshot = MarketSelectionDetails & (
-  | { settlementMode: "FINAL_SCORE"; pricingMethod: "SCORE_MODEL" | "OPERATOR"; rule: BoundScoreRule }
+type FrozenSelection<Rule> = MarketSelectionDetails & (
+  | { settlementMode: "FINAL_SCORE"; pricingMethod: "SCORE_MODEL" | "OPERATOR"; rule: Rule }
   | { settlementMode: "MANUAL"; pricingMethod: "OPERATOR" }
 );
+export type MarketSelectionSnapshot = FrozenSelection<BoundScoreRule>;
+export type TennisSelectionSnapshot = FrozenSelection<TennisRule>;
 
 export interface MarketBet {
   schemaVersion: 1;
@@ -58,6 +61,12 @@ export interface MarketBet {
   odds: number;
   modelId?: string;
   selections: MarketSelectionSnapshot[];
+}
+
+export interface TennisMarketBet extends Omit<MarketBet, "schemaVersion" | "selections"> {
+  schemaVersion: 2;
+  sport: "TENNIS";
+  selections: TennisSelectionSnapshot[];
 }
 
 export interface ManualMarketDecision {
@@ -111,7 +120,7 @@ export function parseMarketSelectionIdentity(value: unknown): MarketSelectionIde
 export const marketSelectionKey = (selection: MarketSelectionIdentity): string =>
   `${selection.origin}:${selection.marketId}:${selection.outcomeKey}`;
 
-function parseSelectionSnapshot(value: unknown): MarketSelectionSnapshot {
+function parseSelectionSnapshot<Rule>(value: unknown, parseRule: (raw: unknown) => Rule): FrozenSelection<Rule> {
   const input = marketObject(value, [
     "origin", "marketId", "outcomeKey", "rulesRevision", "quoteRevision", "templateId",
     "templateVersion", "marketName", "label", "terms", "settlementMode", "pricingMethod", "rule",
@@ -141,7 +150,7 @@ function parseSelectionSnapshot(value: unknown): MarketSelectionSnapshot {
   }
   return {
     ...details, settlementMode: "FINAL_SCORE", pricingMethod: input.pricingMethod,
-    rule: bindScoreRule(input.rule, {}),
+    rule: parseRule(input.rule),
   };
 }
 
@@ -149,7 +158,21 @@ export function parseMarketBet(value: unknown): MarketBet {
   const input = marketObject(value, [
     "schemaVersion", "kind", "eventId", "quoteId", "issuedAt", "expiresAt", "odds", "modelId", "selections",
   ], "Market bet");
-  if (input.schemaVersion !== 1 || (input.kind !== "SINGLE" && input.kind !== "BUILDER")) {
+  if (input.schemaVersion !== 1) throw new MarketValidationError("Unsupported market bet version or kind");
+  return { schemaVersion: 1, ...parseBetFields(input, raw => bindScoreRule(raw, {})) };
+}
+
+export function parseTennisMarketBet(value: unknown): TennisMarketBet {
+  const input = marketObject(value, [
+    "schemaVersion", "sport", "kind", "eventId", "quoteId", "issuedAt", "expiresAt", "odds", "modelId", "selections",
+  ], "Tennis market bet");
+  if (input.schemaVersion !== 2 || input.sport !== "TENNIS") throw new MarketValidationError("Unsupported tennis market bet version or sport");
+  return { schemaVersion: 2, sport: "TENNIS", ...parseBetFields(input, parseTennisRule) };
+}
+
+function parseBetFields<Rule>(input: Record<string, unknown>, parseRule: (raw: unknown) => Rule):
+    Omit<MarketBet, "schemaVersion" | "selections"> & { selections: FrozenSelection<Rule>[] } {
+  if (input.kind !== "SINGLE" && input.kind !== "BUILDER") {
     throw new MarketValidationError("Unsupported market bet version or kind");
   }
   if (!Array.isArray(input.selections) || !input.selections.length
@@ -158,7 +181,7 @@ export function parseMarketBet(value: unknown): MarketBet {
     || (input.kind === "BUILDER" && input.selections.length < 2)) {
     throw new MarketValidationError("A single needs one selection; a Builder needs 2-10 selections");
   }
-  const selections = input.selections.map(parseSelectionSnapshot).sort((left, right) => {
+  const selections = input.selections.map(value => parseSelectionSnapshot(value, parseRule)).sort((left, right) => {
     const a = marketSelectionKey(left);
     const b = marketSelectionKey(right);
     return a < b ? -1 : a > b ? 1 : 0;
@@ -183,7 +206,7 @@ export function parseMarketBet(value: unknown): MarketBet {
     throw new MarketValidationError("The quote has an invalid validity window");
   }
   return {
-    schemaVersion: 1, kind: input.kind,
+    kind: input.kind,
     eventId: marketKey(input.eventId, "Event id"),
     quoteId: marketKey(input.quoteId, "Quote id"),
     issuedAt, expiresAt, odds: marketOdds(input.odds), selections,
