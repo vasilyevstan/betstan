@@ -6,6 +6,7 @@ const test = require("node:test");
 const common = require("../build");
 const legacyCommon = require("legacy-common");
 const predecessorCommon = require("predecessor-common");
+const consumerCommon = require("consumer-common");
 const cashBack = require("./fixtures/cash-back-payloads");
 
 test("repository owns common source while services consume one exact package", () => {
@@ -35,6 +36,8 @@ test("repository owns common source while services consume one exact package", (
     directory: "common",
   });
 
+  const consumerVersion = require("consumer-common/package.json").version;
+  const consumerLock = require("../package-lock.json").packages["node_modules/consumer-common"];
   const pins = serviceNames.map((serviceName) => {
     const serviceRoot = path.join(repositoryRoot, serviceName);
     const manifest = JSON.parse(
@@ -47,7 +50,10 @@ test("repository owns common source while services consume one exact package", (
 
     assert.match(pin, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
     assert.equal(lock.packages?.[""]?.dependencies?.["@betstan/common"], pin);
-    assert.equal(lock.packages?.["node_modules/@betstan/common"]?.version, pin);
+    const installed = lock.packages?.["node_modules/@betstan/common"];
+    assert.equal(installed?.version, pin);
+    assert.ok(pin === packageManifest.version || pin === consumerVersion, `${serviceName}: compatibility suite does not exercise this pin`);
+    if (pin === consumerVersion) assert.equal(installed.integrity, consumerLock.integrity, `${serviceName}: different Common artifact`);
     return pin;
   });
 
@@ -152,10 +158,10 @@ test("preserves every legacy runtime export and enum member", () => {
   }
 });
 
-test("preserves the actual published predecessor exports and every enum wire member", () => {
+test("preserves published predecessor and deployed consumer exports and every enum wire member", () => {
   assert.equal(require("predecessor-common/package.json").version, "1.1.0-rc.3");
   assert.equal(require("legacy-common/package.json").version, "1.0.54");
-  for (const [name, value] of Object.entries(predecessorCommon)) {
+  for (const [name, value] of [...Object.entries(predecessorCommon), ...Object.entries(consumerCommon)]) {
     assert.ok(Object.hasOwn(common, name), `missing predecessor export ${name}`);
     // Every published enum is an object of string wire values, not a class.
     if (value && typeof value === "object") {
@@ -186,6 +192,7 @@ test("cash-back terminal states and dedicated cash-back/market topics preserve p
     MARKET_CONFIGURED: "backoffice:market:configured",
     MARKET_PUBLISHED: "event:market:published",
     MARKET_SETTLED: "backoffice:market:settled",
+    TENNIS_RESULT_REQUEST: "backoffice:tennis:result:request",
   });
   assert.equal(new Set(Object.values(common.QueueNames)).size, Object.keys(common.QueueNames).length);
 });
