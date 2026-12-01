@@ -78,10 +78,8 @@ must not become a second source of truth: add the value to `common/src/` in the
 same feature, keep the bridge narrow, and remove it when consumers move to the
 published package that contains the value.
 
-The `1.1.0-rc.5` source candidate adds optional `INewEventEvent.data.liveEnabled`.
-Its absence preserves live-capable events. Event and Gamemaster bridge this
-boolean while all eight services still consume published `1.1.0-rc.4`; remove
-those intersections when their shared pin includes the field. False-valued
+The published `1.1.0-rc.5` declares optional `INewEventEvent.data.liveEnabled`.
+Its absence preserves live-capable events. All eight services pin that package. False-valued
 events require compatible deployed readers and recovery paths: do not
 downgrade to consumers that ignore the field while affected events or creation
 publications remain outstanding. See the release compatibility contract.
@@ -96,6 +94,14 @@ out occurrence. `backoffice:tennis:result:request` is a request, never payable
 result evidence. Publishing this package does not emit a tennis event or
 enable a market. All readers and settlement owners must support the new
 variants before producers start writing them.
+
+The `1.1.0-rc.6` candidate adds tennis-specific pre-match template
+definitions and configurations. Modeled rules use the four legal match scores
+and two opening-game outcomes; operator prices do not make manual decisions
+eligible for a Builder. The result-request disposition is not a sporting
+final. Tennis row settlements identify the original product, occurrence or
+quote. Mixed-sport cash-back readers opt in to tennis exposure types; legacy
+readers retain football-only types. None of these declarations enables betting.
 
 Common compatibility tests use the published package from the eight service
 lockfiles as well as the older compatibility fixtures. An unpublished source

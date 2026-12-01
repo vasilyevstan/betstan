@@ -44,6 +44,7 @@ export * from "./event/status/EventVisibility";
 export * from "./market/MarketRules";
 export * from "./market/MarketPricing";
 export * from "./market/TennisPricing";
+export * from "./market/TennisConfiguration";
 export * from "./market/MarketBet";
 export * from "./market/MarketConfiguration";
 export * from "./middleware/CurrentUser";
