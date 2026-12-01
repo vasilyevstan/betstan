@@ -1,4 +1,5 @@
 import { IEvent } from "./IEvent";
+import type { EventSport } from "./Tennis";
 import {
   CashBackOperationIdentity,
   CashBackSelectionIdentity,
@@ -33,20 +34,26 @@ interface CashBackSourceEvidenceBase {
  * proves only its own authority; Backoffice cannot attest Gamemaster prices.
  * No seed, persisted simulation timeline or future outcome belongs here.
  */
-export type CashBackSourceEvidence = CashBackSourceEvidenceBase & (
+export type CashBackSourceEvidence<S extends EventSport = "FOOTBALL"> = CashBackSourceEvidenceBase & (
   | {
       readonly owner: "BACKOFFICE";
       readonly lifecycle: {
         readonly status: EventStatus.NO_RESULT;
         readonly visibility: EventVisibility;
       };
-      readonly quoteEvidence: { readonly kind: "LIFECYCLE_ONLY" };
+      readonly quoteEvidence: { readonly kind: "LIFECYCLE_ONLY" } | ("TENNIS" extends S ? {
+        readonly kind: "TENNIS_PRE_MATCH";
+        readonly quotes: readonly [
+          Extract<CashBackSelectionQuote<"TENNIS">, { betKind: BetKind.PRE_MATCH }>,
+          ...Extract<CashBackSelectionQuote<"TENNIS">, { betKind: BetKind.PRE_MATCH }>[],
+        ];
+      } : never);
     }
   | {
       readonly owner: "GAMEMASTER";
       readonly lifecycle: {
         readonly status: EventStatus.NO_RESULT;
-        readonly phase: Exclude<EventPhase, EventPhase.FULL_TIME>;
+        readonly phase: Exclude<EventPhase, EventPhase.FULL_TIME> | ("TENNIS" extends S ? "TENNIS_PLAY" : never);
         readonly bettingStatus: BettingStatus.OPEN;
         readonly sequence: number;
       };
@@ -55,18 +62,18 @@ export type CashBackSourceEvidence = CashBackSourceEvidenceBase & (
         | {
             readonly kind: "LIVE";
             readonly quotes: readonly [
-              Extract<CashBackSelectionQuote, { betKind: BetKind.LIVE }>,
-              ...Extract<CashBackSelectionQuote, { betKind: BetKind.LIVE }>[],
+              Extract<CashBackSelectionQuote<S>, { betKind: BetKind.LIVE }>,
+              ...Extract<CashBackSelectionQuote<S>, { betKind: BetKind.LIVE }>[],
             ];
           };
     }
 );
 
 /** A non-reserving observation of an empty hold at generation b. */
-export interface CashBackSourceSnapshot {
+export interface CashBackSourceSnapshot<S extends EventSport = "FOOTBALL"> {
   readonly baseGeneration: number;
   readonly observedAt: string;
-  readonly evidence: CashBackSourceEvidence;
+  readonly evidence: CashBackSourceEvidence<S>;
 }
 
 interface CashBackSourceRequestBase {
@@ -77,15 +84,15 @@ interface CashBackSourceRequestBase {
   readonly requestedAt: string;
 }
 
-export interface CashBackSourceSnapshotRequest extends CashBackSourceRequestBase {
+export interface CashBackSourceSnapshotRequest<S extends EventSport = "FOOTBALL"> extends CashBackSourceRequestBase {
   readonly action: "SNAPSHOT";
   /** All original selections for this event, including identities of pruned rows. */
-  readonly selections: readonly [CashBackSelectionIdentity, ...CashBackSelectionIdentity[]];
+  readonly selections: readonly [CashBackSelectionIdentity<S>, ...CashBackSelectionIdentity<S>[]];
 }
 
-export interface CashBackSourceReserveRequest extends CashBackSourceRequestBase {
+export interface CashBackSourceReserveRequest<S extends EventSport = "FOOTBALL"> extends CashBackSourceRequestBase {
   readonly action: "RESERVE";
-  readonly expected: CashBackSourceSnapshot;
+  readonly expected: CashBackSourceSnapshot<S>;
   readonly quote: {
     readonly quoteId: string;
     readonly quoteFingerprint: string;
@@ -108,14 +115,14 @@ export interface CashBackSourceReleaseRequest extends CashBackSourceRequestBase 
   readonly decision: CashBackTerminalDecision;
 }
 
-export type CashBackSourceRequest =
-  | CashBackSourceSnapshotRequest
-  | CashBackSourceReserveRequest
+export type CashBackSourceRequest<S extends EventSport = "FOOTBALL"> =
+  | CashBackSourceSnapshotRequest<S>
+  | CashBackSourceReserveRequest<S>
   | CashBackSourceReleaseRequest;
 
 /** Resulting -> source owners; deliberately cash-back-specific, not generic RPC. */
-export interface ICashBackSourceRequestEvent extends IEvent {
-  data: CashBackSourceRequest;
+export interface ICashBackSourceRequestEvent<S extends EventSport = "FOOTBALL"> extends IEvent {
+  data: CashBackSourceRequest<S>;
 }
 
 export type CashBackSourceDenialReason =
@@ -138,19 +145,19 @@ export type CashBackSourceDenialReason =
  * Source -> Resulting. Exact echoed requests are correlation/binding evidence,
  * not new requests. Validate every echoed field, owner and event.
  */
-export type CashBackSourceReply =
+export type CashBackSourceReply<S extends EventSport = "FOOTBALL"> =
   | {
       readonly outcome: "SNAPSHOT";
-      readonly request: CashBackSourceSnapshotRequest;
-      readonly snapshot: CashBackSourceSnapshot;
+      readonly request: CashBackSourceSnapshotRequest<S>;
+      readonly snapshot: CashBackSourceSnapshot<S>;
     }
   | {
       readonly outcome: "GRANTED";
-      readonly request: CashBackSourceReserveRequest;
+      readonly request: CashBackSourceReserveRequest<S>;
       /** Persisted b + 1. An exact retry replays this grant without extending time. */
       readonly grantedGeneration: number;
       readonly decisionTime: string;
-      readonly evidence: CashBackSourceEvidence;
+      readonly evidence: CashBackSourceEvidence<S>;
     }
   | {
       readonly outcome: "RELEASED";
@@ -170,11 +177,11 @@ export type CashBackSourceReply =
     }
   | {
       readonly outcome: "DENIED";
-      readonly request: CashBackSourceRequest;
+      readonly request: CashBackSourceRequest<S>;
       readonly reason: CashBackSourceDenialReason;
       readonly observedAt: string;
     };
 
-export interface ICashBackSourceReplyEvent extends IEvent {
-  data: CashBackSourceReply;
+export interface ICashBackSourceReplyEvent<S extends EventSport = "FOOTBALL"> extends IEvent {
+  data: CashBackSourceReply<S>;
 }

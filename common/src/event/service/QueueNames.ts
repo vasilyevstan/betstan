@@ -5,6 +5,7 @@ export enum QueueNames {
   NEW_EVENT = "event:new",
   EVENT_RESULT = "backoffice:event:result",
   TENNIS_RESULT_REQUEST = "backoffice:tennis:result:request",
+  TENNIS_RESULT_DISPOSITION = "gamemaster:tennis:result:disposition",
   EVENT_VISIBILITY = "backoffice:event:visibility",
   SETTLE_SLIP_ROW = "resulting:sliprow:settle",
   SETTLE_SLIP = "resulting:slip:settle",

@@ -1,6 +1,6 @@
 {
   "name": "@betstan/common",
-  "version": "1.1.0-rc.5",
+  "version": "1.1.0-rc.6",
   "description": "",
   "main": "./build/index.js",
   "types": "./build/index.d.ts",
@@ -31,7 +31,7 @@
     "jsonwebtoken": "^9.0.2"
   },
   "devDependencies": {
-    "consumer-common": "npm:@betstan/common@1.1.0-rc.4",
+    "consumer-common": "npm:@betstan/common@1.1.0-rc.5",
     "del-cli": "^5.1.0",
     "legacy-amqplib-types": "npm:@types/amqplib@0.10.4",
     "legacy-common": "npm:@betstan/common@1.0.54",

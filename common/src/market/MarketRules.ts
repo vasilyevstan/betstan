@@ -21,21 +21,23 @@ export interface MarketParameter {
   defaultValue: number;
 }
 
-export interface MarketOutcomeDefinition {
+export interface MarketOutcomeDefinition<R = ScoreRule> {
   key: string;
   label: string;
-  rule?: ScoreRule;
+  rule?: R;
 }
 
-export interface MarketDefinition {
-  schemaVersion: 1;
+export interface MarketDefinitionFields<R> {
   name: string;
   settlementMode: "FINAL_SCORE" | "MANUAL";
   outcomeMode: "EXCLUSIVE" | "INDEPENDENT";
   coverage: "COMPLETE" | "PARTIAL";
   terms: string;
   parameters: MarketParameter[];
-  outcomes: MarketOutcomeDefinition[];
+  outcomes: MarketOutcomeDefinition<R>[];
+}
+export interface MarketDefinition extends MarketDefinitionFields<ScoreRule> {
+  schemaVersion: 1;
 }
 
 export class MarketValidationError extends Error {
@@ -132,6 +134,10 @@ export function parseMarketDefinition(value: unknown): MarketDefinition {
     "schemaVersion", "name", "settlementMode", "outcomeMode", "coverage", "terms", "parameters", "outcomes",
   ], "Market definition");
   if (input.schemaVersion !== 1) throw new MarketValidationError("Unsupported market definition version");
+  return { schemaVersion: 1, ...parseDefinitionFields(input, (raw, keys, budget) => parseRule(raw, keys, budget, 0)) };
+}
+
+export function parseDefinitionFields<R>(input: Record<string, unknown>, readRule: (raw: unknown, keys: Set<string>, budget: { remaining: number }) => R): MarketDefinitionFields<R> {
   const settlementMode = choice(input.settlementMode, ["FINAL_SCORE", "MANUAL"], "Settlement mode");
   if (!Array.isArray(input.parameters) || input.parameters.length > 16) {
     throw new MarketValidationError("A market supports at most 16 numeric parameters");
@@ -160,16 +166,15 @@ export function parseMarketDefinition(value: unknown): MarketDefinition {
     const key = marketKey(item.key, "Outcome key");
     if (outcomeKeys.has(key)) throw new MarketValidationError("Outcome keys must be unique");
     outcomeKeys.add(key);
-    const outcome: MarketOutcomeDefinition = { key, label: marketText(item.label, "Outcome label", 120) };
+    const outcome: MarketOutcomeDefinition<R> = { key, label: marketText(item.label, "Outcome label", 120) };
     if (settlementMode === "FINAL_SCORE") {
-      outcome.rule = parseRule(item.rule, parameterKeys, budget, 0);
+      outcome.rule = readRule(item.rule, parameterKeys, budget);
     } else if (item.rule !== undefined) {
       throw new MarketValidationError("Manual outcomes cannot claim an automatic score rule");
     }
     return outcome;
   });
   return {
-    schemaVersion: 1,
     name: marketText(input.name, "Market name", 120),
     settlementMode,
     outcomeMode: choice(input.outcomeMode, ["EXCLUSIVE", "INDEPENDENT"], "Outcome mode"),
@@ -181,7 +186,7 @@ export function parseMarketDefinition(value: unknown): MarketDefinition {
 }
 
 export function bindMarketParameters(
-  definition: MarketDefinition,
+  definition: Pick<MarketDefinition, "parameters">,
   values: unknown,
 ): Record<string, number> {
   const input = marketObject(values, definition.parameters.map(item => item.key), "Parameter values");
