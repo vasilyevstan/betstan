@@ -68,7 +68,7 @@ const EVENT_PHASE_LABELS = Object.freeze({
   FULL_TIME: 'Full-time',
 });
 
-const LIVE_MARKET_LABELS = Object.freeze({
+export const TENNIS_LIVE_MARKET_LABELS = Object.freeze({
   TENNIS_MATCH_WINNER: 'Match winner',
   TENNIS_CORRECT_SET_SCORE: 'Correct set score',
   TENNIS_CURRENT_SET_WINNER: 'Current set winner',
@@ -77,6 +77,10 @@ const LIVE_MARKET_LABELS = Object.freeze({
   TENNIS_NEXT_POINT_WINNER: 'Next point winner',
   TENNIS_NEXT_OUT: 'Next out',
   TENNIS_DEUCE: 'Deuce: Yes/No',
+});
+
+const LIVE_MARKET_LABELS = Object.freeze({
+  ...TENNIS_LIVE_MARKET_LABELS,
   NEXT_YELLOW_CARD: 'Next Yellow Card',
   NEXT_RED_CARD: 'Next Red Card',
   NEXT_CORNER: 'Next Corner Kick',
