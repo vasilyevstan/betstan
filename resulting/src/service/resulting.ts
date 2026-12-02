@@ -1719,7 +1719,7 @@ export async function processFinalScore(
   assertMarketScore(storedFinalScore.homeScore, storedFinalScore.awayScore);
 
   const authoritativeScore = await FinalScoreLedger.findOneAndUpdate(
-    { eventId: storedFinalScore.eventId, sport: { $ne: "TENNIS" } },
+    { eventId: storedFinalScore.eventId },
     { $setOnInsert: { ...storedFinalScore, __v: 0 } },
     {
       upsert: true,
@@ -1729,6 +1729,7 @@ export async function processFinalScore(
     }
   );
   if (!authoritativeScore) throw new Error("Final score authority was not persisted");
+  if (readEventSport(authoritativeScore.sport) !== "FOOTBALL") throw new MarketValidationError("Conflicting final score sport");
 
   const bets = await Bet.find({
     status: {
@@ -1791,7 +1792,6 @@ export async function processLiveUpdate(
       {
         marketId: storedSettlement.marketId,
         marketVersion: storedSettlement.marketVersion,
-        sport: { $ne: "TENNIS" },
       },
       {
         $setOnInsert: { ...storedSettlement, __v: 0 },
@@ -1804,6 +1804,7 @@ export async function processLiveUpdate(
       }
     );
     if (!authoritativeSettlement) throw new Error("Live settlement authority was not persisted");
+    if (readEventSport(authoritativeSettlement.sport) !== "FOOTBALL") throw new MarketValidationError("Conflicting live settlement sport");
 
     const bets = await Bet.find({
       status: {

@@ -17,10 +17,10 @@ export async function registerTennisFixture(event: SportNewEvent) {
   const { id: eventId, home, away, time: kickoffAt, liveEnabled = true, tennisModel } = parseTennisNewEvent(event.data);
   const fixture = { sport: "TENNIS" as const, eventId, home, away, kickoffAt, liveEnabled };
   const fixtureHash = cashBackHash({ ...fixture, tennisModel });
-  const result = await TennisFinalLedger.findOneAndUpdate({ sport: "TENNIS", eventId, fixtureHash }, {
+  const result = await TennisFinalLedger.findOneAndUpdate({ eventId }, {
     $setOnInsert: { ...fixture, fixtureHash, openingServer: tennisModel.openingServer, revision: 0, sets: [] },
   }, { upsert: true, new: true }).lean();
-  if (!result || result.fixtureHash !== fixtureHash) invalid("Conflicting tennis fixture");
+  if (result?.sport !== "TENNIS" || result.fixtureHash !== fixtureHash) invalid("Conflicting tennis fixture");
 }
 
 async function updateAuthority(eventId: string, changes: (state: TennisResultAuthority) => Record<string, unknown> | null) {
@@ -182,6 +182,8 @@ export async function persistTennisOccurrences(state: TennisResultAuthority, at:
     const key = { sport: "TENNIS" as const, eventId: state.eventId, marketId: settlement.marketId, marketVersion: settlement.marketVersion };
     const fields = { ...key, occurredAt: at, settlement, settlementSequence: settlement.settlementSequence };
     const fingerprint = cashBackHash(fields);
-    await TennisLiveLedger.updateOne({ ...key, fingerprint }, { $setOnInsert: { ...fields, fingerprint } }, { upsert: true });
+    const stored = await TennisLiveLedger.findOneAndUpdate({ marketId: key.marketId, marketVersion: key.marketVersion },
+      { $setOnInsert: { ...fields, fingerprint } }, { upsert: true, new: true }).select("sport eventId fingerprint").lean();
+    if (stored?.sport !== "TENNIS" || stored.eventId !== key.eventId || stored.fingerprint !== fingerprint) invalid("Conflicting tennis occurrence");
   }
 }

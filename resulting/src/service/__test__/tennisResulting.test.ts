@@ -7,12 +7,13 @@ import {
   tennisLiveMarketId, TennisPlayer, TennisSetOutcome,
 } from "@betstan/common";
 import { Bet, BetArchive } from "../../model/Bet";
+import FinalScoreLedger, { TennisFinalLedger } from "../../model/FinalScoreLedger";
 import { TennisLiveLedger } from "../../model/LiveSettlementLedger";
 import SettleSlipPublisher from "../../event/publisher/SettleSlipPublisher";
 import SettleSlipRowPublisher from "../../event/publisher/SettleSlipRowPublisher";
-import { createModerationEvent, setupPublisherSpies } from "../../test/resultingTestUtils";
+import { createFinalScoreEvent, createLiveSettlement, createLiveUpdateEvent, createModerationEvent, setupPublisherSpies } from "../../test/resultingTestUtils";
 import { applyModerationResult, processFinalScore, processLiveUpdate, upsertPlaceBet } from "../resulting";
-import { registerTennisFixture } from "../tennisAuthority";
+import { persistTennisOccurrences, registerTennisFixture } from "../tennisAuthority";
 
 setupPublisherSpies();
 let pubs: { settleSlipPublisher: SettleSlipPublisher; settleSlipRowPublisher: SettleSlipRowPublisher };
@@ -46,6 +47,36 @@ async function expectMoney(slipId: string, status: ResultingStatus, returnMinor:
   expect(archive?.accounting).toMatchObject({ status: "COMPLETE", movements: [{ originalStakeMinor: 1000, remainingStakeMinor: 0, returnMinor }] });
   expect(await Bet.exists({ slipId })).toBeNull();
 }
+
+it("accepts concurrent repeats but never reuses a final identity across sports", async () => {
+  const football = createFinalScoreEvent({ eventId: "football" });
+  await Promise.all([processFinalScore(football, pubs), processFinalScore(football, pubs)]);
+  await expect(fixture("football")).rejects.toThrow("Conflicting tennis fixture");
+  await Promise.all([fixture("tennis"), fixture("tennis")]);
+  await expect(fixture("tennis", true)).rejects.toThrow("Conflicting tennis fixture");
+  await expect(processFinalScore(createFinalScoreEvent({ eventId: "tennis" }), pubs)).rejects.toThrow("Conflicting final score sport");
+  expect(await FinalScoreLedger.findOne({ eventId: "football" }).lean()).toMatchObject({ homeScore: 1, awayScore: 0 });
+  expect(await TennisFinalLedger.findOne({ eventId: "tennis" }).lean()).toMatchObject({ sport: "TENNIS", liveEnabled: false, revision: 0 });
+  expect(SettleSlipPublisher.prototype.publishWithConfirm).not.toHaveBeenCalled();
+});
+
+it("binds concurrent occurrence replays to one immutable sport, event and result", async () => {
+  const eventId = "shared-occurrence";
+  await fixture(eventId, true);
+  const state = await TennisFinalLedger.findOne({ eventId }).lean().orFail();
+  const frame = broadcast(eventId).frames.find(f => f.settlements.length)!;
+  const [decision] = frame.settlements;
+  const save = () => persistTennisOccurrences(state, frame.occurredAt, [decision]);
+  await Promise.all([save(), save()]);
+  const football = createLiveUpdateEvent({ eventId, settlements: [createLiveSettlement({
+    marketId: decision.marketId, marketVersion: decision.marketVersion,
+  })] });
+  await expect(processLiveUpdate(football, pubs)).rejects.toThrow("Conflicting live settlement sport");
+  await expect(persistTennisOccurrences(state, placedAt, [decision])).rejects.toThrow("Conflicting tennis occurrence");
+  expect(await TennisLiveLedger.findOne({ marketId: decision.marketId }).lean()).toMatchObject({
+    sport: "TENNIS", eventId, occurredAt: frame.occurredAt, settlement: decision,
+  });
+});
 
 it("replays the match, exact score and opening game oracle after late approval without a second payout", async () => {
   await fixture("oracle");
