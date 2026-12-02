@@ -84,7 +84,9 @@ if (candidates.length === 0) {
   }));
   quit(0);
 }
+const tennisEventName = `E2E-${suffix}-Ace - E2E-${suffix}-Volley`;
 const expectedEventNames = new Set([
+  tennisEventName,
   `E2E-${suffix}-Alpha - E2E-${suffix}-Bravo`,
   `E2E-${suffix}-Charlie - E2E-${suffix}-Delta`,
   `E2E-${suffix}-Future - E2E-${suffix}-Reserve`
@@ -116,6 +118,7 @@ for (const slip of candidates) {
       typeof row.eventId !== "string" ||
       !/^[0-9a-f]{24}$/.test(row.eventId) ||
       !expectedEventNames.has(row.eventName) ||
+      (row.eventName === tennisEventName && row.sport !== "TENNIS") ||
       (
         slip.betKind === "LIVE" &&
         (

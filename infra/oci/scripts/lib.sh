@@ -381,29 +381,78 @@ oci_rabbitmq_queue_inventory_matches() {
 }
 
 oci_cash_back_source_flag() {
-  local source_sha="$1" service="$2" manifest
+  local source_sha="$1" service="$2"
   [[ "$source_sha" =~ ^[0-9a-f]{40}$ && "$service" =~ ^(bet|resulting)$ ]] ||
     oci_die "cash-back configuration requires an exact source and known service"
+  oci_source_literal_flag "$source_sha" "$service" CASH_BACK_ENABLED
+}
+
+oci_source_literal_flag() {
+  local source_sha="$1" service="$2" flag="$3" manifest
   oci_require_command ruby
   manifest="$(git show "${source_sha}:infra/k8s/${service}-depl.yaml")" ||
-    oci_die "cash-back source manifest is unavailable"
+    oci_die "$flag source manifest is unavailable"
   printf '%s\n' "$manifest" | ruby -ryaml -e '
-    service = ARGV.fetch(0)
+    service, flag = ARGV
     documents = YAML.load_stream(STDIN.read)
     deployments = documents.select { |doc| doc.is_a?(Hash) && doc["kind"] == "Deployment" && doc.dig("metadata", "name") == "gaming-#{service}-depl" }
-    abort "cash-back source deployment is ambiguous" unless deployments.length == 1
+    abort "#{flag} source deployment is ambiguous" unless deployments.length == 1
     containers = deployments.first.fetch("spec").fetch("template").fetch("spec").fetch("containers").select { |item| item["name"] == "gaming-#{service}" }
-    abort "cash-back source container is ambiguous" unless containers.length == 1
-    values = containers.first.fetch("env", []).select { |item| item["name"] == "CASH_BACK_ENABLED" }
-    abort "cash-back source flag is duplicated" if values.length > 1
+    abort "#{flag} source container is ambiguous" unless containers.length == 1
+    values = containers.first.fetch("env", []).select { |item| item["name"] == flag }
+    abort "#{flag} source flag is duplicated" if values.length > 1
     if values.empty?
       puts "absent"
     else
       entry = values.first
-      abort "cash-back source flag must be a literal boolean" if entry.key?("valueFrom") || !["true", "false"].include?(entry["value"])
+      abort "#{flag} source flag must be a literal boolean" if entry.key?("valueFrom") || !["true", "false"].include?(entry["value"])
       puts entry["value"]
     end
-  ' "$service"
+  ' "$service" "$flag"
+}
+
+oci_tennis_creation_source_flag() {
+  local source_sha="$1" event backoffice
+  [[ "$source_sha" =~ ^[0-9a-f]{40}$ ]] || oci_die "tennis configuration requires an exact source"
+  event="$(oci_source_literal_flag "$source_sha" event TENNIS_CREATION_ENABLED)" || return 1
+  backoffice="$(oci_source_literal_flag "$source_sha" backoffice TENNIS_CREATION_ENABLED)" || return 1
+  [[ "$event" == "$backoffice" && "$event" =~ ^(true|false)$ ]] ||
+    oci_die "tennis producers must declare the same literal switch"
+  printf '%s\n' "$event"
+}
+
+oci_check_tennis_producer_cutover() {
+  local desired="$1" namespace="$2" mongo_pod="$3" previous pending
+  [[ "$desired" == false ]] && return 0
+  [[ "$desired" == true ]] || oci_die "invalid desired tennis creation switch"
+  previous="$(timeout -k 2s 20s kubectl get deployment gaming-backoffice-depl gaming-event-depl -n "$namespace" -o json |
+    jq -er '
+      [.items[] | .metadata.name as $name | {
+        name: $name,
+        flags: [.spec.template.spec.containers[] | select(.name + "-depl" == $name) |
+          .env[] | select(.name == "TENNIS_CREATION_ENABLED") | if has("valueFrom") then null else .value end]
+      }] | sort_by(.name) |
+      if map(.name) == ["gaming-backoffice-depl","gaming-event-depl"] and
+         (all(.[]; .flags == ["true"]) or all(.[]; .flags == ["false"]))
+      then .[0].flags[0] else error("missing or inconsistent serving tennis readers") end')" ||
+    oci_die "unable to verify serving producer declarations"
+  case "$previous" in
+    true) return 0 ;;
+    false) ;;
+    *) oci_die "ambiguous serving tennis producer declarations" ;;
+  esac
+  pending="$(timeout -k 2s 40s kubectl exec -n "$namespace" "$mongo_pod" -- mongosh --quiet --norc --eval '
+    const fixtures = db.getSiblingDB("gaming_event"), desk = db.getSiblingDB("gaming_backoffice");
+    if (![fixtures, desk].every(d => d.getCollectionNames().includes("events"))) quit(2);
+    const scheduled = fixtures.events.countDocuments({source:"SCHEDULER",slotKey:{$type:"string"},newEventPublishedAt:null,
+      $or:[{time:{$gte:new Date()}},{sport:"TENNIS"}]}, {limit:1,maxTimeMS:10000});
+    const manual = desk.events.countDocuments({$or:[{newEventPublicationPending:true},{resultPublicationPending:true},
+      {visibilityPublicationPending:true},{"tennisReceipts.publicationPending":true},{"customMarkets.publicationPending":true},
+      {"customMarkets.resultPublicationPending":true}]}, {limit:1,maxTimeMS:10000});
+    print(scheduled + ":" + manual);
+  ')" || oci_die "tennis producer publication check failed"
+  [[ "$pending" == "0:0" ]] || oci_die "tennis creation requires drained Event and Backoffice publications"
+  oci_log "tennis_producer_cutover=READY scheduler_pending=0 backoffice_pending=0"
 }
 
 oci_verify_cash_back_source_flags() {
