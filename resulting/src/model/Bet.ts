@@ -157,6 +157,7 @@ const manifestSchema = new Schema<CashBackOriginalManifest<EventSport>>({
 }, { _id: false });
 
 const betSchema = new Schema({
+  tennisPlacementFingerprint: { type: String, immutable: true },
   accounting: { type: Schema.Types.Mixed, required: false },
   accountingRevision: { type: Number, required: false },
   accountingCumulativeReturnMinor: { type: Number, required: false },

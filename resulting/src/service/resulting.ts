@@ -1537,9 +1537,10 @@ export async function upsertPlaceBet(
   const { data } = event;
 
   const placementFingerprint = cashBackHash(data);
+  const includesTennis = data.rows.some(row => row.sport === "TENNIS");
   const verifyPlacement = (stored: CashBackBet) => {
-    if ((stored.rows.some(row => row.sport === "TENNIS") || data.rows.some(row => row.sport === "TENNIS"))
-      && stored.accountingBasis?.placementFingerprint !== placementFingerprint) {
+    if ((includesTennis || stored.rows.some(row => row.sport === "TENNIS"))
+      && (stored.tennisPlacementFingerprint ?? stored.accountingBasis?.placementFingerprint) !== placementFingerprint) {
       throw new MarketValidationError("Conflicting immutable tennis placement");
     }
   };
@@ -1563,6 +1564,7 @@ export async function upsertPlaceBet(
       $setOnInsert: {
         ...cashBackPlacementState(data),
         ...accountingPlacementState(data),
+        ...(includesTennis ? { tennisPlacementFingerprint: placementFingerprint } : {}),
         __v: 0,
         status: ResultingStatus.BET_PENDING,
         userId: data.userId,
@@ -1588,8 +1590,10 @@ export async function upsertPlaceBet(
 
   // A duplicate may have observed no archive before the original was retired.
   // Never let that late upsert establish a second authoritative placement.
-  if (await BetArchive.exists({ slipId: data.slipId })) {
+  const concurrentArchive = await BetArchive.findOne({ slipId: data.slipId });
+  if (concurrentArchive) {
     await discardArchivedPlacement(placedBet);
+    verifyPlacement(concurrentArchive);
     await clearPendingModerationResult(data.slipId);
     return;
   }

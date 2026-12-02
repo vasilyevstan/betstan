@@ -42,6 +42,9 @@ const PRE_KICKOFF_MARKET_TYPES = new Set<LiveMarketType>([
   LiveMarketType.FIRST_MINUTE_GOAL,
 ]);
 
+const isTennisMarket = (type: LiveMarketType | TennisLiveMarketType): type is TennisLiveMarketType =>
+  type.startsWith("TENNIS_");
+
 let _publisher: EventOddsSelectedPublisher | null = null;
 const getPublisher = async (): Promise<EventOddsSelectedPublisher> => {
   if (!_publisher) {
@@ -264,7 +267,8 @@ router.post(
           oddsName:
             selectedSelection.label
             || getSelectionName(selectedSelection.side, event),
-          productName: liveType ? LIVE_MARKET_NAMES[liveType] : String(selectedMarket.marketType).slice(7).toLowerCase().replace(/_/g, " "),
+          productName: liveType ? LIVE_MARKET_NAMES[liveType] : tennisType
+            ? tennisType.slice(7).toLowerCase().replace(/_/g, " ") : selectedMarket.marketType,
           productId: selectedMarket.marketId,
           eventTime: getEventTime(event),
           betKind: BetKind.LIVE as const,
@@ -288,8 +292,8 @@ router.post(
         publisher.publish({ data: { ...common, sport: "TENNIS", marketType: tennisType, home: event.home, away: event.away,
           target, targetLabel: selectedMarket.targetLabel, outcomeKey: tennisOutcomeKey(tennisType, selectionId.slice(prefix.length)) } });
       } else {
-        if (!liveType || live.phase === "TENNIS_PLAY") return next(new BadRequestError("Market does not belong to this sport"));
-        publisher.publish({ data: { ...common, marketType: liveType } });
+        if (isTennisMarket(selectedMarket.marketType) || live.phase === "TENNIS_PLAY") return next(new BadRequestError("Market does not belong to this sport"));
+        publisher.publish({ data: { ...common, marketType: selectedMarket.marketType } });
       }
 
       refreshGuestCookie(req, res, principal);

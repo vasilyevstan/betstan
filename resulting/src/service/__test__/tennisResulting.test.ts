@@ -68,6 +68,23 @@ it("replays the match, exact score and opening game oracle after late approval w
   await expect(processFinalScore(final("oracle", { source: "SIMULATED", sets, openingGameWinner: "HOME" }), pubs)).rejects.toThrow("immutable");
 });
 
+it("recovers an early approval and rejects altered replays even when the exact cash return is unavailable", async () => {
+  await fixture("precise-identity");
+  const e = envelope("fractional", row("precise-identity", TennisProductType.MATCH_WINNER, "HOME"));
+  const placed = { ...e, data: { ...e.data, wager: 10.123 } };
+  await applyModerationResult(createModerationEvent(placed.data.slipId), pubs);
+  await upsertPlaceBet(placed, pubs);
+  await upsertPlaceBet(placed, pubs);
+  await processFinalScore(final("precise-identity"), pubs);
+  await upsertPlaceBet(placed, pubs);
+  await expect(upsertPlaceBet({ ...placed, data: { ...placed.data, wager: 10.124 } }, pubs)).rejects.toThrow("immutable tennis placement");
+  expect(await Bet.exists({ slipId: placed.data.slipId })).toBeNull();
+  expect(await BetArchive.findOne({ slipId: placed.data.slipId }).lean()).toMatchObject({
+    wager: 10.123, status: ResultingStatus.BET_WIN, accounting: { status: "UNAVAILABLE", reason: "LEGACY_PRECISION_UNSUPPORTED" },
+  });
+  expect(SettleSlipPublisher.prototype.publishWithConfirm).toHaveBeenCalledTimes(1);
+});
+
 it("returns the stake for a wholly void tennis bet and ignores only the void multiplier in a winning accumulator", async () => {
   await fixture("uncertain"); await fixture("won");
   const unresolved = row("uncertain", TennisProductType.OPENING_GAME_WINNER, "HOME");

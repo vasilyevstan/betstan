@@ -32,8 +32,8 @@ import {
 import { createLiveSeed, isPrivateLiveSeed } from "../simulation/liveSeed";
 import { scoreTennisPoint, startTennisMatch } from "../simulation/tennisScoring";
 import { createTennisReplay, readTennisTapePoint } from "../simulation/tennisReplay";
-import { TennisBroadcast, tennisBroadcastStep, tennisCountdown } from "../simulation/tennisBroadcast";
-import { tennisManualClose } from "../simulation/tennisManualClose";
+import { TennisBroadcast, tennisBroadcastStep, tennisCountdown } from "./tennisBroadcast";
+import { tennisManualClose } from "./tennisManualClose";
 import { Decision, publishTennisDecision, RequestData, TennisInbox } from "../service/TennisRequests";
 
 const DEFAULT_WORK_CADENCE_MS = 1000;

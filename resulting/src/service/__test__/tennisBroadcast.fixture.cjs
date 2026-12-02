@@ -1,7 +1,7 @@
 // Run the actual producer in a child so its runtime and models stay outside the consumer's Jest mocks.
 const { createTennisPricingModel, adjudicateTennisManualResult } = require("@betstan/common");
-const { tennisCountdown, tennisBroadcastStep } = require("../../../../gamemaster/src/simulation/tennisBroadcast");
-const { tennisManualClose } = require("../../../../gamemaster/src/simulation/tennisManualClose");
+const { tennisCountdown, tennisBroadcastStep } = require("../../../../gamemaster/src/worker/tennisBroadcast");
+const { tennisManualClose } = require("../../../../gamemaster/src/worker/tennisManualClose");
 const { startTennisMatch } = require("../../../../gamemaster/src/simulation/tennisScoring");
 const eventId = process.argv[2], kickoffAt = "2025-01-02T12:00:00.000Z";
 const f = { eventId, name: "One - Two", home: "One", away: "Two", start: Date.parse(kickoffAt), model: createTennisPricingModel(eventId) };

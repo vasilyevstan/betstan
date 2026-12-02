@@ -1,6 +1,6 @@
 import { BettingStatus, ITennisLiveUpdateEvent, TennisFinalResult, TennisLiveMarketType as Type,
   TennisLiveSettlement, TennisOutcome, TennisPlayer, TennisScore, TennisSetScore } from "@betstan/common";
-import { TennisBroadcast } from "./tennisBroadcast";
+import type { TennisBroadcast } from "./tennisBroadcast";
 
 // Walk only legal game-score paths between public endpoints, never the private point tape.
 function forcedGame(set: TennisSetScore, home: number, away: number, game: number): TennisPlayer | undefined {

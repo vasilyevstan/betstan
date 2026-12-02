@@ -3,9 +3,9 @@ import {
   TeamSide, TennisLiveMarket, TennisLiveMarketType as Type, TennisLiveSettlement, tennisLiveMarketId, TennisMarketTarget,
   TennisOutcome, TennisPricingModel,
 } from "@betstan/common";
-import { scoreTennisPoint, startTennisMatch, TennisFact, TennisState, TennisStep, tennisTargets } from "./tennisScoring";
-import { tennisLiveChances } from "./tennisOdds";
-import { readTennisTapePoint, tennisPointClock } from "./tennisReplay";
+import { scoreTennisPoint, startTennisMatch, TennisFact, TennisState, TennisStep, tennisTargets } from "../simulation/tennisScoring";
+import { tennisLiveChances } from "../simulation/tennisOdds";
+import { readTennisTapePoint, tennisPointClock } from "../simulation/tennisReplay";
 
 type Outstanding = Pick<TennisLiveMarket, "marketId" | "marketType" | "target" | "marketVersion">;
 interface Fixture { eventId: string; home: string; away: string; name: string; start: number; model: TennisPricingModel }
