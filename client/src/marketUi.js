@@ -10,6 +10,13 @@ export const marketMetrics = {
 export const marketComparisons = { EQ: '=', GT: '>', GTE: '>=', LT: '<', LTE: '<=' };
 export const describeMarketRule = (rule, parameters) => {
   if (!rule) return 'Rule unavailable';
+  const player = rule.player === 'HOME' ? 'First player' : 'Second player';
+  if (rule.kind === 'MATCH_WINNER') return `${player} wins the match`;
+  if (rule.kind === 'OPENING_GAME_WINNER') return `${player} wins the opening game`;
+  if (rule.kind === 'CORRECT_SET_SCORE') return `Final sets: ${rule.homeSets}–${rule.awaySets}`;
+  const sets = rule.sets?.parameter ? parameters?.[rule.sets.parameter] ?? `[${rule.sets.parameter}]` : rule.sets;
+  if (rule.kind === 'PLAYER_SETS') return `${player} wins exactly ${sets} ${sets === 1 ? 'set' : 'sets'}`;
+  if (rule.kind === 'TOTAL_SETS') return `Exactly ${sets} sets played`;
   if (rule.kind === 'COMPARE') {
     const value = typeof rule.value === 'object'
       ? (parameters?.[rule.value.parameter] ?? `[${rule.value.parameter}]`) : rule.value;

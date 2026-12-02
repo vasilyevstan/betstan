@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "util";
 import {
   APublisher, BetKind, BetStatus, CashBackConfirmRequest, CashBackQuoteRequest,
   CashBackFinancialSnapshot, CashBackQuote, CashBackReceipt,
-  IAmqpConnection, ICashBackOutcomeEvent, ICashBackRequestEvent, QueueNames,
+  EventSport, IAmqpConnection, ICashBackOutcomeEvent, ICashBackRequestEvent, MarketValidationError, parseTennisMarketBet, QueueNames,
 } from "@betstan/common";
 import { Bet } from "../model/Bet";
 import { CashBackOperation } from "../model/CashBackOperation";
@@ -78,6 +78,20 @@ const ownedBet = async (userId: string, slipId: string) => {
   return bet;
 };
 
+function assertSupportedRows(bet: Awaited<ReturnType<typeof ownedBet>>) {
+  for (const row of bet.rows) {
+    if (row.marketBet === undefined) continue;
+    if (row.sport !== "TENNIS" || row.betKind !== BetKind.PRE_MATCH) throw new CashBackHttpError(409, "MARKET_BET_UNSUPPORTED");
+    try {
+      const placed = parseTennisMarketBet(row.marketBet);
+      if (placed.eventId !== row.eventId || placed.odds !== row.oddsValue) throw new CashBackHttpError(409, "AUTHORITY_UNAVAILABLE");
+    } catch (error) {
+      if (error instanceof MarketValidationError) throw new CashBackHttpError(409, "MARKET_BET_UNSUPPORTED");
+      throw error;
+    }
+  }
+}
+
 export class CashBackFacade {
   private readonly publisher: Pick<CashBackRequestPublisher, "initConfirmChannel" | "publishWithConfirm">;
   private readonly cashBackEnabled: boolean;
@@ -126,7 +140,7 @@ export class CashBackFacade {
       if (operation.operation.fingerprint !== fingerprint) throw new CashBackHttpError(409, "OPERATION_CONFLICT");
       return operation;
     }
-    if (bet.rows.some(row => row.marketBet !== undefined)) throw new CashBackHttpError(409, "MARKET_BET_UNSUPPORTED");
+    assertSupportedRows(bet);
     if (!this.cashBackEnabled) throw new CashBackHttpError(503, "AUTHORITY_UNAVAILABLE");
     if (bet.status !== BetStatus.CONFIRMED) throw new CashBackHttpError(409, "BET_NOT_CONFIRMED");
     const createdAt = await databaseTime();
@@ -159,7 +173,7 @@ export class CashBackFacade {
     if (!operation) throw new CashBackHttpError(404, "OPERATION_NOT_FOUND");
     if (operation.quote?.quoteId !== request.quoteId) throw new CashBackHttpError(409, "QUOTE_CHANGED");
     if (["CONFIRM_PENDING", "ACCEPTED", "REJECTED"].includes(operation.state)) return operation;
-    if (bet.rows.some(row => row.marketBet !== undefined)) throw new CashBackHttpError(409, "MARKET_BET_UNSUPPORTED");
+    assertSupportedRows(bet);
     if (operation.state !== "QUOTED") throw new CashBackHttpError(409, "QUOTE_UNAVAILABLE");
     if (!this.cashBackEnabled) throw new CashBackHttpError(503, "AUTHORITY_UNAVAILABLE");
     const requestedAt = (await databaseTime()).toISOString();
@@ -221,7 +235,7 @@ export class CashBackFacade {
     };
   }
 
-  async receiveOutcome(data: ICashBackOutcomeEvent["data"]): Promise<void> {
+  async receiveOutcome(data: ICashBackOutcomeEvent<EventSport>["data"]): Promise<void> {
     const operation = await CashBackOperation.findOne({ operationId: data.operation.operationId });
     if (!operation || !isDeepStrictEqual(operation.operation, data.operation)) throw new Error("Cash-back outcome ownership/fingerprint mismatch");
     if (data.outcome === "QUOTED") {

@@ -4,13 +4,15 @@ import {
   IEventResultEvent,
   ILiveEventUpdateEvent,
   IModerationResultEvent,
-  IPlaceBetEvent,
-  ISettleSlipRowEvent,
+  SportPlaceBetEvent,
+  SportResultEvent, SportLiveUpdateEvent, TennisProductType, TennisLiveSettlement,
+  parseTennisMarketBet, gradeTennisRule, gradeTennisBuilder, gradeTennisLivePick, tennisFinalOutcome, tennisOutcomeKey, readEventSport,
+  assertTennisRowResult, ISettleSlipRowEvent, ITennisSettleSlipRowEvent, SportSettleSlipRowEvent,
   ModerationStatus,
   ResultingStatus,
   assertMarketScore,
   evaluateMarketBetResult,
-  IMarketSettledEvent,
+  parseTennisManualMarketDecision, parseTennisMarketDefinition,
   marketDomainTime,
   marketKey,
   marketObject,
@@ -31,9 +33,10 @@ import SettleSlipPublisher, {
 } from "../event/publisher/SettleSlipPublisher";
 import SettleSlipRowPublisher from "../event/publisher/SettleSlipRowPublisher";
 import { Bet, BetArchive } from "../model/Bet";
-import FinalScoreLedger from "../model/FinalScoreLedger";
-import LiveSettlementLedger from "../model/LiveSettlementLedger";
-import { ManualMarketLedger } from "../model/ManualMarketLedger";
+import FinalScoreLedger, { TennisFinalLedger, TennisResultAuthority } from "../model/FinalScoreLedger";
+import LiveSettlementLedger, { TennisLiveLedger } from "../model/LiveSettlementLedger";
+import { ManualMarketLedger, ManualResultEvent } from "../model/ManualMarketLedger";
+import { tennisManualGrade } from "./tennisManualGrade";
 import {
   clearPendingModerationResult,
   parkPendingModerationResult,
@@ -43,6 +46,8 @@ import {
 import { cashBackHash, CashBackBet, cashBackPlacementState, mutateCashBackBet } from "./cashBackState";
 import { accountingEvidenceForBet, accountingPlacementState, unavailableAccounting } from "./betAccounting";
 import { retainAccountingHistory } from "./accountingHistory";
+import { placementTerms } from "./tennisPlacement";
+import { payableTennisFinal, persistTennisOccurrences, recordTennisLive, recordTennisFinal } from "./tennisAuthority";
 
 const PRE_MATCH_PRODUCTS = new Set(["1X2", "Correct Score"]);
 const SETTLED_BET_STATUS_VALUES = [
@@ -115,7 +120,7 @@ interface RowDecision {
   removeRow?: boolean;
   winningSelection?: string;
   winningSide?: TeamSide;
-  settlementReason?: LiveSettlementReason;
+  settlementReason?: LiveSettlementReason | TennisLiveSettlement["settlementReason"];
   settlementSequence?: number;
 }
 
@@ -132,7 +137,7 @@ function isLiveRow(bet: any, row: any): boolean {
 }
 
 function isPreMatchRow(bet: any, row: any): boolean {
-  return row.marketBet === undefined && !isLiveRow(bet, row) && PRE_MATCH_PRODUCTS.has(row.productName);
+  return row.sport !== "TENNIS" && row.marketBet === undefined && !isLiveRow(bet, row) && PRE_MATCH_PRODUCTS.has(row.productName);
 }
 
 function inferMarketType(marketId: string): LiveMarketType | undefined {
@@ -188,7 +193,7 @@ function buildStoredLiveSettlement(
 }
 
 function dedupeRows(
-  rows: IPlaceBetEvent["data"]["rows"],
+  rows: SportPlaceBetEvent["data"]["rows"],
   defaultBetKind: BetKind
 ): any[] {
   const seen = new Set<string>();
@@ -196,6 +201,9 @@ function dedupeRows(
 
   for (const row of rows) {
     if (seen.has(row.id)) {
+      if (row.sport === "TENNIS" || normalizedRows.some(stored => stored.id === row.id && stored.sport === "TENNIS")) {
+        throw new MarketValidationError("Duplicate tennis slip row identity");
+      }
       continue;
     }
 
@@ -214,14 +222,13 @@ function dedupeRows(
       id: row.id,
       betKind: normalizeBetKind(row.betKind ?? defaultBetKind),
       marketId: row.marketId,
-      marketType: row.marketType,
       marketVersion: row.marketVersion,
       quoteVersion: row.quoteVersion,
       selectionId: row.selectionId,
       side: row.side,
       selectedAt: row.selectedAt ?? row.timestamp,
       quoteValidUntil: row.quoteValidUntil,
-      ...(row.marketBet === undefined ? {} : { marketBet: parseMarketBet(row.marketBet) }),
+      ...placementTerms(row),
       winningSelection: "",
       resultingTimestamp: "",
       settlementPublicationState: "",
@@ -593,10 +600,22 @@ async function applyRowDecision(
   return applyWinningDecision(bet, row, decision);
 }
 
-function buildRowSettlementData(
+function buildRowSettlement(
   bet: any,
   row: any
-): ISettleSlipRowEvent["data"] {
+): SportSettleSlipRowEvent {
+  if (row.sport === "TENNIS") {
+    const data: ITennisSettleSlipRowEvent["data"] = {
+      slipId: bet.slipId, slipRowId: row.id, sport: "TENNIS", eventId: row.eventId, oddsId: row.oddsId, productId: row.productId,
+      betKind: row.betKind, result: row.result, settlementReason: row.settlementReason, winningSelection: row.winningSelection,
+      ...(row.settlementSequence != null ? { settlementSequence: row.settlementSequence } : {}),
+      ...(row.betKind === BetKind.LIVE ? { marketType: row.marketType, marketId: row.marketId,
+        marketVersion: row.marketVersion, outcomeKey: row.outcomeKey } :
+        row.marketBet ? { quoteId: row.marketBet.quoteId } : { productType: row.productType, outcomeKey: row.outcomeKey }),
+    };
+    assertTennisRowResult(row, data);
+    return { data };
+  }
   const settleRowData: ISettleSlipRowEvent["data"] = {
     slipId: bet.slipId,
     slipRowId: row.id,
@@ -632,7 +651,7 @@ function buildRowSettlementData(
     settleRowData.settlementSequence = row.settlementSequence;
   }
 
-  return settleRowData;
+  return { data: settleRowData };
 }
 
 async function publishPendingRowSettlements(
@@ -650,9 +669,7 @@ async function publishPendingRowSettlements(
       continue;
     }
 
-    await publishers.settleSlipRowPublisher.publishWithConfirm({
-      data: buildRowSettlementData(bet, row),
-    });
+    await publishers.settleSlipRowPublisher.publishWithConfirm(buildRowSettlement(bet, row));
 
     await Bet.updateOne(
       {
@@ -1192,7 +1209,7 @@ async function settleApprovedLiveRows(
 ): Promise<void> {
   for (const row of bet.rows) {
     if (
-      row.marketId !== settlement.marketId
+      row.sport === "TENNIS" || row.marketId !== settlement.marketId
       || row.marketVersion !== settlement.marketVersion
       || row.result !== ResultingStatus.ROW_NO_RESULT
       || !isLiveRow(bet, row)
@@ -1241,6 +1258,7 @@ async function replayFinalScoresForSlip(slipId: string): Promise<void> {
   }
 
   const results = await FinalScoreLedger.find({
+    sport: { $ne: "TENNIS" },
     eventId: { $in: eventIds },
   }).sort({
     occurredAt: 1,
@@ -1275,7 +1293,7 @@ async function replayLiveSettlementsForSlip(slipId: string): Promise<void> {
 
   for (const row of bet.rows) {
     if (
-      !isLiveRow(bet, row)
+      row.sport === "TENNIS" || !isLiveRow(bet, row)
       || row.result !== ResultingStatus.ROW_NO_RESULT
       || !row.marketId
       || typeof row.marketVersion !== "number"
@@ -1294,6 +1312,7 @@ async function replayLiveSettlementsForSlip(slipId: string): Promise<void> {
   }
 
   const settlements = await LiveSettlementLedger.find({
+    sport: { $ne: "TENNIS" },
     $or: [...keys.values()].map((key) => ({
       marketId: key.marketId,
       marketVersion: key.marketVersion,
@@ -1325,15 +1344,94 @@ async function replayStoredSettlementsForSlip(
 ): Promise<void> {
   await replayFinalScoresForSlip(slipId);
   await replayLiveSettlementsForSlip(slipId);
+  await replayTennisRows(slipId);
   await replayCustomSettlementsForSlip(slipId);
   await reconcileSlip(slipId, publishers);
+}
+
+async function replayTennisRows(slipId: string) {
+  const bet = await Bet.findOne({ slipId, status: ResultingStatus.BET_APPROVED, "rows.sport": "TENNIS" });
+  if (!bet) return;
+  for (const row of bet.rows) {
+    if (row.sport !== "TENNIS" || row.result !== ResultingStatus.ROW_NO_RESULT) continue;
+    const state = await TennisFinalLedger.findOne({ eventId: row.eventId, sport: "TENNIS" }).lean();
+    if (!state) continue;
+    if (row.home !== state.home || row.away !== state.away || row.eventTime !== state.kickoffAt) {
+      throw new MarketValidationError("Tennis placement conflicts with fixture authority");
+    }
+    const final = payableTennisFinal(state);
+    let decision: RowDecision;
+    if (row.betKind === BetKind.LIVE) {
+      const occurrence = await TennisLiveLedger.findOne({
+        sport: "TENNIS", eventId: row.eventId, marketId: row.marketId, marketVersion: row.marketVersion,
+      }).lean();
+      if (!occurrence) continue;
+      const s = occurrence.settlement;
+      const { marketId, marketVersion, quoteVersion, quoteValidUntil, selectionId, targetLabel } = row;
+      if (!marketId || !marketVersion || !quoteVersion || !quoteValidUntil || !selectionId || !targetLabel || row.marketType !== s.marketType) {
+        throw new MarketValidationError("Missing or conflicting frozen tennis occurrence");
+      }
+      const result = gradeTennisLivePick({ sport: "TENNIS", home: state.home, away: state.away, eventId: row.eventId, betKind: BetKind.LIVE,
+        marketType: s.marketType, target: row.target, targetLabel, marketId, marketVersion, quoteVersion, quoteValidUntil,
+        selectionId, outcomeKey: tennisOutcomeKey(s.marketType, row.outcomeKey) }, row.eventId, s);
+      decision = { result, occurredAt: occurrence.occurredAt, winningSelection: s.winningSelection,
+        settlementReason: s.settlementReason, settlementSequence: s.settlementSequence };
+    } else if (row.marketBet !== undefined) {
+      const quote = parseTennisMarketBet(row.marketBet);
+      if (quote.eventId !== row.eventId || quote.odds !== row.oddsValue) throw new MarketValidationError("Frozen tennis odds conflict");
+      const manualPick = quote.selections.find(s => s.settlementMode === "MANUAL");
+      if (manualPick && !final) continue; // Decision and trusted match closure may arrive in either order.
+      const manual = manualPick ? await tennisManualGrade(row.eventId, manualPick) : undefined;
+      if (manual && final && Date.parse(manual.occurredAt) < Math.max(Date.parse(state.kickoffAt), Date.parse(final.occurredAt))) {
+        throw new MarketValidationError("Manual tennis decision predates match closure");
+      }
+      const outcomes = quote.selections.map(selection => {
+        if (selection.settlementMode === "MANUAL") return manual?.result ?? "PENDING";
+        if (final) return gradeTennisRule(selection.rule, final.result);
+        if (selection.rule.kind === "OPENING_GAME_WINNER" && state.opening) return selection.rule.player === state.opening.winner ? "WIN" : "LOSS";
+        return "PENDING";
+      });
+      const result = quote.kind === "BUILDER" ? gradeTennisBuilder(outcomes) : outcomes[0];
+      if (result === "PENDING") continue;
+      decision = { result: result === "WIN" ? ResultingStatus.ROW_WIN : result === "VOID" ? ResultingStatus.ROW_VOID : ResultingStatus.ROW_LOSS,
+        occurredAt: manual?.occurredAt ?? final?.occurredAt ?? state.opening?.occurredAt, winningSelection: result === "WIN" ? row.oddsName : "",
+        settlementReason: result === "VOID" ? "TENNIS_MANUAL_UNPROVED" : "TENNIS_DECIDED" };
+    } else {
+      const type = Object.values(TennisProductType).find(type => type === row.productType);
+      if (!type) throw new MarketValidationError("Missing frozen tennis product");
+      const opening = type === TennisProductType.OPENING_GAME_WINNER ? state.opening : undefined;
+      if (!opening && !final) continue;
+      const winner = opening?.winner ?? tennisFinalOutcome(type, final!.result);
+      const voided = winner === "VOID_UNPROVED";
+      decision = { occurredAt: opening?.occurredAt ?? final!.occurredAt,
+        result: voided ? ResultingStatus.ROW_VOID : winner === tennisOutcomeKey(type, row.outcomeKey) ? ResultingStatus.ROW_WIN : ResultingStatus.ROW_LOSS,
+        winningSelection: voided ? "" : winner, settlementReason: voided ? "TENNIS_MANUAL_UNPROVED" : "TENNIS_DECIDED" };
+    }
+    if (!decision.occurredAt) throw new MarketValidationError("Missing tennis economic time");
+    const changed = await applyRowDecision(bet, row, { ...decision, economicTimeAvailable: true });
+    if (changed && decision.result === ResultingStatus.ROW_LOSS) break;
+  }
+}
+
+async function deliverTennisEvidence(state: TennisResultAuthority, publishers: SettlementPublishers, at?: string, settlements: TennisLiveSettlement[] = [], opening = false) {
+  const final = payableTennisFinal(state);
+  if (at && settlements.length) await persistTennisOccurrences(state, at, settlements);
+  if (final && state.close) await persistTennisOccurrences(state, state.close.occurredAt, state.close.settlements);
+  if (!final && !settlements.length && !opening) return;
+  const bets = await Bet.find({ status: { $in: [...ACTIVE_SETTLEMENT_STATUS_VALUES] },
+    rows: { $elemMatch: { sport: "TENNIS", eventId: state.eventId, ...(!final && !opening ? { marketId: { $in: settlements.map(s => s.marketId) } } : {}) } },
+  }).select({ slipId: 1 }).lean();
+  for (const { slipId } of bets) {
+    await replayTennisRows(slipId);
+    await reconcileSlip(slipId, publishers);
+  }
 }
 
 async function replayCustomSettlementsForSlip(slipId: string): Promise<void> {
   const bet = await Bet.findOne({ slipId, status: ResultingStatus.BET_APPROVED });
   if (!bet) return;
   for (const row of bet.rows) {
-    if (row.marketBet === undefined || row.result !== ResultingStatus.ROW_NO_RESULT) continue;
+    if (row.sport === "TENNIS" || row.marketBet === undefined || row.result !== ResultingStatus.ROW_NO_RESULT) continue;
     const quote = parseMarketBet(row.marketBet);
     if (quote.eventId !== row.eventId || quote.odds !== row.oddsValue || isLiveRow(bet, row)) {
       throw new MarketValidationError("Frozen market exposure does not match its stored row");
@@ -1359,7 +1457,7 @@ async function replayCustomSettlementsForSlip(slipId: string): Promise<void> {
         eventId: quote.eventId, manualDecision: parseManualMarketDecision(ledger.decision, definition),
       });
     } else {
-      const score = await FinalScoreLedger.findOne({ eventId: quote.eventId }).lean();
+      const score = await FinalScoreLedger.findOne({ eventId: quote.eventId, sport: { $ne: "TENNIS" } }).lean();
       if (!score) continue;
       occurredAt = score.occurredAt;
       economicTimeAvailable = score.timeBasis === "SOURCE";
@@ -1382,22 +1480,23 @@ async function replayCustomSettlementsForSlip(slipId: string): Promise<void> {
 }
 
 export async function processManualMarketResult(
-  event: IMarketSettledEvent,
+  event: ManualResultEvent,
   publishers: SettlementPublishers
 ): Promise<void> {
   const data = marketObject(event.data, ["decision", "template"], "Manual market result");
   const source = marketObject(data.template, ["id", "version", "definition", "publishedAt"], "Result template");
+  const tennis = event.data.template?.definition?.schemaVersion === 2;
   const template = {
     id: marketKey(source.id, "Template id"), version: marketRevision(source.version),
-    definition: parseMarketDefinition(source.definition),
+    definition: tennis ? parseTennisMarketDefinition(source.definition) : parseMarketDefinition(source.definition),
     publishedAt: marketDomainTime(source.publishedAt, "Template publication time"),
   };
-  const decision = parseManualMarketDecision(data.decision, template.definition);
+  const decision = (tennis ? parseTennisManualMarketDecision : parseManualMarketDecision)(data.decision, template.definition);
   const fingerprint = cashBackHash({ decision, template });
   const identity = { eventId: decision.eventId, marketId: decision.marketId, rulesRevision: decision.rulesRevision };
   try {
     await ManualMarketLedger.updateOne(identity, {
-      $setOnInsert: { ...identity, fingerprint, decision, template },
+      $setOnInsert: { ...identity, fingerprint, decision, template, __v: 0 },
     }, { upsert: true });
   } catch (error) {
     if (!(error && typeof error === "object" && "code" in error && error.code === 11000)) throw error;
@@ -1408,11 +1507,13 @@ export async function processManualMarketResult(
     status: { $in: [...ACTIVE_SETTLEMENT_STATUS_VALUES] },
     rows: { $elemMatch: {
       eventId: decision.eventId,
+      sport: tennis ? "TENNIS" : { $in: [null, "FOOTBALL"] },
       "marketBet.selections": { $elemMatch: { marketId: decision.marketId, rulesRevision: decision.rulesRevision } },
     } },
   }).select({ slipId: 1 }).lean();
   for (const bet of bets) {
-    await replayCustomSettlementsForSlip(bet.slipId);
+    if (tennis) await replayTennisRows(bet.slipId);
+    else await replayCustomSettlementsForSlip(bet.slipId);
     await reconcileSlip(bet.slipId, publishers);
   }
 }
@@ -1430,12 +1531,22 @@ async function discardArchivedPlacement(placedBet: CashBackBet | null): Promise<
 }
 
 export async function upsertPlaceBet(
-  event: IPlaceBetEvent,
+  event: SportPlaceBetEvent,
   publishers: SettlementPublishers
 ): Promise<void> {
   const { data } = event;
 
-  if (await BetArchive.exists({ slipId: data.slipId })) {
+  const placementFingerprint = cashBackHash(data);
+  const includesTennis = data.rows.some(row => row.sport === "TENNIS");
+  const verifyPlacement = (stored: CashBackBet) => {
+    if ((includesTennis || stored.rows.some(row => row.sport === "TENNIS"))
+      && (stored.tennisPlacementFingerprint ?? stored.accountingBasis?.placementFingerprint) !== placementFingerprint) {
+      throw new MarketValidationError("Conflicting immutable tennis placement");
+    }
+  };
+  const archived = await BetArchive.findOne({ slipId: data.slipId });
+  if (archived) {
+    verifyPlacement(archived);
     await discardArchivedPlacement(await Bet.findOne({ slipId: data.slipId }));
     await clearPendingModerationResult(data.slipId);
     return;
@@ -1453,6 +1564,7 @@ export async function upsertPlaceBet(
       $setOnInsert: {
         ...cashBackPlacementState(data),
         ...accountingPlacementState(data),
+        ...(includesTennis ? { tennisPlacementFingerprint: placementFingerprint } : {}),
         __v: 0,
         status: ResultingStatus.BET_PENDING,
         userId: data.userId,
@@ -1473,11 +1585,15 @@ export async function upsertPlaceBet(
       setDefaultsOnInsert: true,
     }
   );
+  if (!placedBet) throw new Error("Missing authoritative placement after upsert");
+  verifyPlacement(placedBet);
 
   // A duplicate may have observed no archive before the original was retired.
   // Never let that late upsert establish a second authoritative placement.
-  if (await BetArchive.exists({ slipId: data.slipId })) {
+  const concurrentArchive = await BetArchive.findOne({ slipId: data.slipId });
+  if (concurrentArchive) {
     await discardArchivedPlacement(placedBet);
+    verifyPlacement(concurrentArchive);
     await clearPendingModerationResult(data.slipId);
     return;
   }
@@ -1590,10 +1706,16 @@ export async function applyModerationResult(
 }
 
 export async function processFinalScore(
-  event: IEventResultEvent,
+  event: SportResultEvent,
   publishers: SettlementPublishers
 ): Promise<void> {
-  const storedFinalScore = buildStoredFinalScore(event);
+  readEventSport(event.data.sport);
+  if (event.data.sport === "TENNIS") {
+    await deliverTennisEvidence(await recordTennisFinal({ ...event, data: event.data }), publishers);
+    return;
+  }
+  if ("terminal" in event.data || "sets" in event.data || "result" in event.data) throw new MarketValidationError("Missing tennis final discriminator");
+  const storedFinalScore = buildStoredFinalScore({ ...event, data: event.data });
   assertMarketScore(storedFinalScore.homeScore, storedFinalScore.awayScore);
 
   const authoritativeScore = await FinalScoreLedger.findOneAndUpdate(
@@ -1607,6 +1729,7 @@ export async function processFinalScore(
     }
   );
   if (!authoritativeScore) throw new Error("Final score authority was not persisted");
+  if (readEventSport(authoritativeScore.sport) !== "FOOTBALL") throw new MarketValidationError("Conflicting final score sport");
 
   const bets = await Bet.find({
     status: {
@@ -1639,9 +1762,18 @@ export async function processFinalScore(
 }
 
 export async function processLiveUpdate(
-  event: ILiveEventUpdateEvent,
+  event: SportLiveUpdateEvent,
   publishers: SettlementPublishers
 ): Promise<void> {
+  readEventSport(event.data.sport);
+  if (event.data.sport === "TENNIS") {
+    const d = event.data;
+    const state = await recordTennisLive({ ...event, data: d });
+    await deliverTennisEvidence(state, publishers, d.occurredAt, d.phase === "FULL_TIME" ? [] : d.settlements,
+      d.incidents.some(i => i.type === "TENNIS_GAME_WON" && i.set === 1 && i.game === 1));
+    return;
+  }
+  if ("tennisScore" in event.data) throw new MarketValidationError("Missing tennis live discriminator");
   const seenSettlements = new Set<string>();
   const slipIds = new Set<string>();
 
@@ -1672,6 +1804,7 @@ export async function processLiveUpdate(
       }
     );
     if (!authoritativeSettlement) throw new Error("Live settlement authority was not persisted");
+    if (readEventSport(authoritativeSettlement.sport) !== "FOOTBALL") throw new MarketValidationError("Conflicting live settlement sport");
 
     const bets = await Bet.find({
       status: {

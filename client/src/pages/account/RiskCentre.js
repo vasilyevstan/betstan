@@ -291,6 +291,7 @@ function MarketsWorkspace({ snapshot, templates, switchesLoaded, unavailable, on
     })),
     ...(templates?.templates || []).map(template => ({
       id: template.templateId, name: templateName(template), field: 'templateIds', betKind: 'PRE_MATCH',
+      sport: template.sport || 'FOOTBALL',
       detail: template.archived ? 'Template / Archived' : 'Template',
     })),
   ];
@@ -324,12 +325,18 @@ function MarketsWorkspace({ snapshot, templates, switchesLoaded, unavailable, on
         {!templates ? <p className="market-help">{switchesLoaded ? 'Custom market templates are unavailable. Try refreshing.' : 'Loading custom market templates…'}</p> : null}
         {templates && !templates.templates.length ? <p className="market-help">No custom markets yet. Create one in <Link to={`/backoffice/markets${search}`}>Market designer</Link>.</p> : null}
       </>}
-      <ul className="risk-switch-list">{markets.filter(market => market.betKind === key).map(market => {
+      {['FOOTBALL', 'TENNIS'].map(sport => {
+        const group = markets.filter(market => market.betKind === key && (market.sport || 'FOOTBALL') === sport);
+        if (!group.length) return null;
+        return <React.Fragment key={sport}><h4 className="h6">{sport === 'TENNIS' ? 'Tennis' : 'Football'}</h4>
+        <ul className="risk-switch-list">{group.map(market => {
         const detail = detailCounts.get(`${market.detail}:${market.name}`) > 1
           ? `${market.detail}: ${market.id}` : market.detail;
-        const label = nameCounts.get(market.name) > 1 ? `${market.name} (${detail})` : market.name;
+        const label = nameCounts.get(market.name) > 1
+          ? `${market.name} (${market.sport === 'TENNIS' ? 'Tennis / ' : ''}${detail})` : market.name;
         return <PolicySwitch key={`${market.field}:${market.id}`} {...switchProps} target={marketTarget({ ...market, detail }, label)} />;
-      })}</ul>
+      })}</ul></React.Fragment>;
+      })}
     </section>)}
   </section>;
 }
@@ -448,7 +455,7 @@ export default function RiskCentre({ eventAnalysis = false }) {
   // Global switches are optional extras: a failure only marks them unavailable.
   const loadSwitches = useCallback(async () => {
     const [cash, markets, accounts] = await Promise.allSettled([
-      axios.get(CASH_BACK_API, requestOptions), axios.get(TEMPLATES_API, requestOptions), axios.get(ACCESS_API, requestOptions),
+      axios.get(CASH_BACK_API, requestOptions), axios.get(TEMPLATES_API, { ...requestOptions, params: { sport: 'ALL' } }), axios.get(ACCESS_API, requestOptions),
     ]);
     if (!mounted.current) return;
     setAccess(accounts.status === 'fulfilled' && validAccess(accounts.value?.data) ? accounts.value.data : null);

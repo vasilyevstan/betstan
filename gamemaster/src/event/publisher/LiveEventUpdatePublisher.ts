@@ -1,10 +1,10 @@
 import {
   APublisher,
-  ILiveEventUpdateEvent,
+  SportLiveUpdateEvent,
   QueueNames,
 } from "@betstan/common";
 
-class LiveEventUpdatePublisher extends APublisher<ILiveEventUpdateEvent> {
+class LiveEventUpdatePublisher extends APublisher<SportLiveUpdateEvent> {
   serviceName: string = "gamemaster_live_event_update";
   queue: QueueNames.LIVE_EVENT_UPDATE = QueueNames.LIVE_EVENT_UPDATE;
 
@@ -16,7 +16,7 @@ class LiveEventUpdatePublisher extends APublisher<ILiveEventUpdateEvent> {
     await super.initConfirmChannel();
   }
 
-  async publishWithConfirm(data: ILiveEventUpdateEvent): Promise<void> {
+  async publishWithConfirm(data: SportLiveUpdateEvent): Promise<void> {
     await super.publishWithConfirm(data);
   }
 }

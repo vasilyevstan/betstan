@@ -3,17 +3,15 @@ import {
   BetKind,
   BettingStatus,
   EventPhase,
-  ILiveEventUpdateEvent,
+  SportLiveUpdateEvent,
   IModerationAffectedRow,
   IModerationResultEvent,
-  IPlaceBetEvent,
+  SportPlaceBetEvent,
   LiveMarketStatus,
   ModerationDeclineReason,
   ModerationStatus,
-  SlipRow,
-  assertMarketSlipCompatibility,
+  SportSlipRow,
   MarketValidationError,
-  parseMarketBet,
 } from "@betstan/common";
 import { LiveMarketType, TeamSide } from "../compat/LiveContract";
 import { Bet } from "../model/Bet";
@@ -21,25 +19,26 @@ import { LiveEventMirror } from "../model/LiveEventMirror";
 import { ParkedPlaceBet, ParkedPlaceBetStatus } from "../model/ParkedPlaceBet";
 import { Resulted } from "../model/Resulted";
 import { verifyMarketQuote } from "./MarketQuoteVerifier";
+import { parseRowQuote, validatePlacementRows, tennisLiveFailure } from "./TennisAdmission";
+import { projectTennis } from "./TennisMirror";
+import { hasSlipStamp, needsSlipReceipt, verifySlipReceipt } from "./SlipReceiptVerifier";
 import { placementFingerprint, receiveRisk, terminalRisk } from "../risk/Gateway";
 import { riskEnabled, RiskBaseline, RiskPosition, RiskState, transaction } from "../risk/Store";
 import { replayAccounting } from "../risk/Accounting";
-import { verifyRiskSource } from "../risk/SourceVerifier";
-import { RiskError } from "../risk/Policy";
+import { StandardClassification, verifyRiskSource } from "../risk/SourceVerifier";
+import { fingerprint as rawFingerprint, RiskError } from "../risk/Policy";
 import { decisionMetadata, declineForRisk, ModerationDecision, parseDecisionReason } from "../risk/Decision";
 import { matching, requiresStandardMarketTypes } from "../risk/Evaluation";
 import { timingFailures } from "../risk/Timing";
 import type { Rule } from "../risk/Policy";
 
-interface NormalizedSlipRow extends SlipRow {
-  betKind: BetKind;
-}
+type NormalizedSlipRow = SportSlipRow & { betKind: BetKind };
 
-type SubmittedPlaceBetData = IPlaceBetEvent["data"] & {
+type SubmittedPlaceBetData = SportPlaceBetEvent["data"] & {
   submittedAt?: string;
 };
 
-type NormalizedPlaceBetEvent = Omit<IPlaceBetEvent, "data"> & {
+type NormalizedPlaceBetEvent = Omit<SportPlaceBetEvent, "data"> & {
   data: Omit<SubmittedPlaceBetData, "rows" | "betKind"> & {
     rows: NormalizedSlipRow[];
     betKind?: BetKind;
@@ -47,6 +46,8 @@ type NormalizedPlaceBetEvent = Omit<IPlaceBetEvent, "data"> & {
 };
 
 interface StoredBetRecord {
+  rawSlipFingerprint?: string;
+  verifiedSlipFingerprint?: string;
   riskPolicyRevision?: number;
   riskReason?: string;
   decisionId?: string;
@@ -110,6 +111,7 @@ interface MirrorMarketHistoryEntry extends MirrorMarket {
 }
 
 interface LiveEventMirrorRecord {
+  sport?: string;
   eventId: string;
   sequence: number;
   occurredAt: string;
@@ -144,7 +146,7 @@ interface MarketHistorySnapshot {
 
 export interface ParkedPlaceBetRecord {
   slipId: string;
-  event: IPlaceBetEvent;
+  event: SportPlaceBetEvent;
   pendingEventIds: string[];
   status: ParkedPlaceBetStatus;
   attemptCount: number;
@@ -301,7 +303,7 @@ class ModerationService {
     }
   }
 
-  async handlePlaceBet(event: IPlaceBetEvent): Promise<PlaceBetProcessingResult> {
+  async handlePlaceBet(event: SportPlaceBetEvent): Promise<PlaceBetProcessingResult> {
     return this.coalescedPlaceBet(event, false);
   }
 
@@ -312,9 +314,9 @@ class ModerationService {
   }
 
   private static readonly inFlight = new Map<string, { fingerprint: string; work: Promise<PlaceBetProcessingResult> }>();
-  private async coalescedPlaceBet(event: IPlaceBetEvent, replay: boolean): Promise<PlaceBetProcessingResult> {
+  private async coalescedPlaceBet(event: SportPlaceBetEvent, replay: boolean): Promise<PlaceBetProcessingResult> {
     const id = event.data.slipId;
-    const fingerprint = placementFingerprint(this.normalizePlaceBet(event).event.data);
+    const fingerprint = needsSlipReceipt(event.data) ? rawFingerprint(event.data) : placementFingerprint(this.normalizePlaceBet(event).event.data);
     const running = ModerationService.inFlight.get(id);
     if (running) {
       if (running.fingerprint !== fingerprint) throw new RiskError("PLACEMENT_CONFLICT", "Immutable submission conflicts with in-flight slip", 409);
@@ -343,15 +345,16 @@ class ModerationService {
       $or: [{ recoveryAt: { $exists: false } }, { recoveryAt: { $lte: now } }],
     }).sort({ recoveryAt: 1, decisionDueAt: 1 }).limit(limit).lean() as any[];
     for (const position of due) {
-      try { await this.coalescedPlaceBet(position.event, true); count++; }
+      try { await this.coalescedPlaceBet(position.replayData ? { ...position.event, data: position.replayData } : position.event, true); count++; }
       catch { /* immutable receipt is the recovery authority */ }
       await RiskPosition.updateOne({ _id: position._id, state: "PENDING" }, { $set: { recoveryAt: new Date(Date.now() + 1000).toISOString() } });
     }
     return count;
   }
 
-  async upsertLiveEventMirror(event: ILiveEventUpdateEvent): Promise<boolean> {
+  async upsertLiveEventMirror(event: SportLiveUpdateEvent): Promise<boolean> {
     const { data } = event;
+    if (data.sport === "TENNIS") return projectTennis(data);
     let currentChanged: boolean;
 
     // Read the mirror's pre-update "current" snapshot before it is
@@ -368,9 +371,10 @@ class ModerationService {
     // observation a no-op), never data loss or corruption.
     const before = (await LiveEventMirror.findOne(
       { eventId: data.eventId },
-      { sequence: 1, occurredAt: 1, phase: 1, bettingStatus: 1, markets: 1 }
+      { sport: 1, sequence: 1, occurredAt: 1, phase: 1, bettingStatus: 1, markets: 1 }
     ).lean()) as {
       sequence?: number;
+      sport?: string;
       occurredAt?: string;
       phase?: EventPhase;
       bettingStatus?: BettingStatus;
@@ -378,6 +382,7 @@ class ModerationService {
     } | null;
 
     let historyChanged = false;
+    if (before?.sport === "TENNIS") throw new Error("Conflicting live sport");
 
     if (
       before?.markets
@@ -405,6 +410,7 @@ class ModerationService {
       const result = await LiveEventMirror.updateOne(
         {
           eventId: data.eventId,
+          sport: { $ne: "TENNIS" },
           sequence: {
             $lt: data.sequence,
           },
@@ -505,7 +511,7 @@ class ModerationService {
     }
 
     const current = (await LiveEventMirror.findOne(
-      { eventId: data.eventId },
+      { eventId: data.eventId, sport: { $ne: "TENNIS" } },
       { marketHistory: 1, historyRevision: 1 }
     ).lean()) as {
       marketHistory?: MirrorMarketHistoryEntry[];
@@ -917,11 +923,12 @@ class ModerationService {
   }
 
   private async processPlaceBet(
-    event: IPlaceBetEvent,
+    event: SportPlaceBetEvent,
     fromParkedReplay: boolean
   ): Promise<PlaceBetProcessingResult> {
     let evaluatedAt = new Date();
     const normalized = this.normalizePlaceBet(event);
+    const rawHash = needsSlipReceipt(event.data) ? rawFingerprint(event.data) : undefined;
     const priorRisk = await RiskPosition.findById(event.data.slipId).lean() as any;
     const usesRisk = riskEnabled() || Boolean(priorRisk);
     if (!usesRisk && !await Bet.exists({ slipId: event.data.slipId })) {
@@ -933,7 +940,7 @@ class ModerationService {
     const receipt = usesRisk ? await receiveRisk(normalized.event, evaluatedAt, event.data) : undefined;
     const storedBet = usesRisk
       ? (await this.findStoredBet(event.data.slipId))!
-      : await this.ensureStoredBet(normalized.event, evaluatedAt.toISOString());
+      : await this.ensureStoredBet(normalized.event, evaluatedAt.toISOString(), rawHash);
     if (!storedBet) throw new Error("Missing immutable moderation receipt");
 
     if (this.hasFinalDecision(storedBet)) {
@@ -961,6 +968,20 @@ class ModerationService {
     }
 
     const expiredEvidence = receipt?.evidencePending && evaluatedAt.toISOString() >= receipt.evidenceDeadline;
+    let stamp: "ok" | "invalid" | "pending" = "ok";
+    if (rawHash && !receipt?.reason && !expiredEvidence && !normalized.mixed) {
+      if (!hasSlipStamp(event.data) || storedBet.rawSlipFingerprint !== rawHash) stamp = "invalid";
+      else if (storedBet.verifiedSlipFingerprint !== rawHash) {
+        try {
+          if (!await verifySlipReceipt(event.data.slipId, rawHash)) stamp = "invalid";
+          else {
+            const bound = await Bet.updateOne({ slipId: event.data.slipId, rawSlipFingerprint: rawHash },
+              { $set: { verifiedSlipFingerprint: rawHash } });
+            if (!bound.matchedCount) stamp = "pending";
+          }
+        } catch { stamp = "pending"; }
+      }
+    }
     let evaluation: EvaluationResult = normalized.mixed
       ? {
           type: "decision",
@@ -977,6 +998,10 @@ class ModerationService {
         ? { type: "decision", decision: this.buildDecision(normalized.event.data.rows, {
           betKind: normalized.event.data.betKind, declineReason: expiredEvidence
             ? ModerationDeclineReason.RISK_EVIDENCE_UNAVAILABLE : declineForRisk(parseDecisionReason(receipt.reason)),
+        }, ModerationStatus.DECLINED, evaluatedAt.toISOString()) }
+        : stamp === "pending" ? { type: "park", pendingEventIds: [...new Set(event.data.rows.map(r => r.eventId))] }
+        : stamp === "invalid" ? { type: "decision", decision: this.buildDecision(normalized.event.data.rows, {
+          betKind: normalized.event.data.betKind, declineReason: ModerationDeclineReason.INVALID_SELECTION,
         }, ModerationStatus.DECLINED, evaluatedAt.toISOString()) }
         : await this.evaluate(normalized.event, evaluatedAt, Boolean(receipt), receipt ? matching(receipt.policy, normalized.event.data) : [],
           Boolean(receipt && requiresStandardMarketTypes(receipt.policy, normalized.event.data)));
@@ -1022,7 +1047,7 @@ class ModerationService {
     rules: Rule[] = [],
     standardMarketTypesRequired = false,
   ): Promise<EvaluationResult> {
-    try { assertMarketSlipCompatibility(event.data.rows); }
+    try { validatePlacementRows(event.data.rows); }
     catch (error) {
       if (!(error instanceof MarketValidationError)) throw error;
       return { type: "decision", decision: this.buildDecision(event.data.rows, {
@@ -1048,14 +1073,17 @@ class ModerationService {
     const affectedRows: IModerationAffectedRow[] = [];
     const timingEvidence = { kickoffs: {} as Record<string, string> };
     const standardMarketTypes = new Set<string>();
-    if (currentSafety) {
+    const tennisStandards: StandardClassification[] = [];
+    if (currentSafety || event.data.rows.some(row => row.sport === "TENNIS")) {
       for (const eventId of eventIds) {
         const rows = event.data.rows.filter(row => row.eventId === eventId);
+        if (!currentSafety && !rows.some(row => row.sport === "TENNIS")) continue;
         try {
           const source = await verifyRiskSource(eventId, rows, evaluatedAt, standardMarketTypesRequired);
           if (standardMarketTypesRequired) {
             if (!source.marketTypes) throw new Error("Built-in market evidence unavailable");
             source.marketTypes.forEach(id => standardMarketTypes.add(id));
+            tennisStandards.push(...(source.tennisStandards ?? []));
           }
           timingEvidence.kickoffs[eventId] = source.kickoffAt;
           affectedRows.push(...source.affectedRows);
@@ -1064,6 +1092,21 @@ class ModerationService {
     }
 
     for (const row of event.data.rows) {
+      const sourceMirror = mirrorByEventId.get(row.eventId);
+      if (row.sport === "TENNIS" && row.betKind === BetKind.PRE_MATCH) {
+        if (!(Date.parse(event.data.submittedAt ?? "") <= evaluatedAt.getTime())) {
+          affectedRows.push(this.buildAffectedRow(row, ModerationDeclineReason.STALE_QUOTE));
+          continue;
+        }
+        if (sourceMirror && (sourceMirror.phase !== EventPhase.PRE_MATCH || this.hasStarted(sourceMirror.kickoffAt, evaluatedAt))) {
+          affectedRows.push(this.buildAffectedRow(row, ModerationDeclineReason.EVENT_STARTED));
+          continue;
+        }
+      }
+      if (sourceMirror && (sourceMirror.sport ?? "FOOTBALL") !== (row.sport ?? "FOOTBALL")) {
+        affectedRows.push(this.buildAffectedRow(row, ModerationDeclineReason.INVALID_SELECTION));
+        continue;
+      }
       if (resultedIds.has(row.eventId)) {
         affectedRows.push(
           this.buildAffectedRow(row, ModerationDeclineReason.EVENT_RESULTED)
@@ -1077,7 +1120,7 @@ class ModerationService {
           continue;
         }
         try {
-          const quote = parseMarketBet(row.marketBet);
+          const quote = parseRowQuote(row);
           const submittedAt = Date.parse(event.data.submittedAt ?? "");
           if (row.betKind !== BetKind.PRE_MATCH || quote.eventId !== row.eventId || quote.odds !== row.oddsValue) {
             affectedRows.push(this.buildAffectedRow(row, ModerationDeclineReason.INVALID_SELECTION));
@@ -1103,7 +1146,7 @@ class ModerationService {
 
       if (row.betKind === BetKind.PRE_MATCH) {
         const kickoffAt =
-          mirrorByEventId.get(row.eventId)?.kickoffAt ?? row.eventTime ?? row.timestamp;
+          sourceMirror?.kickoffAt ?? (row.sport === "TENNIS" ? timingEvidence.kickoffs[row.eventId] : row.eventTime ?? row.timestamp);
 
         if (this.hasStarted(kickoffAt, evaluatedAt)) {
           affectedRows.push(
@@ -1111,6 +1154,19 @@ class ModerationService {
           );
         }
 
+        continue;
+      }
+
+      if (row.sport === "TENNIS") {
+        if (!sourceMirror) pendingEventIds.add(row.eventId);
+        else if (Date.parse(timingEvidence.kickoffs[row.eventId]) > Date.parse(event.data.submittedAt ?? "")) {
+          affectedRows.push(this.buildAffectedRow(row, ModerationDeclineReason.EVENT_NOT_LIVE));
+        }
+        else {
+          const failure = tennisLiveFailure(row, sourceMirror, event.data.submittedAt, evaluatedAt);
+          if (failure === "AWAIT_SOURCE") pendingEventIds.add(row.eventId);
+          else if (failure) affectedRows.push(this.buildAffectedRow(row, failure));
+        }
         continue;
       }
 
@@ -1297,6 +1353,10 @@ class ModerationService {
     }
 
     for (const row of event.data.rows) {
+      if (row.sport === "TENNIS" && row.betKind === BetKind.PRE_MATCH &&
+        Date.now() >= Date.parse(timingEvidence.kickoffs[row.eventId])) {
+        affectedRows.push(this.buildAffectedRow(row, ModerationDeclineReason.EVENT_STARTED));
+      }
       if (row.marketBet !== undefined && Date.now() >= Date.parse(row.marketBet.expiresAt)
         && !affectedRows.some(affected => affected.rowId === row.id)) {
         affectedRows.push(this.buildAffectedRow(row, ModerationDeclineReason.STALE_QUOTE));
@@ -1348,7 +1408,7 @@ class ModerationService {
         ModerationStatus.APPROVED,
         evaluatedAt.toISOString()
       ), ...(currentSafety ? { timingEvidence } : {}),
-      ...(standardMarketTypesRequired ? { standardMarketTypes: [...standardMarketTypes].sort() } : {}) },
+      ...(standardMarketTypesRequired ? { standardMarketTypes: [...standardMarketTypes].sort(), tennisStandards } : {}) },
     };
   }
 
@@ -1381,11 +1441,11 @@ class ModerationService {
   }
 
   private normalizePlaceBet(
-    event: IPlaceBetEvent
+    event: SportPlaceBetEvent
   ): { event: NormalizedPlaceBetEvent; mixed: boolean } {
     const topLevelKind = event.data.betKind;
     const rows = event.data.rows.map(
-      (row): NormalizedSlipRow => ({
+      (row): NormalizedSlipRow => row.sport === "TENNIS" ? row : ({
         ...row,
         betKind: row.betKind ?? topLevelKind ?? BetKind.PRE_MATCH,
       })
@@ -1415,7 +1475,8 @@ class ModerationService {
 
   private async ensureStoredBet(
     event: NormalizedPlaceBetEvent,
-    fallbackTimestamp: string
+    fallbackTimestamp: string,
+    rawSlipFingerprint?: string
   ): Promise<StoredBetRecord> {
     const update: {
       $set: Partial<StoredBetRecord>;
@@ -1429,6 +1490,7 @@ class ModerationService {
         rows: event.data.rows,
       },
       $setOnInsert: {
+        ...(rawSlipFingerprint ? { rawSlipFingerprint } : {}),
         status: ModerationStatus.RECEIVED,
         moderationTimestamp: "",
         publishedAt: "",
@@ -1463,7 +1525,8 @@ class ModerationService {
     if (!stored) {
       throw new Error(`Missing moderation record for slip ${event.data.slipId}`);
     }
-    if (placementFingerprint(stored) !== placementFingerprint(event.data)) {
+    if (placementFingerprint(stored) !== placementFingerprint(event.data)
+      || (stored.rawSlipFingerprint && stored.rawSlipFingerprint !== rawSlipFingerprint)) {
       throw new RiskError("PLACEMENT_CONFLICT", "Immutable submission conflicts with the stored slip", 409);
     }
 
@@ -1523,7 +1586,7 @@ class ModerationService {
   }
 
   private async parkSlip(
-    event: IPlaceBetEvent,
+    event: SportPlaceBetEvent,
     pendingEventIds: string[],
     parkedAt: string
   ): Promise<void> {
@@ -1856,7 +1919,7 @@ class ModerationService {
   }
 
   private hasMarketIdentity(row: NormalizedSlipRow): boolean {
-    return Boolean(row.marketId || row.marketType);
+    return Boolean(row.marketId || ("marketType" in row && row.marketType));
   }
 
   private hasStarted(kickoffAt: string | undefined, now: Date): boolean {
@@ -2097,7 +2160,7 @@ class ModerationService {
     row: NormalizedSlipRow
   ): boolean {
     const matchesMarketId = row.marketId ? market.marketId === row.marketId : true;
-    const matchesMarketType = row.marketType
+    const matchesMarketType = "marketType" in row && row.marketType
       ? market.marketType === row.marketType
       : true;
 

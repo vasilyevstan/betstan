@@ -4,6 +4,7 @@ import {
 } from "@betstan/common";
 import { RiskError, RuleType } from "./Policy";
 import type { TimingEvidence } from "./Timing";
+import type { StandardClassification } from "./SourceVerifier";
 
 export interface ModerationDecision {
   status: ModerationStatus;
@@ -14,6 +15,7 @@ export interface ModerationDecision {
   riskReason?: ModerationDecisionReasonCode;
   timingEvidence?: TimingEvidence;
   standardMarketTypes?: string[];
+  tennisStandards?: StandardClassification[];
 }
 export const ruleReason: Record<RuleType, ModerationDecisionReasonCode> = {
   MIN_STAKE: "RISK_MIN_STAKE", MAX_STAKE: "RISK_MAX_STAKE", DELAY_MS: ModerationDeclineReason.RISK_POLICY,

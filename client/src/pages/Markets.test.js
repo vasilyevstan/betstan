@@ -92,6 +92,35 @@ const acceptQuotes = () => axios.post.mockImplementation(async (url) => {
 });
 const outcome = (label) => `Select Match award ${label} in Home - Away at 2.00`;
 
+it('reviews one combined tennis price and uses the reviewed board revision when replacing a same-match pick', async () => {
+  const picks = [
+    { ...selection('winner', 'One'), marketName: 'Who will win?', outcomeKey: 'one' },
+    { ...selection('score', '2–0'), marketName: 'Correct score (sets)', outcomeKey: 'two-zero' },
+  ];
+  catalog = { ...catalog, event: { ...event, sport: 'TENNIS' }, markets: [], standardSelections: picks };
+  boards.PRE_MATCH = { status: 'DRAFT', boardRevision: 4, boardFingerprint: 'original', rows: [{ eventId: event.eventId }] };
+  axios.post.mockResolvedValueOnce({ data: { ...quote(), sport: 'TENNIS', odds: 2.4 } }).mockResolvedValueOnce({ data: { accepted: true } });
+  const placed = jest.fn();
+  renderCard({ onSelectionPlaced: placed });
+  fireEvent.click(await screen.findByText('Bet Builder'));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Who will win?: One' }));
+  expect(screen.getByRole('button', { name: 'Get combined odds' })).toBeDisabled();
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Correct score (sets): 2–0' }));
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Get combined odds' })); });
+  expect(axios.post).toHaveBeenCalledTimes(1);
+  expect(axios.post).toHaveBeenCalledWith('/api/event/events/event-a/market-quotes', {
+    kind: 'BUILDER', requestId: expect.any(String),
+    selections: [{ origin: 'STANDARD', marketId: 'winner', outcomeKey: 'one', quoteRevision: 1 },
+      { origin: 'STANDARD', marketId: 'score', outcomeKey: 'two-zero', quoteRevision: 1 }],
+  });
+  expect(screen.getByText('2.40')).toBeInTheDocument();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Replace with Bet Builder' })); });
+  expect(axios.post).toHaveBeenLastCalledWith('/api/slip/market-selection', {
+    quoteId: 'quote-a', expectedBoardRevision: 4, expectedBoardFingerprint: 'original', replaceEventSelections: true,
+  });
+  expect(placed).toHaveBeenCalledWith('PRE_MATCH');
+});
+
 it('shows published markets on the match card and adds an outcome to the slip in one click', async () => {
   acceptQuotes();
   const placed = jest.fn();
@@ -484,6 +513,28 @@ it('explicitly converts a copied result template to manual without inventing mod
   expect(definition).toMatchObject({ name: 'My result', settlementMode: 'MANUAL',
     outcomes: [{ key: 'home', label: '1' }, { key: 'draw', label: 'X' }, { key: 'away', label: '2' }] });
   expect(definition.outcomes.every((item) => !item.rule)).toBe(true);
+});
+
+it('switches libraries and saves ordered set-count rules without football conditions or live authoring', async () => {
+  const definition = { ...resultDefinition, schemaVersion: 2, sport: 'TENNIS', name: 'Match length', terms: 'Completed sets.',
+    outcomes: [2, 3].map(sets => ({ key: `sets-${sets}`, label: `${sets} sets`, rule: { kind: 'TOTAL_SETS', sets } })) };
+  overrideGet({ '/api/backoffice/market-templates?sport=TENNIS': () => ({ enabled: true, templates: [], starters: [{ id: 'tennis-length', definition }] }) });
+  axios.post.mockImplementation(async (_url, body) => ({ data: { templateId: 'tennis-copy', versions: [{ definition: body.definition }] } }));
+  renderRoute(<BackofficeMarketDesigner />, '/backoffice/markets');
+  fireEvent.change(await screen.findByLabelText('Sport'), { target: { value: 'TENNIS' } });
+  fireEvent.click(await screen.findByRole('button', { name: 'Use Match length template' }));
+  expect(screen.queryByRole('button', { name: 'Use 1X2 template' })).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('Score fact')).not.toBeInTheDocument();
+  expect(screen.getByLabelText('Sport')).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Add parameter' }));
+  fireEvent.change(screen.getByLabelText('Parameter label'), { target: { value: 'Set line' } });
+  fireEvent.change(screen.getAllByLabelText('Set count')[0], { target: { value: 'param:set-line' } });
+  fireEvent.change(screen.getByLabelText('Parameter key'), { target: { value: 'sets' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save template' }));
+  await screen.findByText(/Template saved/);
+  expect(axios.post.mock.calls[0][1].definition).toMatchObject({ schemaVersion: 2, sport: 'TENNIS',
+    parameters: [{ key: 'sets', defaultValue: 2 }], outcomes: [{ rule: { kind: 'TOTAL_SETS', sets: { parameter: 'sets' } } },
+      { rule: { kind: 'TOTAL_SETS', sets: 3 } }] });
 });
 
 it('swaps a tile with the one it moves onto', () => {

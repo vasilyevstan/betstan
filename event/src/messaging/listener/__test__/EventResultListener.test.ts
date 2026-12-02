@@ -9,6 +9,8 @@ import {
   ILiveEventUpdateEvent,
   IEventVibibilityEvent,
   INewEventEvent,
+  ITennisLiveUpdateEvent,
+  ITennisResultEvent,
   messengerWrapper,
 } from "@betstan/common";
 import EventResultListener from "../EventResultListener";
@@ -88,6 +90,74 @@ const buildFullTimeLiveUpdate = (
       away: "B",
     },
   } as unknown as ILiveEventUpdateEvent);
+
+it("keeps an unstarted live-capable fixture dark after a result-only simulation and refuses a later live close", async () => {
+  const eventId = "tennis-dark", occurredAt = "2026-01-01T10:00:00.000Z";
+  await Event.create({ eventId, sport: "TENNIS", name: "One - Two", home: "One", away: "Two", time: occurredAt, products: [] });
+  const final: ITennisResultEvent = { sender: "gamemaster_result_set", data: {
+    sport: "TENNIS", eventId, occurredAt, home: "One", away: "Two", terminal: { mode: "RESULT_ONLY" },
+    result: { source: "SIMULATED", openingGameWinner: "AWAY", sets: [{ homeGames: 6, awayGames: 4 }, { homeGames: 6, awayGames: 3 }] },
+  } };
+  const listener = new EventResultListener(messengerWrapper.connection);
+  await listener.onMessage(final, buildMessage());
+  await listener.onMessage(final, buildMessage());
+  const late: ITennisLiveUpdateEvent = { sender: "gamemaster_live_event_update", data: {
+    sport: "TENNIS", eventId, eventName: "One - Two", home: "One", away: "Two", occurredAt, kickoffAt: occurredAt,
+    sequence: 18, phase: "FULL_TIME", bettingStatus: BettingStatus.CLOSED, incidents: [], markets: [], settlements: [],
+    tennisScore: { sets: final.data.result.sets, homeGames: 0, awayGames: 0, homePoints: 0, awayPoints: 0, tiebreak: false, server: "HOME" },
+  } };
+  await expect(applyLiveEventUpdate(late)).rejects.toThrow("terminal");
+  const conflicting: ITennisResultEvent = { ...final, data: { ...final.data, terminal: { mode: "LIVE", closingSequence: 18 } } };
+  await expect(listener.onMessage(conflicting, buildMessage()))
+    .rejects.toThrow("terminal");
+  const event = await Event.findOne({ eventId }).lean();
+  expect(event).toMatchObject({ status: EventStatus.RESULTED, visibility: EventVisibility.OFFLINE, tennisFinal: final.data });
+  expect(event?.live?.sequence).toBeUndefined();
+});
+
+it("restores a tennis final that arrives before its close only at the matching sequence and set scores", async () => {
+  const eventId = "tennis-reordered", kickoffAt = "2026-01-01T12:00:00.000Z", occurredAt = "2026-01-01T12:05:00.000Z";
+  await Event.create({ eventId, sport: "TENNIS", name: "One - Two", home: "One", away: "Two", time: kickoffAt, products: [] });
+  const sets = [{ homeGames: 6, awayGames: 1 }, { homeGames: 6, awayGames: 2 }];
+  const result: ITennisResultEvent = { sender: "gamemaster_result_set", data: { eventId, sport: "TENNIS", home: "One", away: "Two",
+    occurredAt, result: { source: "SIMULATED", openingGameWinner: "HOME", sets }, terminal: { mode: "LIVE", closingSequence: 84 } } };
+  const listener = new EventResultListener(messengerWrapper.connection);
+  await listener.onMessage(result, buildMessage());
+  const close: ITennisLiveUpdateEvent = { sender: "gamemaster_live_event_update", data: {
+    sport: "TENNIS", eventId, eventName: "One - Two", home: "One", away: "Two", occurredAt, kickoffAt,
+    sequence: 84, phase: "FULL_TIME", bettingStatus: BettingStatus.CLOSED, incidents: [], markets: [], settlements: [],
+    tennisScore: { sets, homeGames: 0, awayGames: 0, homePoints: 0, awayPoints: 0, server: "AWAY", tiebreak: false },
+  } };
+  await expect(applyLiveEventUpdate({ ...close, data: { ...close.data, sequence: 83 } })).rejects.toThrow("terminal");
+  await expect(applyLiveEventUpdate({ ...close, data: { ...close.data, tennisScore: { ...close.data.tennisScore, sets: sets.slice().reverse() } } }))
+    .rejects.toThrow("terminal");
+  expect((await Event.findOne({ eventId }))?.visibility).toBe(EventVisibility.OFFLINE);
+  await applyLiveEventUpdate(close);
+  expect(await Event.findOne({ eventId }).lean()).toMatchObject({ visibility: EventVisibility.ONLINE, live: { sequence: 84 }, tennisFinal: result.data });
+});
+
+it("projects a post-start public manual result on a live-capable fixture only if no countdown has been confirmed", async () => {
+  const kickoffAt = "2026-01-01T10:00:00.000Z", occurredAt = "2026-01-01T10:01:00.000Z";
+  const listener = new EventResultListener(messengerWrapper.connection);
+  for (const counted of [false, true]) {
+    const eventId = `manual-dark-${counted}`;
+    await Event.create({ eventId, sport: "TENNIS", name: "One - Two", home: "One", away: "Two", time: kickoffAt, liveEnabled: true, products: [] });
+    if (counted) await applyLiveEventUpdate({ sender: "gamemaster_live_event_update", data: {
+      sport: "TENNIS", eventId, eventName: "One - Two", home: "One", away: "Two", kickoffAt, occurredAt: kickoffAt, sequence: 0,
+      phase: "PRE_MATCH", bettingStatus: BettingStatus.CLOSED, incidents: [], markets: [], settlements: [],
+      tennisScore: { sets: [], homeGames: 0, awayGames: 0, homePoints: 0, awayPoints: 0, tiebreak: false, server: "HOME" },
+    } });
+    const final: ITennisResultEvent = { sender: "gamemaster_result_set", data: {
+      eventId, sport: "TENNIS", home: "One", away: "Two", occurredAt, terminal: { mode: "RESULT_ONLY" },
+      result: { source: "MANUAL", requestId: "review", openingGameWinner: "VOID_UNPROVED", sets: [{ homeGames: 6, awayGames: 2 }, { homeGames: 6, awayGames: 3 }] },
+    } };
+    if (counted) await expect(listener.onMessage(final, buildMessage())).rejects.toThrow("terminal");
+    else {
+      await listener.onMessage(final, buildMessage());
+      expect(await Event.findOne({ eventId }).lean()).toMatchObject({ status: EventStatus.RESULTED, visibility: EventVisibility.OFFLINE, tennisFinal: final.data });
+    }
+  }
+});
 
 it("marks event as resulted and offline when EventResult arrives", async () => {
   const eventId = new mongoose.Types.ObjectId().toHexString();

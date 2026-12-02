@@ -1,6 +1,7 @@
 import request from "supertest";
+import { createHash } from "crypto";
 import axios from "axios";
-import { BetKind, MarketBet, messengerWrapper, parseMarketBet } from "@betstan/common";
+import { BetKind, MarketBet, messengerWrapper, parseMarketBet, TeamSide, TennisLiveMarketType, tennisLiveMarketId } from "@betstan/common";
 import { Types } from "mongoose";
 import { app } from "../../app";
 import {
@@ -57,8 +58,47 @@ it("preserves literal frozen metadata through draft, atomic submission and the d
     wager: 10, betKind: BetKind.PRE_MATCH, expectedBoardRevision: draft!.boardRevision,
     expectedBoardFingerprint: draft!.boardFingerprint,
   });
+
   expect(submitted?.submittedEvent?.rows[0].marketBet).toEqual(quote);
   expect(toPublishedSubmittedEventData(submitted!.submittedEvent!).rows[0].marketBet).toEqual(quote);
+});
+
+it("preserves a tennis next-out pick through atomic submission and refuses a different occurrence under its old identity", async () => {
+  const eventId = "event-a", target = { kind: "OUT" as const, occurrence: 4 }, marketType = TennisLiveMarketType.NEXT_OUT;
+  const marketId = tennisLiveMarketId(eventId, marketType, target);
+  const pick: PlainSlipRow = { ...row(), betKind: BetKind.LIVE, sport: "TENNIS", eventId,
+    home: "One", away: "Two", marketType, marketId, marketVersion: 1, quoteVersion: 18,
+    target, targetLabel: "Rally out 4", outcomeKey: "AWAY", side: TeamSide.AWAY, selectionId: `${marketId}:1:AWAY`,
+    quoteValidUntil: "2030-01-01T12:00:13.000Z" };
+  await expect(upsertDraftSlipRow("tennis-user", BetKind.LIVE, { ...pick, target: { kind: "OUT", occurrence: 5 } })).rejects.toThrow(/occurrence/);
+  expect((await upsertDraftSlipRow("tennis-user", BetKind.LIVE, pick)).accepted).toBe(true);
+  const draft = await Slip.findOne({ userId: "tennis-user" }).lean();
+  await submitDraftSlipAtomically({ slipId: String(draft!._id), userId: "tennis-user", userName: "$$ROOT", wager: 10,
+    betKind: BetKind.LIVE, placementAttemptId: "$tennis-attempt", expectedBoardRevision: draft!.boardRevision,
+    expectedBoardFingerprint: draft!.boardFingerprint });
+  const saved = await Slip.findById(draft!._id).lean();
+  const wire = toPublishedSubmittedEventData(saved!.submittedEvent!);
+  expect(wire.rows[0]).toMatchObject({ sport: "TENNIS", home: "One", away: "Two", target, targetLabel: "Rally out 4",
+    marketId, marketType, selectionId: `${marketId}:1:AWAY`, outcomeKey: "AWAY", quoteVersion: 18 });
+  const worker = new SlipSubmissionWorker(messengerWrapper.connection);
+  try {
+    await worker.init();
+    expect((await worker.publishSlipNow(wire.slipId)).outcome).toBe("published");
+    const calls = jest.mocked(PlaceBetEventPublisher.prototype.publishWithConfirm).mock.calls;
+    const published = calls[calls.length - 1][0].data;
+    expect(published).toEqual(wire);
+    expect(wire).toMatchObject({ userName: "$$ROOT", submittedAt: saved!.submittedAt, placementAttemptId: "$tennis-attempt" });
+    const verify = (data: unknown) => {
+      const json = JSON.stringify(data, (_key, value) => value && typeof value === "object" && !Array.isArray(value)
+        ? Object.fromEntries(Object.keys(value).sort().map(k => [k, value[k]])) : value);
+      return request(app).post("/internal/placement-receipts/verify")
+        .send({ slipId: wire.slipId, fingerprint: createHash("sha256").update(json).digest("hex") });
+    };
+    await verify(published).expect(204);
+    await verify({ ...wire, submittedAt: new Date(0).toISOString() }).expect(409);
+    await verify({ ...wire, wager: 11 }).expect(409);
+    await verify({ ...wire, rows: [{ ...wire.rows[0], target: { kind: "OUT", occurrence: 5 } }] }).expect(409);
+  } finally { await worker.stop(); }
 });
 
 it("requires explicit replacement and exact board identity before removing same-match legacy rows", async () => {

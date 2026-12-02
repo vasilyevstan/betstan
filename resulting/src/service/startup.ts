@@ -4,6 +4,7 @@ import EventResultListener from "../event/listener/EventResultListener";
 import LiveEventUpdateListener from "../event/listener/LiveEventUpdateListener";
 import ModerationResultListener from "../event/listener/ModerationResultListener";
 import PlaceBetListener from "../event/listener/PlaceBetListener";
+import NewEventListener from "../event/listener/NewEventListener";
 import { replayPendingModerationResult } from "./resulting";
 import { PendingModerationReplayWorker } from "./pendingModeration";
 import { RetryWorker } from "./retry";
@@ -97,6 +98,7 @@ function createDefaultDependencies(): Required<StartupDependencies> {
       await mongoose.connect(uri);
     },
     createListeners: (connection: IAmqpConnection) => [
+      new NewEventListener(connection),
       new PlaceBetListener(connection),
       new ModerationResultListener(connection),
       new EventResultListener(connection),

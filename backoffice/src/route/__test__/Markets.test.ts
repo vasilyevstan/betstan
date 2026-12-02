@@ -43,6 +43,56 @@ const setupMarket = async () => {
   }).expect(201);
   return { template: template.body, market: market.body };
 };
+
+it("isolates sport libraries, preserves tennis template versions, and transports the reviewed manual result", async () => {
+  const { template: football } = await setupMarket();
+  const library = "/api/backoffice/market-templates";
+  const list = (await request(app).get(`${library}?sport=TENNIS`).expect(200)).body;
+  expect(list.templates).toEqual([]);
+  expect(list.starters.every((s: any) => s.definition.schemaVersion === 2 && s.definition.sport === "TENNIS")).toBe(true);
+  const starter = list.starters.find((s: any) => s.id === "tennis-manual");
+  const template = (await request(app).post(library).send({ requestId: "template-request", starterId: starter.id, layout: starter.layout }).expect(201)).body;
+  expect(template.templateId).not.toBe(football.templateId);
+  expect((await request(app).get(library)).body.templates.map((t: any) => t.templateId)).toEqual([football.templateId]);
+  const switches = (await request(app).get(`${library}?sport=ALL`).expect(200)).body;
+  expect(switches.templates).toHaveLength(2);
+  expect(switches.templates).toEqual(expect.arrayContaining([
+    expect.objectContaining({ templateId: template.templateId, sport: "TENNIS" }),
+    expect.objectContaining({ templateId: football.templateId }),
+  ]));
+  const endpoint = `${library}/${template.templateId}`;
+  await request(app).put(endpoint).send({ revision: 1, definition }).expect(400);
+  await request(app).put(endpoint).send({ revision: 1, definition: { ...starter.definition, name: definition.name } }).expect(200);
+  await Event.create({ eventId: "court", sport: "TENNIS", name: "One - Two", home: "One", away: "Two", time: "2030-01-01T00:00:00Z" });
+  const path = "/api/backoffice/events/court/markets";
+  const input = { requestId: "market", templateId: template.templateId, templateVersion: 1, parameters: {}, pricing: { method: "OPERATOR", odds: { HOME: 2, AWAY: 2 } } };
+  await request(app).post("/api/backoffice/events/event-a/markets").send(input).expect(409);
+  await request(app).post(path).send({ ...input, templateId: football.templateId, pricing: undefined }).expect(409);
+  const { marketId } = (await request(app).post(path).send(input).expect(201)).body;
+  const { configuration } = (await request(app).put(`${path}/${marketId}`).send({ revision: 1, publish: true }).expect(202)).body;
+  expect(configuration).toMatchObject({ schemaVersion: 2, sport: "TENNIS", template: { version: 1, definition: starter.definition } });
+  expect(configuration.template).not.toHaveProperty("layout");
+  await new MarketPublishedListener(messengerWrapper.connection).onMessage({ sender: "event_market_published", data: {
+    schemaVersion: 2, sport: "TENNIS", kind: "MARKET_AVAILABLE", eventId: "court", revision: 2, marketId,
+    configuration, preview: configuration.pricing, occurredAt: configuration.configuredAt,
+  } }, message());
+  await request(app).delete(endpoint).send({ revision: 2 }).expect(200);
+  const decision = { requestId: "review", revision: 2, result: "SETTLED", winningOutcomeKeys: ["AWAY"] };
+  await request(app).post(`${path}/${marketId}/result`).send(decision).expect(409);
+  await Event.updateOne({ eventId: "court" }, { $set: { time: "2020-01-01T00:00:00Z" } });
+  await request(app).post(`${path}/${marketId}/result`).send(decision).expect(409);
+  await Event.updateOne({ eventId: "court" }, { $set: { status: EventStatus.RESULTED, tennisResult: {
+    source: "SIMULATED", openingGameWinner: "HOME", sets: [{ homeGames: 6, awayGames: 2 }, { homeGames: 6, awayGames: 1 }],
+  } } });
+  const [settled, duplicate] = await Promise.all([0, 1].map(() => request(app).post(`${path}/${marketId}/result`).send(decision).expect(200)));
+  expect(duplicate.body).toEqual(settled.body);
+  expect(settled.body.decision.schemaVersion).toBe(1);
+  expect(APublisher.prototype.publishWithConfirm).toHaveBeenCalledWith({ data: {
+    decision: settled.body.decision, template: configuration.template,
+  } });
+  await request(app).post(`${path}/${marketId}/result`).send(decision).expect(200);
+  await request(app).post(`${path}/${marketId}/result`).send({ ...decision, winningOutcomeKeys: ["HOME"] }).expect(409);
+});
 const publishMarket = async (marketId: string) => {
   const published = await request(app).put(`/api/backoffice/events/event-a/markets/${marketId}`)
     .send({ revision: 1, publish: true });

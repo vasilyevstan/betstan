@@ -6,6 +6,7 @@ import NewEventListener from "./event/listener/NewEventListener";
 import { GamemasterWorker, liveKickoffsAllowedAt } from "./worker/GamemasterWorker";
 import EventResultListener from "./event/listener/EventResultListener";
 import { CashBackSourceListener } from "./event/listener/CashBackSourceListener";
+import { listenForTennisRequests } from "./service/TennisRequests";
 
 export const startWorkerProbeServer = async (
   port = Number(process.env.PORT ?? 3000),
@@ -105,6 +106,7 @@ export const startUp = async (listenForProbes = false) => {
   await cashBackSourceListener.init();
   const gameMaster = new GamemasterWorker();
   await gameMaster.init();
+  await listenForTennisRequests(messengerWrapper.connection);
 
   const closeResources = async () => {
     brokerReady = false;

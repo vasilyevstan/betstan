@@ -1,4 +1,6 @@
-import { MarketDefinition, marketKey, marketObject, MarketValidationError } from "@betstan/common";
+import { marketKey, marketObject, MarketValidationError } from "@betstan/common";
+
+type LayoutDefinition = { outcomes: ReadonlyArray<{ key: string }> };
 
 export interface MarketTile {
   outcomeKey: string;
@@ -23,7 +25,7 @@ const integer = (value: unknown, maximum: number, label: string): number => {
 };
 
 // Presentation is deliberately outside the shared pricing/settlement configuration.
-export const parseMarketLayout = (value: unknown, definition: MarketDefinition): MarketLayout => {
+export const parseMarketLayout = (value: unknown, definition: LayoutDefinition): MarketLayout => {
   const input = marketObject(value, ["version", "columns", "tileShape", "tiles"], "Market layout");
   if (input.version !== 1) throw new MarketValidationError("Unsupported market layout version");
   const columns = integer(input.columns, 4, "Layout columns");
@@ -58,7 +60,7 @@ export const parseMarketLayout = (value: unknown, definition: MarketDefinition):
   return { version: 1, columns, tileShape: input.tileShape, tiles };
 };
 
-export const gridLayout = (definition: MarketDefinition, columns: number): MarketLayout => ({
+export const gridLayout = (definition: LayoutDefinition, columns: number): MarketLayout => ({
   version: 1, columns, tileShape: "rounded",
   tiles: definition.outcomes.map((outcome, index) => ({
     outcomeKey: outcome.key, row: Math.floor(index / columns) + 1, column: index % columns + 1, width: 1, height: 1,

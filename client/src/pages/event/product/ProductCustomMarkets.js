@@ -4,6 +4,7 @@ import { BET_KIND, getCustomMarketSelectionKey } from '../../../liveBettingUtils
 import { createMarketRequestId, formatMarketOdds, marketError, marketTitle } from '../../../marketUi';
 import MarketOutcomeGrid from '../../../components/MarketOutcomeGrid';
 import { layoutError } from '../../../marketLayout';
+import TennisPrematchBuilder from './TennisPrematchBuilder';
 
 const SIGN_IN_MESSAGE = 'Log in to add this selection to your slip.';
 const BOARD_BUSY_MESSAGE = 'Your pre-match slip is being reviewed. Wait for it to finish before adding a selection.';
@@ -21,6 +22,7 @@ const ProductCustomMarkets = ({
   eventId, eventName, onSelectionPlaced, resulted, selectedSelectionKeys, uiVariant,
 }) => {
   const [markets, setMarkets] = useState([]);
+  const [tennisCatalog, setTennisCatalog] = useState(null);
   const [layouts, setLayouts] = useState({});
   const [layoutNotice, setLayoutNotice] = useState('');
   const [busyKey, setBusyKey] = useState('');
@@ -39,12 +41,14 @@ const ProductCustomMarkets = ({
   useEffect(() => {
     let current = true;
     setMarkets([]);
+    setTennisCatalog(null);
     setLayouts({});
     setLayoutNotice('');
     if (resulted || !eventId) return undefined;
     axios.get(`${path}/markets`).then(async ({ data }) => {
       if (!current) return;
       const available = isOpenCatalog(data) ? data.markets ?? [] : [];
+      if (isOpenCatalog(data) && data.event.sport === 'TENNIS' && data.event.eventId === eventId) setTennisCatalog(data);
       setMarkets(available);
       if (!available.length) return;
       try {
@@ -109,7 +113,7 @@ const ProductCustomMarkets = ({
     }
   };
 
-  if (!markets.length) return error ? <p className="selection-feedback" role="alert">{error}</p> : null;
+  if (!markets.length && !tennisCatalog) return error ? <p className="selection-feedback" role="alert">{error}</p> : null;
   const buttonClass = `btn w-100 product-button product-button--${uiVariant ?? 'v1'} product-button--labelled`;
   return <>
     {markets.map(({ configuration, preview }) => {
@@ -139,6 +143,7 @@ const ProductCustomMarkets = ({
         </MarketOutcomeGrid>
       </div>;
     })}
+    {!resulted && tennisCatalog && <TennisPrematchBuilder key={eventId} catalog={tennisCatalog} onSelectionPlaced={onSelectionPlaced} />}
     {layoutNotice ? <p className="selection-feedback" role="status">{layoutNotice}</p> : null}
     {replacement ? <div className="custom-market-replace" role="group" aria-label="Replace selection from this match">
       <p>This match already has a selection in your slip. Extra markets can't be combined with it.</p>

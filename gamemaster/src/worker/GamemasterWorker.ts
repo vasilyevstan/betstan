@@ -7,6 +7,8 @@ import {
   ILiveEventUpdateEvent,
   LiveMarketStatus,
   messengerWrapper,
+  adjudicateTennisManualResult, parseTennisFinalResult, parseTennisPricingModel, parseTennisResultDisposition,
+  SportLiveUpdateEvent, SportResultEvent, ITennisResultEvent,
 } from "@betstan/common";
 
 import { Event } from "../model/Event";
@@ -28,6 +30,11 @@ import {
   TeamSide,
 } from "../simulation";
 import { createLiveSeed, isPrivateLiveSeed } from "../simulation/liveSeed";
+import { scoreTennisPoint, startTennisMatch } from "../simulation/tennisScoring";
+import { createTennisReplay, readTennisTapePoint } from "../simulation/tennisReplay";
+import { TennisBroadcast, tennisBroadcastStep, tennisCountdown } from "./tennisBroadcast";
+import { tennisManualClose } from "./tennisManualClose";
+import { Decision, publishTennisDecision, RequestData, TennisInbox } from "../service/TennisRequests";
 
 const DEFAULT_WORK_CADENCE_MS = 1000;
 const DEFAULT_LEASE_DURATION_MS = 30000;
@@ -42,9 +49,10 @@ const LIVE_KICKOFF_CUTOVER_WINDOW_MS = 10 * 60 * 1000;
 const LIVE_PRE_KICKOFF_WINDOW_MS = 10 * 60 * 1000;
 const MAX_EVENTS_PER_TICK = 100;
 const MAX_SIMULATION_FAILURES = 3;
-const CASH_BACK_AUTHORITY_FIELDS =
+const CONFIRMED_AUTHORITY_FIELDS =
   "+cashBackAuthorityIntent +cashBackAuthorityRevision +cashBackGeneration "
   + "+cashBackAuthorityAt +cashBackAuthoritySnapshot +cashBackArchived +cashBackArchivePending";
+const CASH_BACK_AUTHORITY_FIELDS = `${CONFIRMED_AUTHORITY_FIELDS} +tennisTape`;
 
 interface ClaimedAuthorityEvent {
   _id: Types.ObjectId;
@@ -299,6 +307,7 @@ export class GamemasterWorker {
   }
 
   async checkEventsOnce() {
+    await this.replayTennisRequests();
     for (let processed = 0; processed < MAX_EVENTS_PER_TICK; processed += 1) {
       if (this.stopped) {
         return;
@@ -406,7 +415,7 @@ export class GamemasterWorker {
         now
       )
       ?? await this.claimEvent(
-        { cashBackArchivePending: true, cashBackArchived: { $ne: true } },
+        { $or: [{ cashBackArchivePending: true }, { tennisManualDecision: { $exists: true } }], cashBackArchived: { $ne: true } },
         { time: 1 },
         now
       )
@@ -422,7 +431,7 @@ export class GamemasterWorker {
         {
           status: EventStatus.NO_RESULT,
           "pendingResult.source": { $ne: LiveResultSource.MANUAL },
-          "liveTransitions.0": { $exists: true },
+          $and: [{ $or: [{ "liveTransitions.0": { $exists: true } }, { sport: "TENNIS", tennisCursor: { $exists: true } }] }],
           $or: [
             { liveNextTransitionAt: { $lte: now } },
             {
@@ -453,6 +462,7 @@ export class GamemasterWorker {
           status: EventStatus.NO_RESULT,
           "pendingResult.source": { $ne: LiveResultSource.MANUAL },
           "liveTransitions.0": { $exists: false },
+          tennisCursor: { $exists: false },
           "simulationFailure.quarantinedAt": null,
           // An event becomes a live-betting candidate up to
           // `LIVE_PRE_KICKOFF_WINDOW_MS` before kickoff (when live kickoffs
@@ -486,7 +496,9 @@ export class GamemasterWorker {
             $or: [
               { "processingLease.expiresAt": { $exists: false } },
               { "processingLease.expiresAt": null },
-              { "processingLease.expiresAt": { $lte: now } },
+              { "processingLease.expiresAt": { $lte: now }, $or: [
+                { sport: { $ne: "TENNIS" } }, { $expr: { $lte: ["$processingLease.expiresAt", "$$NOW"] } },
+              ] },
             ],
           },
         ],
@@ -533,8 +545,16 @@ export class GamemasterWorker {
       current = await this.completeAuthorityChange(current);
       if (!current) return;
     }
+    if (current.tennisManualDecision) {
+      await this.transferTennisDecision(current);
+      return;
+    }
     if (current.cashBackArchivePending) {
       await this.archiveAndDelete(current, { status: EventStatus.RESULTED });
+      return;
+    }
+    if (current.sport === "TENNIS") {
+      await this.processTennis(current);
       return;
     }
 
@@ -577,6 +597,164 @@ export class GamemasterWorker {
     ) {
       await this.publishFinalResultAndArchive(current);
     }
+  }
+
+  // The event intent and its decision are committed together. Copy to the
+  // request outbox before allowing another decision or archiving the event.
+  private async transferTennisDecision(event: InstanceType<typeof Event>) {
+    const decision: Decision = event.tennisManualDecision;
+    await TennisInbox.updateOne({ _id: decision.requestId, decision: { $exists: false } },
+      { $set: { decision, retryAt: new Date(0) } });
+    await Event.updateOne({ _id: event._id, "processingLease.token": event.processingLease?.token,
+      "tennisManualDecision.requestId": decision.requestId }, { $unset: { tennisManualDecision: 1 } });
+  }
+
+  private async replayTennisRequests() {
+    for (let i = 0; i < 8; i++) {
+      const now = new Date();
+      const item = await TennisInbox.findOneAndUpdate({ pending: true, retryAt: { $lte: now } },
+        { $set: { retryAt: new Date(+now + 5_000) } }, { sort: { retryAt: 1 }, new: true }).lean();
+      if (!item) break;
+      try {
+        if (!item.decision) await this.decideTennisRequest(item.request);
+        const ready = await TennisInbox.findOne({ _id: item._id, pending: true, decision: { $exists: true } }).lean();
+        if (ready) {
+          await publishTennisDecision(messengerWrapper.connection, ready.decision);
+          await TennisInbox.updateOne({ _id: item._id, pending: true }, { $set: { pending: false } });
+        }
+      } catch {
+        // A broker or database failure does not consume this receipt or stop play on other fixtures.
+        console.warn("gamemaster_tennis_request_retry", { requestId: item._id });
+      }
+    }
+  }
+
+  private async decideTennisRequest(request: RequestData) {
+    const { sets, ...identity } = request;
+    const token = randomUUID();
+    // Use Mongo time both for the processing lease and the domain decision;
+    // an ahead-of-DB worker/Backoffice clock cannot authorize an early close.
+    const now = this.clock.now();
+    const event = await Event.findOneAndUpdate({ eventId: request.eventId, sport: "TENNIS", $and: [
+      cashBackAuthorityWritable, { $expr: { $lte: [{ $ifNull: ["$processingLease.expiresAt", new Date(0)] }, "$$NOW"] } },
+      { $or: [{ "processingLease.expiresAt": null }, { "processingLease.expiresAt": { $lte: now } }] },
+    ] }, [{ $set: { processingLease: { token, acquiredAt: "$$NOW", expiresAt: { $add: ["$$NOW", this.leaseDurationMs] } } } }],
+    { new: true }).select(CONFIRMED_AUTHORITY_FIELDS);
+    if (!event) {
+      const archive = await EventArchive.findOne({ eventId: request.eventId }).select("tennisResult liveEndedAt").lean();
+      if (archive || await Event.exists({ eventId: request.eventId, sport: { $ne: "TENNIS" } })) {
+        // A rolling predecessor may have completed and archived our exact
+        // canonical result before copying the disposition into the inbox.
+        const accepted = archive?.tennisResult?.source === "MANUAL" && archive.tennisResult.requestId === request.requestId;
+        const decidedAt = accepted ? archive!.liveEndedAt!.toISOString() : new Date().toISOString();
+        if (Date.parse(decidedAt) < Date.parse(request.receivedAt)) return;
+        const decision = parseTennisResultDisposition({ ...identity, decidedAt, ...(accepted ? { disposition: "ACCEPTED" } :
+          { disposition: "REJECTED", reason: "Not an unfinished tennis fixture" }) });
+        await TennisInbox.updateOne({ _id: request.requestId, decision: { $exists: false } }, {
+          $set: { decision },
+        });
+      }
+      return;
+    }
+    try {
+      if (event.tennisManualDecision) await this.transferTennisDecision(event);
+      if (!await TennisInbox.exists({ _id: request.requestId, decision: { $exists: false } })) return;
+      const decidedAt = event.processingLease!.acquiredAt.toISOString();
+      if (request.receivedAt > decidedAt || Date.parse(request.receivedAt) > now.getTime()) return;
+      const revision = currentSequence(event);
+      const snapshot = event.cashBackAuthoritySnapshot, cursor: TennisBroadcast | undefined = event.tennisCursor;
+      const live = Boolean(event.livePreKickoffPublishedAt);
+      const decision: Decision = { ...identity, decidedAt, disposition: "ACCEPTED" };
+      let result;
+      if (event.status !== EventStatus.NO_RESULT || event.resultPublishedAt || event.tennisResult || event.phase === EventPhase.FULL_TIME) {
+        Object.assign(decision, { disposition: "REJECTED", reason: "Not an unfinished tennis fixture" });
+      } else if (revision !== request.expectedRevision) {
+        Object.assign(decision, { disposition: "STALE", reason: "Confirmed revision has changed" });
+      } else {
+        if (live ? (!cursor || snapshot?.sport !== "TENNIS" || snapshot.sequence !== revision ||
+            snapshot.eventId !== request.eventId || confirmedReplayCursor(event) !== revision) :
+            (snapshot || revision !== 0 || confirmedReplayCursor(event) !== 0)) throw new Error("Missing confirmed prefix");
+        try {
+          if (live && request.receivedAt < snapshot.occurredAt) throw new Error("Receipt precedes the confirmed revision");
+          result = adjudicateTennisManualResult(request, { eventId: event.eventId, revision,
+            kickoffAt: event.time.toISOString(), mode: live ? "LIVE" : "RESULT_ONLY" },
+          live ? { score: snapshot.tennisScore, openingGameWinner: cursor!.state.openingGameWinner } : null);
+        } catch (error) {
+          Object.assign(decision, { disposition: "REJECTED", reason: error instanceof Error ? error.message : "Invalid final" });
+        }
+      }
+      const close = result && live ? tennisManualClose(snapshot, cursor!, result, decidedAt) : undefined;
+      // Even a result-only fixture needs a terminal cursor: a predecessor
+      // replay worker must not initialize a new simulation after acceptance.
+      const state = result && (live ? cursor!.state : startTennisMatch(parseTennisPricingModel(event.tennisModel).openingServer).state);
+      const terminalCursor: TennisBroadcast | undefined = state && result && {
+        next: "FINAL", outstanding: [], state: { ...state,
+          matchWinner: result.sets.filter(s => s.homeGames > s.awayGames).length === 2 ? "HOME" : "AWAY",
+          openingGameWinner: result.openingGameWinner === "VOID_UNPROVED" ? null : result.openingGameWinner,
+          tennisScore: { ...state.tennisScore, sets: result.sets, homeGames: 0, awayGames: 0, homePoints: 0, awayPoints: 0, tiebreak: false } },
+      };
+      const committed = await this.persistAuthorityChange(event, close ? { kind: "LIVE", message: close } : { kind: "STATE" }, {
+        tennisManualDecision: parseTennisResultDisposition(decision),
+        ...(result ? { tennisResult: result, tennisCursor: terminalCursor, liveEndedAt: new Date(decidedAt),
+          phase: EventPhase.FULL_TIME, liveNextTransitionAt: null } : {}),
+        ...(close ? { liveSequence: close.data.sequence, liveConfirmedReplayCursor: close.data.sequence, liveMarkets: [] } : {}),
+      }, new Date(decidedAt), true);
+      if (committed) await this.transferTennisDecision(committed);
+    } finally { await this.releaseLease(event._id, token); }
+  }
+
+  private async processTennis(event: InstanceType<typeof Event>) {
+    const f = { eventId: event.eventId, name: event.name ?? `${event.home} - ${event.away}`, home: event.home, away: event.away,
+      start: event.time.getTime(), model: parseTennisPricingModel(event.tennisModel) };
+    const now = this.clock.now();
+    if (!event.tennisCursor && !event.tennisResult) {
+      const live = event.liveEnabled !== false && this.liveKickoffsEnabled(now);
+      if (f.start - now.getTime() > (live ? LIVE_PRE_KICKOFF_WINDOW_MS : 0)) return;
+      const seed = isPrivateLiveSeed(event.liveSeed) ? event.liveSeed : this.createLiveSeed();
+      let replay;
+      try { replay = createTennisReplay(seed, f.model); }
+      catch (error) { await this.recordSimulationFailure(event); throw error; }
+      let { state } = startTennisMatch(f.model.openingServer);
+      if (!live) {
+        for (const point of replay.tape) state = scoreTennisPoint(state, readTennisTapePoint(point)).state;
+      }
+      const cursor: TennisBroadcast = { state, outstanding: [], next: state.matchWinner ? "FINAL" : "WINDOW" };
+      await this.persistAuthorityChange(event, live ? { kind: "LIVE", message: tennisCountdown(f) } : { kind: "STATE" }, {
+        tennisCursor: cursor, tennisTape: replay.tape, liveSeed: seed, liveEngineVersion: replay.engineVersion,
+        liveNextTransitionAt: event.time, liveStartedAt: event.time,
+        ...(live ? { livePreKickoffPublishedAt: now } : {}),
+      }, live ? undefined : event.time);
+      return;
+    }
+    const cursor: TennisBroadcast = event.tennisCursor;
+    if (event.resultPublishedAt) {
+      await this.archiveAndDelete(event, { status: EventStatus.RESULTED });
+      return;
+    }
+    if (now.getTime() < f.start || (event.liveNextTransitionAt && now < event.liveNextTransitionAt)) return;
+    if (event.tennisResult || cursor.next === "FINAL") {
+      const result = parseTennisFinalResult(event.tennisResult ?? {
+        source: "SIMULATED", sets: cursor.state.tennisScore.sets, openingGameWinner: cursor.state.openingGameWinner,
+      });
+      const occurredAt = asDate(event.liveEndedAt ?? event.time);
+      const message: ITennisResultEvent = { data: { sport: "TENNIS", eventId: f.eventId, occurredAt: occurredAt.toISOString(),
+        terminal: event.livePreKickoffPublishedAt ? { mode: "LIVE", closingSequence: currentSequence(event) } : { mode: "RESULT_ONLY" },
+        home: f.home, away: f.away, result } };
+      await this.persistAuthorityChange(event, { kind: "RESULT", message }, {
+        tennisResult: result, resultPublishedAt: now, liveEndedAt: occurredAt, phase: EventPhase.FULL_TIME, liveNextTransitionAt: null,
+      }, occurredAt);
+      return;
+    }
+    if (event.liveEngineVersion !== 1 || typeof event.tennisTape !== "string") throw new Error("Missing versioned tennis replay");
+    const sequence = currentSequence(event) + 1;
+    const step = tennisBroadcastStep(f, cursor, sequence, now.getTime(),
+      cursor.next === "POINT" ? event.tennisTape[cursor.state.pointsPlayed] : undefined);
+    const dueAt = new Date(step.message.data.occurredAt);
+    await this.persistAuthorityChange(event, { kind: "LIVE", message: step.message }, {
+      tennisCursor: step.cursor, liveSequence: sequence, liveConfirmedReplayCursor: sequence, phase: step.message.data.phase,
+      liveMarkets: step.message.data.markets, liveNextTransitionAt: step.nextAt === null ? null : new Date(step.nextAt),
+      ...(step.cursor.next === "FINAL" ? { liveEndedAt: dueAt } : {}),
+    }, dueAt);
   }
 
   private async ensureSimulationPersisted(event: any): Promise<any> {
@@ -1257,6 +1435,8 @@ export class GamemasterWorker {
           eventId: event.eventId,
           name: event.name,
           liveEnabled: event.liveEnabled,
+          ...(event.sport === "TENNIS" ? { sport: event.sport, tennisModel: event.tennisModel, tennisResult: event.tennisResult,
+            tennisCursor: event.tennisCursor, tennisTape: event.tennisTape } : {}),
           time: asIsoString(event.time),
           home: event.home,
           away: event.away,
@@ -1302,7 +1482,7 @@ export class GamemasterWorker {
         {
           $set: { cashBackArchived: true },
           $unset: {
-            liveSeed: 1, liveTimeline: 1, liveTransitions: 1,
+            liveSeed: 1, liveTimeline: 1, liveTransitions: 1, tennisTape: 1,
             cashBackAuthoritySnapshot: 1, processingLease: 1,
             cashBackArchivePending: 1,
           },
@@ -1336,10 +1516,11 @@ export class GamemasterWorker {
     event: ClaimedAuthorityEvent,
     publication:
       | { kind: "STATE" }
-      | { kind: "LIVE"; message: ILiveEventUpdateEvent }
-      | { kind: "RESULT"; message: IEventResultEvent },
+      | { kind: "LIVE"; message: SportLiveUpdateEvent }
+      | { kind: "RESULT"; message: SportResultEvent },
     changes: Record<string, unknown>,
-    dueAt?: Date
+    dueAt?: Date,
+    requireLiveLease = false
   ) {
     const token = event.processingLease?.token;
     if (!token) throw new Error("Gamemaster authority change has no processing claim");
@@ -1349,7 +1530,7 @@ export class GamemasterWorker {
       throw new Error("Gamemaster authority revision is invalid");
     }
     // Persist the same JSON shape AMQP sends, not BSON nulls for omitted fields.
-    const message: IEventResultEvent | ILiveEventUpdateEvent | undefined =
+    const message: SportResultEvent | SportLiveUpdateEvent | undefined =
       "message" in publication ? JSON.parse(JSON.stringify(publication.message)) : undefined;
     const prepared = await Event.findOneAndUpdate(
       {
@@ -1363,6 +1544,7 @@ export class GamemasterWorker {
                 { $eq: [{ $ifNull: ["$cashBackAuthorityRevision", 0] }, revision] },
                 { $eq: [{ $ifNull: ["$liveConfirmedReplayCursor", 0] }, expectedCursor] },
                 ...(dueAt ? [{ $gte: ["$$NOW", dueAt] }] : []),
+                ...(requireLiveLease ? [{ $gt: ["$processingLease.expiresAt", "$$NOW"] }] : []),
               ],
             },
           },
@@ -1420,7 +1602,7 @@ export class GamemasterWorker {
         },
         $unset: {
           cashBackAuthorityIntent: 1,
-          ...(intent.kind === "STATE" ? { simulationFailure: 1 } : {}),
+          ...(intent.kind === "STATE" && !intent.changes.tennisManualDecision ? { simulationFailure: 1 } : {}),
         },
       },
       { new: true }

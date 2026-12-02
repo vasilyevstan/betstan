@@ -1,33 +1,48 @@
 import { ConsumeMessage } from "amqplib";
+import { isDeepStrictEqual } from "util";
 import {
   AListener,
   EventPhase,
   EventStatus,
-  INewEventEvent,
+  fixtureSport, ITennisNewEvent, parseTennisNewEvent, SportNewEvent,
   QueueNames,
 } from "@betstan/common";
 import { Event } from "../../model/Event";
 import { EventArchive } from "../../model/EventArchive";
 import { createLiveSeed } from "../../simulation/liveSeed";
 
-class NewEventListener extends AListener<INewEventEvent> {
+const fixtureFields = "sport time home away liveEnabled tennisModel";
+
+function assertSameFixture(
+  stored: { sport?: string | null; time: string | Date; home: string; away: string; liveEnabled?: boolean | null; tennisModel?: unknown },
+  tennis?: ITennisNewEvent["data"],
+) {
+  if ((stored.sport ?? "FOOTBALL") !== (tennis ? "TENNIS" : "FOOTBALL")) throw new Error("Conflicting fixture sport");
+  if (tennis && (stored.home !== tennis.home || stored.away !== tennis.away ||
+    new Date(stored.time).toISOString() !== tennis.time || (stored.liveEnabled !== false) !== (tennis.liveEnabled !== false) ||
+    !isDeepStrictEqual(stored.tennisModel, tennis.tennisModel))) throw new Error("Conflicting tennis fixture terms");
+}
+
+class NewEventListener extends AListener<SportNewEvent> {
   serviceName: string = "gamemaster_new_event";
   queue: QueueNames.NEW_EVENT = QueueNames.NEW_EVENT;
 
-  async onMessage(event: INewEventEvent, msg: ConsumeMessage) {
-    // Additive Common candidate field; published predecessor producers omit it.
-    const data: INewEventEvent["data"] & { liveEnabled?: boolean } = event.data;
+  async onMessage(event: SportNewEvent, msg: ConsumeMessage) {
+    const data = event.data;
+    const tennis = fixtureSport(data) === "TENNIS" ? parseTennisNewEvent(data) : undefined;
     if (data.liveEnabled !== undefined && typeof data.liveEnabled !== "boolean") {
       throw new Error("Invalid event live capability");
     }
 
-    if (await EventArchive.exists({ eventId: data.id })) {
+    const archived = await EventArchive.findOne({ eventId: data.id }).select(fixtureFields).lean();
+    if (archived) {
+      assertSameFixture(archived, tennis);
       this.ack(msg);
       return;
     }
 
     try {
-      await Event.updateOne(
+      const insert = await Event.updateOne(
         { eventId: data.id },
         {
           $setOnInsert: {
@@ -36,6 +51,7 @@ class NewEventListener extends AListener<INewEventEvent> {
             time: new Date(data.time),
             home: data.home,
             away: data.away,
+            ...(tennis ? { sport: tennis.sport, tennisModel: tennis.tennisModel } : {}),
             status: EventStatus.NO_RESULT,
             phase: EventPhase.PRE_MATCH,
             liveEnabled: data.liveEnabled !== false,
@@ -44,12 +60,18 @@ class NewEventListener extends AListener<INewEventEvent> {
         },
         { upsert: true }
       );
-    } catch (err: any) {
-      if (err?.code !== 11000) {
-        throw err;
+      if (insert.upsertedCount) {
+        this.ack(msg);
+        return;
       }
+    } catch (err) {
+      if (!err || typeof err !== "object" || !("code" in err) || err.code !== 11000) throw err;
     }
 
+    const existing = await Event.findOne({ eventId: data.id }).select(fixtureFields).lean()
+      ?? await EventArchive.findOne({ eventId: data.id }).select(fixtureFields).lean();
+    if (!existing) throw new Error("Duplicate creation lacks a stored fixture");
+    assertSameFixture(existing, tennis);
     this.ack(msg);
   }
 }

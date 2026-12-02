@@ -4,10 +4,11 @@ import axios from "axios";
 import {
   APublisher, BettingStatus, EventMarketConfiguration, EventPhase, EventStatus, EventVisibility,
   LiveMarketStatus, LiveMarketType, MarketDefinition, messengerWrapper, parseMarketBet, TeamSide,
-  priceScoreCombination,
+  priceScoreCombination, priceTennisCombination,
 } from "@betstan/common";
 import { app } from "../../app";
 import EventTemplate from "../../data/EventTemplate";
+import { tennisEventTemplate } from "../../data/TennisEventTemplate";
 import { Event } from "../../model/Event";
 import { MarketProjection, MarketQuote } from "../../model/Market";
 import {
@@ -104,6 +105,7 @@ it("prices a Builder from joint probability, retains one model and deduplicates 
     selection("total-goals", "over"),
   ];
   const quote = await createMarketQuote("user-a", "event-a", { requestId: "builder-a", kind: "BUILDER", selections });
+  if (quote.schemaVersion !== 1) throw new Error("Football Builder must use the existing football contract");
   expect(quote.modelId).toBe(event.pricingModel?.id);
   expect(quote.odds).toBe(priceScoreCombination(event.pricingModel, quote.selections.flatMap(item =>
     item.settlementMode === "FINAL_SCORE" ? [item.rule] : [])));
@@ -112,6 +114,70 @@ it("prices a Builder from joint probability, retains one model and deduplicates 
   });
   expect(replay).toEqual(quote);
   expect(await MarketQuote.countDocuments()).toBe(1);
+});
+
+it("quotes a pre-match tennis Builder at the joint price and rejects mutually exclusive picks", async () => {
+  const fixture = tennisEventTemplate("court", new Date("2030-01-01T12:00:00.000Z"), { home: "One", away: "Two" });
+  await Event.create({ eventId: fixture.eventId, time: fixture.time, name: fixture.name, home: fixture.home,
+    away: fixture.away, products: fixture.products, ...fixture.pricingPersistenceFields() });
+  const pick = (index: number, outcome: string) => {
+    const product = fixture.products[index], odd = product.odds.find(o => o.outcomeKey === outcome)!;
+    return { origin: "STANDARD", marketId: product.id, outcomeKey: odd.id, quoteRevision: 1 };
+  };
+  const input = { kind: "BUILDER", requestId: "two-zero", selections: [pick(0, "HOME"), pick(1, "SETS_2_0")] };
+  const before = await request(app).get("/api/event/events/court/markets").expect(200);
+  expect(before.body.event).toMatchObject({ sport: "TENNIS", eventId: "court", liveEnabled: true, resultRevision: 0, completedSets: [] });
+  const quote = await createMarketQuote("user-a", "court", input);
+  expect(quote).toMatchObject({ schemaVersion: 2, sport: "TENNIS", odds: fixture.products[1].odds[0].value });
+  expect(await validateMarketQuote("user-a", quote)).toEqual(quote);
+  await expect(createMarketQuote("user-a", "court", { ...input, requestId: "impossible",
+    selections: [pick(0, "AWAY"), pick(1, "SETS_2_0")] })).rejects.toThrow(/impossible/i);
+  const completedSets = [{ homeGames: 4, awayGames: 6 }];
+  await Event.updateOne({ eventId: "court" }, { $set: { live: { sequence: 62, tennisScore: { sets: completedSets } } } });
+  expect((await request(app).get("/api/event/events/court/markets").expect(200)).body.event).toMatchObject({ resultRevision: 62, completedSets });
+});
+
+it("previews and freezes tennis template prices, admits only modeled Builder constituents and excludes cross-sport publications", async () => {
+  const fixture = tennisEventTemplate("court", new Date("2030-01-01T12:00:00Z"));
+  const fields = fixture.pricingPersistenceFields();
+  await Event.create({ eventId: fixture.eventId, time: fixture.time, name: fixture.name, home: fixture.home,
+    away: fixture.away, products: fixture.products, ...fields });
+  const modelDef = { ...totals, schemaVersion: 2, sport: "TENNIS", name: "Total sets", terms: "Best of three",
+    outcomes: [{ key: "over", label: "Over 2.5", rule: { kind: "TOTAL_SETS", sets: 3 } },
+      { key: "under", label: "Under 2.5", rule: { kind: "TOTAL_SETS", sets: 2 } }] };
+  const manualDef = { ...manual, schemaVersion: 2, sport: "TENNIS" };
+  const postPreview = (definition: unknown, method: string) => request(app).post("/api/event/events/court/markets/preview")
+    .send({ definition, parameters: {}, generation: { method } });
+  const preview = (await postPreview(modelDef, "SCORE_MODEL").expect(200)).body;
+  await postPreview(manualDef, "EQUAL_CHANCE").expect(200);
+  await postPreview(totals, "SCORE_MODEL").expect(400);
+  const base = { ...configuration(), schemaVersion: 2, sport: "TENNIS", eventId: "court" };
+  for (const [marketId, definition, pricing] of [
+    ["sets", modelDef, base.pricing], ["override", modelDef, { method: "OPERATOR", odds: { over: 2, under: 2 } }],
+    ["manual", manualDef, { method: "OPERATOR", odds: { one: 3, two: 2 } }],
+  ] as const) {
+    await storeMarketConfiguration({ ...base, marketId, template: { ...base.template, id: marketId, definition }, pricing });
+  }
+  await storeMarketConfiguration({ ...configuration(), eventId: "court" });
+  const service = worker(); await service.replayPending(); await service.stop();
+  const catalogue = (await request(app).get("/api/event/events/court/markets").expect(200)).body;
+  expect(catalogue.markets).toHaveLength(3);
+  expect(catalogue.markets.find((m: any) => m.configuration.marketId === "sets")).toMatchObject({ preview, builderEligible: true });
+  const { origin, marketId, outcomeKey, quoteRevision } = catalogue.standardSelections[0];
+  const native = { origin, marketId, outcomeKey, quoteRevision };
+  const quote = (kind: string, selections: unknown[]) => createMarketQuote("user", "court", { kind, requestId: `${kind}-${selections.length}-${(selections[0] as any).marketId}`, selections });
+  const builder = await quote("BUILDER", [selection("sets", "over"), native]);
+  expect(builder.odds).toBe(priceTennisCombination(fields.tennisModel, [{ kind: "TOTAL_SETS", sets: 3 }, { kind: "MATCH_WINNER", player: "HOME" }]));
+  for (const [id, key, odds] of [["manual", "one", 3], ["override", "over", 2]] as const) {
+    const pick = selection(id, key);
+    const single = await quote("SINGLE", [pick]);
+    expect(single.odds).toBe(odds);
+    expect(single.modelId).toBeUndefined();
+    expect(await validateMarketQuote("user", single)).toEqual(single);
+    await expect(quote("BUILDER", [pick, native])).rejects.toThrow(/modeled/);
+  }
+  await Event.updateOne({ eventId: "court" }, { $set: { time: new Date(0) } });
+  await expect(validateMarketQuote("user", builder)).rejects.toThrow(/pre-match/);
 });
 
 it("rejects impossible combinations, duplicate legs and manual markets disguised by a standard name", async () => {

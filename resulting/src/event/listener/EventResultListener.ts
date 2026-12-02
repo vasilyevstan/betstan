@@ -1,4 +1,4 @@
-import { IEventResultEvent, QueueNames } from "@betstan/common";
+import { SportResultEvent, QueueNames } from "@betstan/common";
 import RetriableResultingListener from "./RetriableResultingListener";
 import { SettlementPublishers, processFinalScore } from "../../service/resulting";
 import {
@@ -6,14 +6,14 @@ import {
   retryIdentityForEventResult,
 } from "../../service/retry";
 
-class EventResultListener extends RetriableResultingListener<IEventResultEvent> {
+class EventResultListener extends RetriableResultingListener<SportResultEvent> {
   serviceName: string = "resulting_result";
   queue: QueueNames.EVENT_RESULT = QueueNames.EVENT_RESULT;
   protected readonly failureLogMessage = "Error processing final score result:";
 
   protected buildRetryDescriptor(
-    event: IEventResultEvent
-  ): RetryDescriptor<IEventResultEvent> {
+    event: SportResultEvent
+  ): RetryDescriptor<SportResultEvent> {
     return {
       identity: retryIdentityForEventResult(event),
       kind: "EVENT_RESULT",
@@ -23,7 +23,7 @@ class EventResultListener extends RetriableResultingListener<IEventResultEvent> 
   }
 
   protected async handleEvent(
-    event: IEventResultEvent,
+    event: SportResultEvent,
     publishers: SettlementPublishers
   ): Promise<void> {
     await processFinalScore(event, publishers);

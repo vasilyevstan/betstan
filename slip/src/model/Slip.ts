@@ -3,6 +3,7 @@ import {
   LiveMarketStatus,
   ModerationDeclineReason,
   SlipStatus,
+  TennisLiveMarketType, TennisProductType,
 } from "@betstan/common";
 import { Schema, Types, model } from "mongoose";
 import { LiveMarketType, TeamSide } from "../compat/LiveContract";
@@ -67,7 +68,14 @@ const affectedRowSchema = new Schema(
   { _id: false }
 );
 
+const sportFields = {
+  sport: { type: String, enum: ["FOOTBALL", "TENNIS"] }, home: String, away: String,
+  productType: { type: String, enum: Object.values(TennisProductType) },
+  outcomeKey: String, target: Schema.Types.Mixed, targetLabel: String,
+};
+
 const slipRowSchema = new Schema({
+  ...sportFields,
   marketBet: { type: Schema.Types.Mixed },
   eventId: {
     type: String,
@@ -114,7 +122,7 @@ const slipRowSchema = new Schema({
   },
   marketType: {
     type: String,
-    enum: Object.values(LiveMarketType),
+    enum: [...Object.values(LiveMarketType), ...Object.values(TennisLiveMarketType)],
   },
   marketVersion: {
     type: Number,
@@ -140,6 +148,7 @@ const slipRowSchema = new Schema({
 
 const submittedSlipRowSchema = new Schema(
   {
+    ...sportFields,
     marketBet: { type: Schema.Types.Mixed },
     eventId: {
       type: String,
@@ -190,7 +199,7 @@ const submittedSlipRowSchema = new Schema(
     },
     marketType: {
       type: String,
-      enum: Object.values(LiveMarketType),
+      enum: [...Object.values(LiveMarketType), ...Object.values(TennisLiveMarketType)],
     },
     marketVersion: {
       type: Number,

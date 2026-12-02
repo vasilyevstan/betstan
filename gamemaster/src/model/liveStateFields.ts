@@ -1,5 +1,5 @@
 import {
-  CashBackSourceReply, EventPhase, IEventResultEvent, ILiveEventUpdateEvent,
+  CashBackSourceReply, EventPhase, EventSport, SportLiveUpdateEvent, SportResultEvent,
 } from "@betstan/common";
 import { Schema } from "mongoose";
 
@@ -10,13 +10,13 @@ export type GamemasterAuthorityIntent = {
   changes: Record<string, unknown>;
 } & (
   | { kind: "STATE"; message?: never }
-  | { kind: "LIVE"; message: ILiveEventUpdateEvent }
-  | { kind: "RESULT"; message: IEventResultEvent }
+  | { kind: "LIVE"; message: SportLiveUpdateEvent }
+  | { kind: "RESULT"; message: SportResultEvent }
 );
 
 export interface GamemasterCashBackHold {
   requestFingerprint: string;
-  grant: Extract<CashBackSourceReply, { outcome: "GRANTED" }>;
+  grant: Extract<CashBackSourceReply<EventSport>, { outcome: "GRANTED" }>;
 }
 
 const authorityIntentSchema = new Schema<GamemasterAuthorityIntent>({
@@ -127,6 +127,12 @@ const simulationFailureSchema = new Schema(
 );
 
 export const liveStateFields = {
+  sport: { type: String, enum: ["FOOTBALL", "TENNIS"], immutable: true },
+  tennisModel: { type: Schema.Types.Mixed, immutable: true },
+  tennisTape: { type: String, select: false },
+  tennisCursor: { type: Schema.Types.Mixed },
+  tennisResult: { type: Schema.Types.Mixed },
+  tennisManualDecision: { type: Schema.Types.Mixed },
   cashBackGeneration: { type: Number, required: false, select: false },
   cashBackAuthorityRevision: { type: Number, required: false, select: false },
   cashBackAuthorityAt: { type: Date, required: false, select: false },
@@ -139,7 +145,7 @@ export const liveStateFields = {
   phase: {
     type: String,
     required: false,
-    enum: Object.values(EventPhase),
+    enum: [...Object.values(EventPhase), "TENNIS_PLAY"],
     default: undefined,
   },
   liveSeed: {

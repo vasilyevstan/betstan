@@ -79,12 +79,13 @@ same feature, keep the bridge narrow, and remove it when consumers move to the
 published package that contains the value.
 
 The published `1.1.0-rc.5` declares optional `INewEventEvent.data.liveEnabled`.
-Its absence preserves live-capable events. All eight services pin that package. False-valued
-events require compatible deployed readers and recovery paths: do not
+Its absence preserves live-capable events. All eight services now pin
+`1.1.0-rc.6`, which retains that behavior. False-valued events require
+compatible deployed readers and recovery paths: do not
 downgrade to consumers that ignore the field while affected events or creation
 publications remain outstanding. See the release compatibility contract.
 
-The tennis candidate defines separate fixture, live-update, native pick and
+The tennis contracts define separate fixture, live-update, native pick and
 result variants. Missing sport on a historical football fixture stays valid;
 a tennis fixture requires its discriminator and retained serve model. The
 model is public, not a match seed. Pre-match tennis Builder quotes use the
@@ -95,7 +96,7 @@ result evidence. Publishing this package does not emit a tennis event or
 enable a market. All readers and settlement owners must support the new
 variants before producers start writing them.
 
-The `1.1.0-rc.6` candidate adds tennis-specific pre-match template
+The published `1.1.0-rc.6` adds tennis-specific pre-match template
 definitions and configurations. Modeled rules use the four legal match scores
 and two opening-game outcomes; operator prices do not make manual decisions
 eligible for a Builder. The result-request disposition is not a sporting
@@ -103,17 +104,15 @@ final. Tennis row settlements identify the original product, occurrence or
 quote. Mixed-sport cash-back readers opt in to tennis exposure types; legacy
 readers retain football-only types. None of these declarations enables betting.
 
-Common compatibility tests use the published package from the eight service
-lockfiles as well as the older compatibility fixtures. An unpublished source
-build is not evidence that the services have adopted it.
+Common compatibility tests check the eight service locks and exercise the
+current source alongside published predecessor packages. An unpublished
+source build is not evidence that the services have adopted it.
 
-## Cash-back candidate contracts — feature not active
+## Cash-back contracts
 
-The additive cash-back declarations are available in this source candidate.
-They do **not** implement or activate pricing, HTTP routes, database writes,
-source reservations, history projection, a UI, or a wallet. All eight service
-pins remain on the published predecessor until the separate coordinated
-consumer change.
+Installing the declarations does **not** activate pricing, HTTP routes,
+database writes, source reservations, history projection, a UI, or a wallet.
+Runtime availability depends on the deployed services and activation settings.
 
 `BetStatus.CASH_BACK` / `ResultingStatus.BET_CASH_BACK` mean full closure of
 the currently remaining exposure. They are not cancellation or voiding.

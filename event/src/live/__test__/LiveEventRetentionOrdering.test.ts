@@ -114,6 +114,19 @@ const buildFullTimeLiveUpdate = (
     },
   } as unknown as ILiveEventUpdateEvent);
 
+it("preserves the other sport's final during a football handoff and seven-day cleanup", async () => {
+  const kickoffAt = "2030-01-01T10:00:00.000Z";
+  await Event.collection.insertOne({
+    eventId: "court-final", name: "One - Two", sport: "TENNIS", time: new Date("2029-12-01T00:00:00.000Z"),
+    visibility: EventVisibility.ONLINE, status: EventStatus.RESULTED, products: [],
+    live: { phase: EventPhase.FULL_TIME, sequence: 170 },
+  });
+  await applyLiveEventUpdate(buildPreMatchLiveUpdate("football-kickoff", kickoffAt));
+  expect(await Event.findOne({ eventId: "court-final" }).lean()).toMatchObject({
+    sport: "TENNIS", visibility: EventVisibility.ONLINE, live: { phase: EventPhase.FULL_TIME },
+  });
+});
+
 it("does not retire a retained finished event when a delayed, already-superseded sequence-0 message is rejected by the sequence gate", async () => {
   await Event.create({
     eventId: "retained-newer",

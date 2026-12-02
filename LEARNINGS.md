@@ -21,7 +21,7 @@ Working guide, not policy: [CONTRIBUTING.md](CONTRIBUTING.md) owns rules, [agent
 
 ## Betting integrity
 
-- Persist deterministic simulation transitions.
+- Persist deterministic play; test live admission against Event's real catalogue.
 - One quote identity must map to one validity interval; a material change creates a new quote version even with unchanged prices.
 - Compare submission time with expiry and the earliest authority-ending boundary, including equality. Use exact IDs, never position.
 
@@ -29,7 +29,7 @@ Working guide, not policy: [CONTRIBUTING.md](CONTRIBUTING.md) owns rules, [agent
 
 - Preserve selection identity and focus when order changes.
 - Claim complete history only with valid cumulative producer evidence; partial inputs stay partial.
-- Navigation is not access. Activation ends with a real-backend smoke; mocks cannot see a disabled flag.
+- Navigation is not access. Smoke-test activation with real flags and services.
 - Revalidate persisted roles server-side; isolate synthetic fixtures. Do not add retries to disguise stale authority.
 - Shared CSS changes require the [cross-route design sweep](docs/wiki/UI-UX-Consistency.md).
 

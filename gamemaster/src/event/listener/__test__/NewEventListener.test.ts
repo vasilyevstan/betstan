@@ -1,6 +1,6 @@
 import mongoose from "mongoose";
 import { ConsumeMessage } from "amqplib";
-import { EventStatus, INewEventEvent, messengerWrapper } from "@betstan/common";
+import { createTennisPricingModel, EventStatus, INewEventEvent, messengerWrapper } from "@betstan/common";
 
 import { Event } from "../../../model/Event";
 import { EventArchive } from "../../../model/EventArchive";
@@ -139,6 +139,7 @@ it("acknowledges late NewEvent deliveries without resurrecting an archive", asyn
 it("swallows duplicate-key races when the insert already won elsewhere", async () => {
   const { listener, message } = await setup();
   const data = getData();
+  await listener.onMessage(data, message);
   const updateSpy = jest
     .spyOn(Event, "updateOne")
     .mockRejectedValueOnce({ code: 11000 });
@@ -147,6 +148,19 @@ it("swallows duplicate-key races when the insert already won elsewhere", async (
 
   expect(listener.ack).toHaveBeenCalledWith(message);
   updateSpy.mockRestore();
+});
+
+it("rejects a conflicting sport, player or pricing profile on tennis creation replay", async () => {
+  const { listener, message } = await setup(0);
+  const football = getData();
+  const tennis = { ...football, data: { ...football.data, sport: "TENNIS" as const, tennisModel: createTennisPricingModel(football.data.id) } };
+  await listener.onMessage(tennis, message);
+  await listener.onMessage(tennis, message);
+  await expect(listener.onMessage(football, message)).rejects.toThrow("Conflicting fixture sport");
+  await expect(listener.onMessage({ data: { ...tennis.data, away: "Different player" } }, message)).rejects.toThrow("fixture terms");
+  await expect(listener.onMessage({ data: { ...tennis.data, tennisModel: createTennisPricingModel("another-fixture") } }, message))
+    .rejects.toThrow("fixture terms");
+  expect(await Event.countDocuments({ eventId: football.data.id })).toBe(1);
 });
 
 it("rethrows unexpected persistence errors so the delivery can be retried", async () => {

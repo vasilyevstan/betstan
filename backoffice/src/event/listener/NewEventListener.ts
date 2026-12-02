@@ -2,17 +2,17 @@ import { ConsumeMessage } from "amqplib";
 import {
   AListener,
   EventStatus,
-  INewEventEvent,
+  fixtureSport, parseTennisNewEvent, SportNewEvent,
   QueueNames,
 } from "@betstan/common";
 import { Event } from "../../model/Event";
 import { isBeforePreSeptemberCleanupCutoff } from "../preSeptemberCleanupBoundary";
 
-class NewEventListener extends AListener<INewEventEvent> {
+class NewEventListener extends AListener<SportNewEvent> {
   serviceName: string = "backoffice_new_event";
   queue: QueueNames.NEW_EVENT = QueueNames.NEW_EVENT;
 
-  async onMessage(event: INewEventEvent, msg: ConsumeMessage) {
+  async onMessage(event: SportNewEvent, msg: ConsumeMessage) {
     const { data } = event;
 
     if (event.sender === this.serviceName) {
@@ -26,6 +26,7 @@ class NewEventListener extends AListener<INewEventEvent> {
       return;
     }
 
+    const tennis = fixtureSport(data) === "TENNIS" ? parseTennisNewEvent(data) : undefined;
     try {
       await Event.updateOne(
         { eventId: data.id },
@@ -36,6 +37,7 @@ class NewEventListener extends AListener<INewEventEvent> {
             time: data.time,
             home: data.home,
             away: data.away,
+            ...(tennis ? { sport: tennis.sport, tennisModel: tennis.tennisModel, liveEnabled: tennis.liveEnabled !== false } : {}),
             status: EventStatus.NO_RESULT,
           },
         },

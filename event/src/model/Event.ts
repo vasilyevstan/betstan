@@ -4,6 +4,7 @@ import {
   EventStatus,
   EventVisibility,
   LiveMarketStatus,
+  TennisLiveMarketType, TennisIncident,
 } from "@betstan/common";
 import { Schema, model } from "mongoose";
 import {
@@ -11,6 +12,10 @@ import {
   LiveMarketType,
   TeamSide,
 } from "../compat/LiveContract";
+
+const tennisIncidentTypes: TennisIncident["type"][] = ["TENNIS_MATCH_STARTED", "TENNIS_SET_STARTED", "TENNIS_GAME_STARTED",
+  "TENNIS_TIEBREAK_STARTED", "TENNIS_POINT_WON", "TENNIS_DEUCE_REACHED", "TENNIS_GAME_WON", "TENNIS_SET_WON", "TENNIS_MATCH_WON"];
+function footballScoreRequired(this: { tennisScore?: unknown }) { return this.tennisScore == null; }
 
 const liveIncidentSchema = new Schema(
   {
@@ -25,8 +30,9 @@ const liveIncidentSchema = new Schema(
     type: {
       type: String,
       required: true,
-      enum: Object.values(LiveIncidentType),
+      enum: [...Object.values(LiveIncidentType), ...tennisIncidentTypes],
     },
+    set: Number, game: Number, point: Number, winner: String, server: String, ending: Schema.Types.Mixed,
     side: {
       type: String,
       required: false,
@@ -80,8 +86,9 @@ const liveMarketSchema = new Schema(
     marketType: {
       type: String,
       required: true,
-      enum: Object.values(LiveMarketType),
+      enum: [...Object.values(LiveMarketType), ...Object.values(TennisLiveMarketType)],
     },
+    target: Schema.Types.Mixed, targetLabel: String,
     marketVersion: {
       type: Number,
       required: true,
@@ -110,6 +117,7 @@ const liveMarketSchema = new Schema(
 
 const liveStateSchema = new Schema(
   {
+    tennisScore: Schema.Types.Mixed,
     sequence: {
       type: Number,
       required: true,
@@ -124,7 +132,7 @@ const liveStateSchema = new Schema(
     },
     minute: {
       type: Number,
-      required: true,
+      required: footballScoreRequired,
     },
     addedTime: {
       type: Number,
@@ -133,15 +141,15 @@ const liveStateSchema = new Schema(
     phase: {
       type: String,
       required: true,
-      enum: Object.values(EventPhase),
+      enum: [...Object.values(EventPhase), "TENNIS_PLAY"],
     },
     homeScore: {
       type: Number,
-      required: true,
+      required: footballScoreRequired,
     },
     awayScore: {
       type: Number,
-      required: true,
+      required: footballScoreRequired,
     },
     bettingStatus: {
       type: String,
@@ -167,6 +175,9 @@ const liveStateSchema = new Schema(
 );
 
 const eventSchema = new Schema({
+  sport: { type: String, enum: ["FOOTBALL", "TENNIS"], immutable: true },
+  tennisModel: { type: Schema.Types.Mixed, immutable: true },
+  tennisFinal: { type: Schema.Types.Mixed },
   liveEnabled: { type: Boolean, default: true },
   eventId: {
     type: String,
@@ -314,6 +325,7 @@ const eventSchema = new Schema({
       },
       odds: [
         new Schema({
+          outcomeKey: { type: String },
           id: {
             type: String,
             required: true,
@@ -348,5 +360,8 @@ eventSchema.index(
 );
 
 const Event = model("Event", eventSchema);
+
+// A scheduled tennis fixture is not an offering until NEW_EVENT was confirmed.
+export const confirmedFixtureFilter = { $nor: [{ sport: "TENNIS", source: "SCHEDULER", newEventPublishedAt: null }] };
 
 export { Event };

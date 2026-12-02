@@ -13,21 +13,7 @@ jest.mock("@betstan/common", () => {
     listen = jest.fn();
   }
   return {
-    ...mocked, AListener,
-    assertBetAccountingEvidence: actual.assertBetAccountingEvidence,
-    fixedOddsReturnMinor: actual.fixedOddsReturnMinor,
-    nominalStakeMinor: actual.nominalStakeMinor,
-    realisedLossMinor: actual.realisedLossMinor,
-    assertMarketScore: actual.assertMarketScore,
-    evaluateMarketBetResult: actual.evaluateMarketBetResult,
-    marketDomainTime: actual.marketDomainTime,
-    marketKey: actual.marketKey,
-    marketObject: actual.marketObject,
-    marketRevision: actual.marketRevision,
-    MarketValidationError: actual.MarketValidationError,
-    parseManualMarketDecision: actual.parseManualMarketDecision,
-    parseMarketBet: actual.parseMarketBet,
-    parseMarketDefinition: actual.parseMarketDefinition,
+    ...actual, AListener, APublisher: mocked.APublisher, messengerWrapper: mocked.messengerWrapper,
   };
 });
 jest.setTimeout(60000);

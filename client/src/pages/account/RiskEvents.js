@@ -17,7 +17,8 @@ const nonnegativeMinor = value => typeof value === 'string' && /^\d{1,32}$/.test
 const optionalMinor = value => value === null || minor(value);
 const date = value => typeof value === 'string' && Number.isFinite(Date.parse(value));
 const validEvent = event => event && identifier(event.eventId) && typeof event.name === 'string'
-  && date(event.time) && phases.includes(event.phase);
+  && date(event.time) && (event.sport === 'TENNIS' ? ['PRE_MATCH', 'TENNIS_PLAY'].includes(event.phase)
+    : (event.sport === undefined || event.sport === 'FOOTBALL') && phases.includes(event.phase));
 const validMetrics = value => value === null || (value && nonnegativeMinor(value.exposureMinor)
   && Number.isSafeInteger(value.openTickets) && value.openTickets >= 0
   && Number.isSafeInteger(value.pendingTickets) && value.pendingTickets >= 0 && value.pendingTickets <= value.openTickets);
@@ -101,7 +102,7 @@ function EventAnalysis({ eventId, revision, disabled, canSwitch, onSwitch, onRef
   return <section className="risk-event-analysis" aria-label="Market choice analysis" aria-busy={loading}>
     {showEventHeading && data && !error ? <header className="risk-events__heading">
       <div><h2 className="h5">{data.event.name}</h2>
-        <p className="market-help">{phaseName(data.event.phase)} · {formatTime(data.event.time)}</p></div>
+        <p className="market-help">{data.event.sport === 'TENNIS' ? 'Tennis' : 'Football'} · {phaseName(data.event.phase)} · {formatTime(data.event.time)}</p></div>
       <Link className={action} to={`/backoffice/events/${encodeURIComponent(eventId)}/markets${search}`}>Event markets</Link>
     </header> : null}
     <form className="risk-stress-form" noValidate onSubmit={recalculate}>
@@ -219,7 +220,7 @@ function OpenEventRisks({ revision, disabled, canSwitch, onSwitch, onRefreshRule
         <button type="button" className={`${action} risk-event-summary`} aria-expanded={selected === event.eventId}
           aria-controls={`risk-event-${event.eventId}`} aria-label={`${selected === event.eventId ? 'Hide' : 'Review'} risk for ${event.name}`}
           onClick={() => setSelected(value => value === event.eventId ? null : event.eventId)}>
-          <span><strong>{event.name}</strong><small>{phaseName(event.phase)} · {formatTime(event.time)}</small></span>
+          <span><strong>{event.name}</strong><small>{event.sport === 'TENNIS' ? 'Tennis' : 'Football'} · {phaseName(event.phase)} · {formatTime(event.time)}</small></span>
           <span>{event.metrics ? <><strong>{formatMinor(event.metrics.exposureMinor)} Stanbucks</strong>
             <small>Loss bound · {event.metrics.openTickets} open tickets</small></> : <strong>Exposure unavailable</strong>}</span>
           <span aria-hidden="true">{selected === event.eventId ? 'Hide' : 'Review'}</span>

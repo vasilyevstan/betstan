@@ -72,7 +72,7 @@ flowchart TB
 | Ingress | Routes the SPA and `/api/*` paths; disables buffering for SSE |
 | k3s | Runs the ten application workloads plus MongoDB and RabbitMQ |
 | MongoDB | Persistent state for nine service-owned logical databases |
-| RabbitMQ | Internal fanout broker with a generation-bound queue inventory; Risk Centre generations require 33 queues derived from source listeners (see [[Release Orchestration]]) |
+| RabbitMQ | Internal fanout broker with a generation-bound inventory: 33 queues for the Risk Centre generation and 36 for tennis-capable releases (see [[Release Orchestration]]) |
 | GHCR | Public application image registry; runtime pulls without a long-lived registry secret |
 | GitHub Actions | Builds, validates, deploys, activates, rolls back, and records provenance |
 

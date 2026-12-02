@@ -1,5 +1,5 @@
 import {
-  EventVisibility,
+  APublisher, EventVisibility, ITennisResultRequest, QueueNames,
   IAmqpConnection,
 } from "@betstan/common";
 import EventVisibilityPublisher from "../event/publisher/EventVisibilityPublisher";
@@ -9,6 +9,17 @@ import { Event } from "../model/Event";
 import { MarketConfiguredPublisher, MarketSettledPublisher } from "../event/publisher/MarketPublishers";
 
 export type PublicationOutcome = "PUBLISHED" | "PENDING";
+
+class TennisRequestPublisher extends APublisher<ITennisResultRequest> {
+  serviceName = "backoffice_tennis_result_request";
+  queue = QueueNames.TENNIS_RESULT_REQUEST;
+  async initConfirmChannel() {
+    await super.initConfirmChannel();
+    // A fanout confirm alone also succeeds with zero bindings.
+    await this.confirmChannel.assertQueue("gamemaster_tennis_result_request", { durable: true });
+    await this.confirmChannel.bindQueue("gamemaster_tennis_result_request", this.queue, "");
+  }
+}
 
 interface BackofficePublicationOptions {
   pollIntervalMs: number;
@@ -39,6 +50,9 @@ export class BackofficePublicationService {
     Promise<PublicationOutcome>
   >();
   private running = false;
+  private readonly tennisPublisher: TennisRequestPublisher;
+  private readonly tennisPublications = new Map<string, Promise<PublicationOutcome>>();
+  private tennisInit?: Promise<void>;
 
   constructor(
     connection: IAmqpConnection,
@@ -49,6 +63,7 @@ export class BackofficePublicationService {
       ...options,
     };
     this.newEventPublisher = new NewEventPublisher(connection);
+    this.tennisPublisher = new TennisRequestPublisher(connection);
     this.resultSetPublisher = new ResultSetPublisher(connection);
     this.eventVisibilityPublisher = new EventVisibilityPublisher(connection);
     this.marketConfiguredPublisher = new MarketConfiguredPublisher(connection);
@@ -99,6 +114,7 @@ export class BackofficePublicationService {
     }
     await this.activeReplay;
     await Promise.all(this.activeMarketPublications.values());
+    await Promise.all(this.tennisPublications.values());
   }
 
   async publishNewEventNow(eventId: string): Promise<PublicationOutcome> {
@@ -119,6 +135,7 @@ export class BackofficePublicationService {
         away: event.away,
         visibility: event.visibility,
         liveEnabled: event.liveEnabled,
+        ...(event.sport === "TENNIS" ? { sport: event.sport, tennisModel: event.tennisModel } : {}),
       },
     };
 
@@ -146,6 +163,24 @@ export class BackofficePublicationService {
     });
     this.activeResultPublications.set(eventId, publication);
     return publication;
+  }
+
+  publishTennisNow(eventId: string, requestId: string): Promise<PublicationOutcome> {
+    const active = this.tennisPublications.get(requestId);
+    if (active) return active;
+    const sending = (async (): Promise<PublicationOutcome> => {
+      const event = await Event.findOne({ eventId }).select("+tennisReceipts");
+      const r = event?.tennisReceipts?.find(r => r.requestId === requestId && r.publicationPending);
+      if (!r) return "PUBLISHED";
+      const { sport, receivedAt, expectedRevision, sets } = r;
+      return this.publishAndClear(async () => {
+        await (this.tennisInit ??= this.tennisPublisher.initConfirmChannel());
+        await this.tennisPublisher.publishWithConfirm({ data: { eventId, requestId, sport, receivedAt, expectedRevision, sets } });
+      }, () => Event.updateOne({ eventId, "tennisReceipts.requestId": requestId },
+        { $unset: { "tennisReceipts.$.publicationPending": 1 } }), "tennis request", eventId);
+    })().finally(() => this.tennisPublications.delete(requestId));
+    this.tennisPublications.set(requestId, sending);
+    return sending;
   }
 
   private async runResultPublication(
@@ -312,13 +347,14 @@ export class BackofficePublicationService {
       $or: [
         { newEventPublicationPending: true },
         { resultPublicationPending: true },
+        { "tennisReceipts.publicationPending": true },
         { visibilityPublicationPending: true },
         { "customMarkets.publicationPending": true },
         { "customMarkets.resultPublicationPending": true },
       ],
     })
       .select(
-        "+newEventPublicationPending +resultPublicationPending "
+        "+newEventPublicationPending +resultPublicationPending +tennisReceipts "
         + "+visibilityPublicationPending +visibilityPublicationTarget +customMarkets"
       )
       .sort({ _id: 1 })
@@ -326,6 +362,9 @@ export class BackofficePublicationService {
 
     let published = 0;
     for (const event of events) {
+      for (const r of event.tennisReceipts ?? []) {
+        if (r.publicationPending && await this.publishTennisNow(event.eventId, r.requestId) === "PUBLISHED") published++;
+      }
       if (event.newEventPublicationPending) {
         published +=
           (await this.publishNewEventNow(event.eventId)) === "PUBLISHED" ? 1 : 0;
@@ -408,6 +447,7 @@ export class BackofficePublicationService {
     const publishers = [
       this.newEventPublisher,
       this.resultSetPublisher,
+      this.tennisPublisher,
       this.eventVisibilityPublisher,
       this.marketConfiguredPublisher,
       this.marketSettledPublisher,
@@ -420,6 +460,7 @@ export class BackofficePublicationService {
 
     this.initialization = null;
     this.marketInitialization = null;
+    this.tennisInit = undefined;
     for (const publisher of publishers) {
       Reflect.set(publisher, "_confirmChannel", undefined);
     }

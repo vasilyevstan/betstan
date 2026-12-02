@@ -537,6 +537,13 @@ describe('isTerminalMarketStatus', () => {
 });
 
 describe('formatLegacyLiveSelectionLabel', () => {
+  it('uses the frozen winner of the exact tennis occurrence on a loss, not the selected player or aggregate score', () => {
+    const row = { sport: 'TENNIS', home: 'First player', away: 'Second player', side: 'HOME', marketVersion: 1,
+      marketId: 'm:s2g1:TENNIS_CURRENT_GAME_WINNER', oddsName: 'First player' };
+    expect(formatLegacyLiveSelectionLabel(row.oddsName, row)).toBe('First player');
+    expect(formatLegacyLiveSelectionLabel(`${row.marketId}:1:AWAY`, row, 'winning')).toBe('Second player');
+    expect(formatLegacyLiveSelectionLabel('SETS_1_2', row, 'winning')).toBe('1–2');
+  });
   it('leaves an already-readable label unchanged for backward compatibility', () => {
     expect(formatLegacyLiveSelectionLabel('Team A', {})).toBe('Team A');
     expect(formatLegacyLiveSelectionLabel('Draw', {})).toBe('Draw');

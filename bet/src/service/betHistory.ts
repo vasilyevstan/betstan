@@ -5,19 +5,22 @@ import {
   BetStatus,
   IModerationAffectedRow,
   IModerationResultEvent,
-  IPlaceBetEvent,
+  SportPlaceBetEvent,
   ISettleSlipEvent,
-  ISettleSlipRowEvent,
+  assertBetAccountingEvidence, assertTennisRowResult, nominalStakeMinor, SportSettleSlipRowEvent,
   ModerationDeclineReason,
   ModerationStatus,
   ResultingStatus,
   SlipRowStatus,
-  MarketBet,
+  LiveMarketType,
+  marketDomainTime, marketRevision, marketText, MarketValidationError,
   parseMarketBet,
+  parseTennisMarketBet, parseTennisMarketTarget, readEventSport,
+  tennisLiveMarketId, TennisLiveMarketType, tennisOutcomeKey, TennisProductType,
 } from "@betstan/common";
 import { BetPlacementConflict } from "../model/BetPlacementConflict";
 import { Bet, BetDocument, BetRecord, BetRowRecord } from "../model/Bet";
-import { applyCashBackFinancial } from "./cashBackFinancial";
+import { applyCashBackFinancial, cashBackReceiptHash } from "./cashBackFinancial";
 import {
   PendingBetUpdate,
   PendingBetUpdateDocument,
@@ -29,9 +32,9 @@ import {
 type PendingBetEvent =
   | IModerationResultEvent
   | ISettleSlipEvent
-  | ISettleSlipRowEvent;
-type PlaceBetRow = IPlaceBetEvent["data"]["rows"][number];
-type PlaceBetEventData = IPlaceBetEvent["data"] & {
+  | SportSettleSlipRowEvent;
+type PlaceBetRow = Omit<BetRowRecord, "status">;
+type PlaceBetEventData = SportPlaceBetEvent["data"] & {
   attemptId?: string;
   placementAttemptId?: string;
   submittedAt?: string;
@@ -68,8 +71,8 @@ export interface PlaceBetPersistenceResult {
   outcome: PlaceBetPersistenceOutcome;
 }
 
-interface CanonicalPlacedBetRow {
-  marketBet?: MarketBet;
+interface CanonicalPlacedBetRow extends Pick<PlaceBetRow,
+  "sport" | "home" | "away" | "productType" | "outcomeKey" | "target" | "targetLabel" | "marketBet"> {
   id: string;
   eventId: string;
   eventName: string;
@@ -147,7 +150,7 @@ const normalizeBetKind = (betKind?: BetKind | null): BetKind =>
 const resolveEventTimestamp = (timestamp?: string) =>
   timestamp ?? new Date().toISOString();
 
-const resolvePlaceBetTimestamp = (event: IPlaceBetEvent) =>
+const resolvePlaceBetTimestamp = (event: SportPlaceBetEvent) =>
   (event.data as PlaceBetEventData).submittedAt
   ?? event.timestamp
   ?? event.data.rows.find((row) => typeof row.timestamp === "string")?.timestamp
@@ -182,7 +185,7 @@ const mergeBetKind = (
   return current ?? incoming ?? BetKind.PRE_MATCH;
 };
 
-const inferBetKind = (data: Pick<IPlaceBetEvent["data"], "betKind" | "rows">) =>
+const inferBetKind = (data: Pick<SportPlaceBetEvent["data"], "betKind" | "rows">) =>
   data.betKind === BetKind.LIVE ||
   data.rows.some((row) => row.betKind === BetKind.LIVE)
     ? BetKind.LIVE
@@ -233,31 +236,13 @@ const updateBetKind = (
 };
 
 const buildBetRow = (row: PlaceBetRow, fallbackBetKind: BetKind): BetRowRecord => ({
-  eventId: row.eventId,
-  eventName: row.eventName,
-  oddsId: row.oddsId,
-  oddsValue: row.oddsValue,
-  oddsName: row.oddsName,
-  productName: row.productName,
-  productId: row.productId,
-  status: SlipRowStatus.NOT_SETTLED,
-  timestamp: row.timestamp,
-  winningSelection: "",
-  id: row.id,
-  eventTime: row.eventTime,
+  ...buildCanonicalPlacedBetRow(row, fallbackBetKind),
   betKind: mergeBetKind(row.betKind, fallbackBetKind),
-  marketId: row.marketId,
-  marketType: row.marketType,
-  marketVersion: row.marketVersion,
-  quoteVersion: row.quoteVersion,
-  selectionId: row.selectionId,
-  side: row.side,
-  selectedAt: row.selectedAt,
-  quoteValidUntil: row.quoteValidUntil,
-  ...(row.marketBet === undefined ? {} : { marketBet: parseMarketBet(row.marketBet) }),
+  status: SlipRowStatus.NOT_SETTLED,
+  winningSelection: "",
 });
 
-const buildBetRecord = (event: IPlaceBetEvent): BetRecord => {
+const buildBetRecord = (event: SportPlaceBetEvent): BetRecord => {
   const betKind = inferBetKind(event.data);
 
   return {
@@ -266,36 +251,54 @@ const buildBetRecord = (event: IPlaceBetEvent): BetRecord => {
     userName: event.data.userName,
     slipId: event.data.slipId,
     wager: event.data.wager,
+    ...(event.data.rows.some(row => row.sport === "TENNIS") ? { accountingPlacementFingerprint: cashBackReceiptHash(event.data) } : {}),
     timestamp: resolvePlaceBetTimestamp(event),
     betKind,
     rows: event.data.rows.map((row) => buildBetRow(row, betKind)),
   };
 };
 
+const frozenPlacementTerms = (row: PlaceBetRow) => {
+  if (readEventSport(row.sport) === "FOOTBALL") {
+    if (row.productType != null || row.target != null || row.outcomeKey != null || row.targetLabel != null
+      || (row.marketType != null && !Object.values(LiveMarketType).some(type => type === row.marketType))) {
+      throw new MarketValidationError("Tennis selection requires an explicit sport");
+    }
+    return row.marketBet === undefined ? {} : { marketBet: parseMarketBet(row.marketBet) };
+  }
+  const players = { sport: "TENNIS" as const, home: marketText(row.home, "First player", 80), away: marketText(row.away, "Second player", 80) };
+  if (players.home.toLowerCase() === players.away.toLowerCase()) throw new MarketValidationError("Tennis players must be distinct");
+  if (row.betKind === BetKind.LIVE) {
+    const type = Object.values(TennisLiveMarketType).find(type => type === row.marketType);
+    if (!type || row.marketBet != null || row.productType != null) throw new MarketValidationError("Invalid live tennis pick");
+    const target = parseTennisMarketTarget(type, row.target), marketId = tennisLiveMarketId(row.eventId, type, target);
+    const outcomeKey = tennisOutcomeKey(type, row.outcomeKey);
+    if (row.marketId !== marketId || row.selectionId !== `${marketId}:${marketRevision(row.marketVersion)}:${outcomeKey}`) {
+      throw new MarketValidationError("Conflicting tennis occurrence identity");
+    }
+    marketRevision(row.quoteVersion);
+    marketDomainTime(row.quoteValidUntil, "Tennis quote deadline");
+    return { ...players, target, targetLabel: marketText(row.targetLabel, "Tennis target", 120), outcomeKey };
+  }
+  if (row.betKind !== BetKind.PRE_MATCH || row.marketType != null || row.target != null || row.targetLabel != null) {
+    throw new MarketValidationError("Invalid pre-match tennis pick");
+  }
+  if (row.marketBet !== undefined) {
+    const marketBet = parseTennisMarketBet(row.marketBet);
+    if (row.productType != null || row.outcomeKey != null || marketBet.eventId !== row.eventId || marketBet.odds !== row.oddsValue) {
+      throw new MarketValidationError("Tennis quote does not match the ticket");
+    }
+    return { ...players, marketBet };
+  }
+  const productType = Object.values(TennisProductType).find(type => type === row.productType);
+  if (!productType) throw new MarketValidationError("Unrecognized tennis pre-match product");
+  const outcomeKey = tennisOutcomeKey(productType, row.outcomeKey);
+  if (row.oddsId !== `${row.productId}_${outcomeKey}`) throw new MarketValidationError("Conflicting tennis outcome identity");
+  return { ...players, productType, outcomeKey };
+};
+
 const buildCanonicalPlacedBetRow = (
-  row: Pick<
-    BetRowRecord,
-    | "eventId"
-    | "eventName"
-    | "oddsId"
-    | "oddsName"
-    | "oddsValue"
-    | "productId"
-    | "productName"
-    | "timestamp"
-    | "id"
-    | "eventTime"
-    | "betKind"
-    | "marketId"
-    | "marketType"
-    | "marketVersion"
-    | "quoteVersion"
-    | "selectionId"
-    | "side"
-    | "selectedAt"
-    | "quoteValidUntil"
-    | "marketBet"
-  >,
+  row: PlaceBetRow,
   fallbackBetKind: BetKind
 ): CanonicalPlacedBetRow => ({
   id: row.id,
@@ -317,44 +320,18 @@ const buildCanonicalPlacedBetRow = (
   side: normalizeOptionalPlacementValue(row.side),
   selectedAt: normalizeOptionalPlacementValue(row.selectedAt),
   quoteValidUntil: normalizeOptionalPlacementValue(row.quoteValidUntil),
-  ...(row.marketBet === undefined ? {} : { marketBet: parseMarketBet(row.marketBet) }),
+  ...frozenPlacementTerms(row),
 });
 
 export const buildCanonicalPlacedBetPayload = (
-  event: IPlaceBetEvent
+  event: SportPlaceBetEvent
 ): CanonicalPlacedBetPayload => {
   const betKind = inferBetKind(event.data);
 
   return {
     betKind,
     placedAt: resolvePlaceBetTimestamp(event),
-    rows: event.data.rows.map((row) =>
-      buildCanonicalPlacedBetRow(
-        {
-          id: row.id,
-          eventId: row.eventId,
-          eventName: row.eventName,
-          oddsId: row.oddsId,
-          oddsName: row.oddsName,
-          oddsValue: row.oddsValue,
-          productId: row.productId,
-          productName: row.productName,
-          timestamp: row.timestamp,
-          eventTime: row.eventTime,
-          betKind: row.betKind,
-          marketId: row.marketId,
-          marketType: row.marketType,
-          marketVersion: row.marketVersion,
-          quoteVersion: row.quoteVersion,
-          selectionId: row.selectionId,
-          side: row.side,
-          selectedAt: row.selectedAt,
-          quoteValidUntil: row.quoteValidUntil,
-          ...(row.marketBet === undefined ? {} : { marketBet: row.marketBet }),
-        },
-        betKind
-      )
-    ),
+    rows: event.data.rows.map(row => buildCanonicalPlacedBetRow(row, betKind)),
     slipId: event.data.slipId,
     userId: event.data.userId,
     userName: event.data.userName,
@@ -410,7 +387,7 @@ const mergePlaceRow = (
   changed =
     setMissingValue(row, "quoteValidUntil", incoming.quoteValidUntil) || changed;
   if (incoming.marketBet !== undefined) {
-    changed = setMissingValue(row, "marketBet", parseMarketBet(incoming.marketBet)) || changed;
+    changed = setMissingValue(row, "marketBet", frozenPlacementTerms(incoming).marketBet) || changed;
   }
 
   const nextBetKind = mergeBetKind(row.betKind, incoming.betKind ?? fallbackBetKind);
@@ -451,7 +428,7 @@ const ensureBetDefaults = (bet: BetDocument) => {
   return changed;
 };
 
-const mergePlaceBet = (bet: BetDocument, event: IPlaceBetEvent) => {
+const mergePlaceBet = (bet: BetDocument, event: SportPlaceBetEvent) => {
   if (bet.status === BetStatus.CASH_BACK) return false;
   let changed = ensureBetDefaults(bet);
   const incomingBetKind = inferBetKind(event.data);
@@ -591,7 +568,7 @@ const resolvePendingSequence = (update: PendingBetUpdateDocument) => {
     return 0;
   }
 
-  const payload = update.payload as ISettleSlipRowEvent;
+  const payload = update.payload as SportSettleSlipRowEvent;
   return payload.data.settlementSequence ?? 0;
 };
 
@@ -688,7 +665,7 @@ const isDuplicateKeyError = (error: unknown): error is { code: number } =>
 
 const recordPlacementConflict = async (
   bet: BetDocument,
-  event: IPlaceBetEvent,
+  event: SportPlaceBetEvent,
   existingFingerprint: string,
   incomingFingerprint: string
 ) => {
@@ -727,7 +704,7 @@ const recordPlacementConflict = async (
 
 const classifyDuplicatePlaceBet = async (
   bet: BetDocument,
-  event: IPlaceBetEvent
+  event: SportPlaceBetEvent
 ): Promise<PlaceBetPersistenceOutcome> => {
   const incomingFingerprint = hashCanonicalPlacedBetPayload(
     buildCanonicalPlacedBetPayload(event)
@@ -751,7 +728,7 @@ const classifyDuplicatePlaceBet = async (
 };
 
 export const upsertPlaceBet = async (
-  event: IPlaceBetEvent
+  event: SportPlaceBetEvent
 ): Promise<PlaceBetPersistenceResult> => {
   const insertRecord = buildBetRecord(event);
   let inserted = false;
@@ -1023,6 +1000,29 @@ export const applySettleSlip = (
   event: ISettleSlipEvent
 ) => {
   if (bet.status === BetStatus.CASH_BACK) return false;
+  const { accounting, cashBack, result } = event.data;
+  let position: BetRecord["settledPosition"];
+  if (bet.rows.some(row => row.sport === "TENNIS")) {
+    const target = mapBetResultToStatus(result);
+    if (event.sender !== "resulting_settle_slip" || !target || event.data.slipId !== bet.slipId ||
+      (TERMINAL_BET_STATUSES.has(bet.status) && bet.status !== target)) throw new MarketValidationError("Conflicting tennis terminal settlement");
+    if (accounting !== undefined) assertBetAccountingEvidence(accounting);
+    if (accounting?.status === "COMPLETE") {
+      const last = accounting.movements[accounting.movements.length - 1];
+      if (!last || last.source !== "SETTLEMENT" || last.slipId !== bet.slipId || last.userId !== bet.userId ||
+        last.placementFingerprint !== bet.accountingPlacementFingerprint || last.originalStakeMinor !== nominalStakeMinor(bet.wager) ||
+        last.occurredAt !== event.data.occurredAt || last.remainingStakeMinor !== 0 ||
+        (target === BetStatus.LOSS && last.returnMinor !== 0) || (target === BetStatus.VOID && last.returnMinor !== last.closedStakeMinor) ||
+        (target === BetStatus.WIN && last.returnMinor < last.closedStakeMinor) ||
+        last.closedStakeMinor !== (cashBack?.settlementBasisStakeMinor ?? last.originalStakeMinor) ||
+        (cashBack && accounting.movements.slice(0, -1).reduce((sum, m) => sum + m.returnMinor, 0) !== cashBack.financial.cumulativeReturnMinor)) {
+        throw new MarketValidationError("Tennis return conflicts with the original placement or remaining principal");
+      }
+      if (bet.settledPosition && (bet.settledPosition.stakeMinor !== last.closedStakeMinor || bet.settledPosition.returnMinor !== last.returnMinor))
+        throw new MarketValidationError("Conflicting immutable tennis return");
+      if (!bet.settledPosition) position = { stakeMinor: last.closedStakeMinor, returnMinor: last.returnMinor };
+    }
+  }
   if (event.data.cashBack) {
     const evidence = event.data.cashBack;
     if (
@@ -1031,7 +1031,9 @@ export const applySettleSlip = (
       || ![BetStatus.WIN, BetStatus.LOSS, BetStatus.VOID].includes(evidence.financial.status)
       || evidence.financial.status !== mapBetResultToStatus(event.data.result)
     ) throw new Error("Invalid remaining-principal settlement evidence");
-    return applyCashBackFinancial(bet, evidence.financial);
+    const changed = applyCashBackFinancial(bet, evidence.financial);
+    if (position && bet.status === evidence.financial.status) { bet.settledPosition = position; return true; }
+    return changed;
   }
   if (bet.cashBackFinancial?.cumulativeClosedStakeMinor) {
     console.warn("bet_legacy_settlement_missing_remaining_basis");
@@ -1041,6 +1043,7 @@ export const applySettleSlip = (
   changed = updateBetKind(bet, event.data.betKind) || changed;
 
   const targetStatus = mapBetResultToStatus(event.data.result);
+  if (position) { bet.settledPosition = position; changed = true; }
   if (!targetStatus || !canAdvanceBetStatus(bet.status, targetStatus)) {
     return changed;
   }
@@ -1051,33 +1054,53 @@ export const applySettleSlip = (
 
 export const applySettleSlipRow = (
   bet: BetDocument,
-  event: ISettleSlipRowEvent
+  event: SportSettleSlipRowEvent
 ) => {
   if (bet.status === BetStatus.CASH_BACK) return false;
+  const data = event.data;
+  readEventSport(data.sport);
+  const row = bet.rows.find(candidate => candidate.id === data.slipRowId);
+  if (data.sport === "TENNIS") {
+    if (!row || event.sender !== "resulting_settle_slip_row" || data.slipId !== bet.slipId)
+      throw new MarketValidationError("Tennis settlement lacks its Resulting source or placed row");
+    assertTennisRowResult(row, data);
+    const status = mapRowResultToStatus(data.result);
+    if (!status) throw new MarketValidationError("Invalid tennis row result");
+    const winning = data.winningSelection ?? "";
+    if (TERMINAL_ROW_STATUSES.has(row.status)) {
+      if (row.status !== status || (row.winningSelection ?? "") !== winning || row.settlementReason !== data.settlementReason ||
+          row.settlementSequence !== data.settlementSequence) throw new MarketValidationError("Conflicting immutable tennis settlement");
+      return false;
+    }
+    if (!canAdvanceRowStatus(row.status, status)) return false;
+    row.status = status; row.winningSelection = winning;
+    row.settlementReason = data.settlementReason; row.settlementSequence = data.settlementSequence;
+    return true;
+  }
+  if (row?.sport === "TENNIS" || "outcomeKey" in data || "productType" in data || "quoteId" in data || "eventId" in data ||
+    (data.marketType != null && !Object.values(LiveMarketType).includes(data.marketType))) {
+    throw new MarketValidationError("Missing or conflicting tennis settlement discriminator");
+  }
   let changed = ensureBetDefaults(bet);
-  changed = updateBetKind(bet, event.data.betKind) || changed;
-
-  const row = bet.rows.find(
-    (candidate) => candidate.id === event.data.slipRowId
-  );
+  changed = updateBetKind(bet, data.betKind) || changed;
 
   if (!row) {
     return changed;
   }
 
   const currentBetKind = normalizeBetKind(bet.betKind);
-  const nextBetKind = mergeBetKind(row.betKind, event.data.betKind ?? currentBetKind);
+  const nextBetKind = mergeBetKind(row.betKind, data.betKind ?? currentBetKind);
   if (row.betKind !== nextBetKind) {
     row.betKind = nextBetKind;
     changed = true;
   }
 
-  changed = setDefinedValue(row, "marketId", event.data.marketId) || changed;
-  changed = setDefinedValue(row, "marketType", event.data.marketType) || changed;
+  changed = setDefinedValue(row, "marketId", data.marketId) || changed;
+  changed = setDefinedValue(row, "marketType", data.marketType) || changed;
   changed =
-    setDefinedValue(row, "marketVersion", event.data.marketVersion) || changed;
+    setDefinedValue(row, "marketVersion", data.marketVersion) || changed;
 
-  const targetStatus = mapRowResultToStatus(event.data.result);
+  const targetStatus = mapRowResultToStatus(data.result);
   if (
     targetStatus &&
     TERMINAL_ROW_STATUSES.has(row.status) &&
@@ -1087,14 +1110,14 @@ export const applySettleSlipRow = (
   }
 
   changed =
-    setDefinedValue(row, "winningSelection", event.data.winningSelection) ||
+    setDefinedValue(row, "winningSelection", data.winningSelection) ||
     changed;
-  changed = setDefinedValue(row, "winningSide", event.data.winningSide) || changed;
+  changed = setDefinedValue(row, "winningSide", data.winningSide) || changed;
   changed =
-    setDefinedValue(row, "settlementReason", event.data.settlementReason) ||
+    setDefinedValue(row, "settlementReason", data.settlementReason) ||
     changed;
   changed =
-    setDefinedValue(row, "settlementSequence", event.data.settlementSequence) ||
+    setDefinedValue(row, "settlementSequence", data.settlementSequence) ||
     changed;
 
   if (targetStatus && canAdvanceRowStatus(row.status, targetStatus)) {
@@ -1161,7 +1184,7 @@ export const applyPendingBetUpdatesToBet = async (
           changed =
             applySettleSlipRow(
               currentBet,
-              pendingUpdate.payload as ISettleSlipRowEvent
+              pendingUpdate.payload as SportSettleSlipRowEvent
             ) || changed;
           break;
         case PendingBetUpdateKind.SETTLE_SLIP:

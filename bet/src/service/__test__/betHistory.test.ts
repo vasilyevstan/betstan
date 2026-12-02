@@ -15,6 +15,10 @@ import {
   SlipRowStatus,
   TeamSide,
   MarketBet,
+  SportPlaceBetEvent,
+  ITennisSettleSlipRowEvent, TennisProductType, tennisProductId,
+  TennisLiveMarketType,
+  tennisLiveMarketId,
   messengerWrapper,
 } from "@betstan/common";
 import { Bet } from "../../model/Bet";
@@ -37,6 +41,7 @@ import {
   loadOwnedPendingBetUpdates,
   sanitizePendingBetUpdateError,
   upsertPlaceBet,
+  parkPendingBetUpdate,
 } from "../betHistory";
 
 type PlaceBetEventData = IPlaceBetEvent["data"] & {
@@ -140,6 +145,90 @@ const buildBet = (overrides: Record<string, unknown> = {}) =>
     ],
     ...overrides,
   });
+
+it("preserves the tennis occurrence and both player names in archived history and duplicate identity", async () => {
+  const base = buildPlaceEvent();
+  const original = base.data.rows[0];
+  const marketType = TennisLiveMarketType.NEXT_OUT;
+  const placement = (occurrence: number): SportPlaceBetEvent => {
+    const target = { kind: "OUT" as const, occurrence };
+    const marketId = tennisLiveMarketId(original.eventId, marketType, target);
+    return { ...base, data: { ...base.data, betKind: BetKind.LIVE, rows: [{
+      ...original, sport: "TENNIS", betKind: BetKind.LIVE, home: "Player A", away: "Player B",
+      eventName: "Player A - Player B", oddsName: "Player B", productName: "Next Out",
+      marketType, marketId, marketVersion: 1, quoteVersion: 7, target, targetLabel: `Rally out ${occurrence}`,
+      outcomeKey: "AWAY", selectionId: `${marketId}:1:AWAY`, quoteValidUntil: "2025-01-01T12:01:07.000Z",
+      marketBet: undefined,
+    }] } };
+  };
+  expect((await upsertPlaceBet(placement(4))).outcome).toBe("inserted");
+  expect((await upsertPlaceBet(placement(4))).outcome).toBe("exact_duplicate");
+  expect((await upsertPlaceBet(placement(5))).outcome).toBe("conflicting_duplicate");
+  const saved = await Bet.findOne({ slipId: base.data.slipId });
+  expect(saved?.toJSON().rows[0]).toMatchObject({
+    sport: "TENNIS", home: "Player A", away: "Player B", oddsName: "Player B", marketType,
+    outcomeKey: "AWAY", targetLabel: "Rally out 4", target: { kind: "OUT", occurrence: 4 },
+  });
+  const stripped = JSON.parse(JSON.stringify(placement(4)));
+  delete stripped.data.rows[0].sport;
+  await expect(upsertPlaceBet(stripped)).rejects.toThrow("explicit sport");
+});
+
+describe("tennis settlement history", () => {
+  it("replays an early tennis row from the stored envelope and refuses a different occurrence or terminal metadata without mutating history", async () => {
+    const legacy = buildPlaceEvent(), original = legacy.data.rows[0];
+    const type = TennisLiveMarketType.NEXT_OUT, target = { kind: "OUT" as const, occurrence: 4 };
+    const marketId = tennisLiveMarketId(original.eventId, type, target), winner = `${marketId}:1:HOME`, pick = `${marketId}:1:AWAY`;
+    const placed: SportPlaceBetEvent = { ...legacy, data: { ...legacy.data, betKind: BetKind.LIVE, rows: [{
+      ...original, productId: marketId, oddsId: pick, marketId, marketType: type, target, targetLabel: "Rally out 4",
+      sport: "TENNIS", betKind: BetKind.LIVE, home: "One", away: "Two", marketBet: undefined, outcomeKey: "AWAY", selectionId: pick,
+      marketVersion: 1, quoteVersion: 7, quoteValidUntil: "2025-01-01T12:01:07.000Z",
+    }] } };
+    const settle: ITennisSettleSlipRowEvent = { sender: "resulting_settle_slip_row", data: {
+      sport: "TENNIS", slipId: placed.data.slipId, slipRowId: original.id, eventId: original.eventId, productId: marketId, oddsId: pick,
+      betKind: BetKind.LIVE, marketId, marketType: type, marketVersion: 1, outcomeKey: "AWAY", winningSelection: winner,
+      result: ResultingStatus.ROW_LOSS, settlementSequence: 11, settlementReason: "TENNIS_DECIDED",
+    } };
+    await parkPendingBetUpdate(PendingBetUpdateKind.SETTLE_SLIP_ROW, settle);
+    const { bet: saved } = await upsertPlaceBet(placed);
+    await applyPendingBetUpdatesToBet(saved, await PendingBetUpdate.find({ slipId: saved.slipId }));
+    const current = (await Bet.findById(saved._id))!;
+    expect(current.rows[0]).toMatchObject({ status: SlipRowStatus.LOSS, winningSelection: winner, selectionId: pick });
+    expect(applySettleSlipRow(current, settle)).toBe(false);
+    expect(() => applySettleSlipRow(current, { ...settle, data: { ...settle.data, marketVersion: 2 } })).toThrow("another occurrence");
+    expect(() => applySettleSlipRow(current, { ...settle, data: { ...settle.data, settlementSequence: 12 } })).toThrow("immutable");
+    expect(() => applySettleSlipRow(current, { data: { slipId: saved.slipId, slipRowId: original.id, result: ResultingStatus.ROW_WIN } })).toThrow("discriminator");
+    expect(current.isModified()).toBe(false);
+  });
+
+  it("retains the exact settlement return after partial cash back and rejects attribution to another placement", async () => {
+    const base = buildPlaceEvent({ data: { wager: 10 } }), r = base.data.rows[0];
+    const productType = TennisProductType.MATCH_WINNER, productId = tennisProductId(r.eventId, productType);
+    const placed: SportPlaceBetEvent = { ...base, data: { ...base.data, rows: [{ ...r, marketBet: undefined, sport: "TENNIS",
+      betKind: BetKind.PRE_MATCH, productType, productId, oddsId: `${productId}_HOME`, outcomeKey: "HOME", oddsValue: 2, home: "One", away: "Two" }] } };
+    const { bet } = await upsertPlaceBet(placed);
+    const time = "2025-01-02T15:00:00.000Z";
+    const shared = { schemaVersion: 1 as const, slipId: bet.slipId, userId: bet.userId, originalStakeMinor: 1000, occurredAt: time,
+      placementFingerprint: bet.accountingPlacementFingerprint! };
+    const partial = { ...shared, source: "CASH_BACK" as const, movementId: "portion", revision: 1, closedStakeMinor: 400, remainingStakeMinor: 600, returnMinor: 200 };
+    const settled = { ...shared, source: "SETTLEMENT" as const, movementId: "settled", revision: 2, closedStakeMinor: 600, remainingStakeMinor: 0, returnMinor: 1200 };
+    const event: ISettleSlipEvent = { sender: "resulting_settle_slip", data: { slipId: bet.slipId, occurredAt: time, result: ResultingStatus.BET_WIN,
+      accounting: { schemaVersion: 1, status: "COMPLETE", movements: [partial, settled] },
+      cashBack: { settlementId: "terminal", occurredAt: time, settlementBasisStakeMinor: 600, financial: { revision: 3, status: BetStatus.WIN,
+        originalStakeMinor: 1000, remainingStakeMinor: 600, cumulativeClosedStakeMinor: 400, cumulativeReturnMinor: 200 } } } };
+    expect(() => applySettleSlip(bet, { ...event, data: { ...event.data, accounting: { schemaVersion: 1, status: "COMPLETE",
+      movements: [partial, settled].map(m => ({ ...m, placementFingerprint: "different" })) } } })).toThrow("original placement");
+    expect(bet.settledPosition).toBeUndefined();
+    expect(applySettleSlip(bet, event)).toBe(true);
+    await bet.save();
+    const stored = (await Bet.findById(bet._id))!;
+    expect(stored.toJSON()).toMatchObject({ status: BetStatus.WIN, settledPosition: { stakeMinor: 600, returnMinor: 1200 } });
+    expect(stored.toJSON()).not.toHaveProperty("accountingPlacementFingerprint");
+    expect(applySettleSlip(stored, event)).toBe(false);
+    expect(() => applySettleSlip(stored, { ...event, data: { ...event.data, accounting: { schemaVersion: 1, status: "COMPLETE",
+      movements: [partial, { ...settled, returnMinor: 2000 }] } } })).toThrow("immutable");
+  });
+});
 
 const buildModerationEvent = (
   overrides: Partial<IModerationResultEvent["data"]> = {}

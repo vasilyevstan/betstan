@@ -3,19 +3,24 @@ import { createHash } from "crypto";
 import {
   bindMarketParameters, EventStatus, EventVisibility, marketKey, marketObject, marketRevision, MarketValidationError,
   messengerWrapper, parseEventMarketConfiguration, parseManualMarketDecision, parseMarketDefinition,
-  parseMarketPricingInstruction,
+  parseMarketPricingInstruction, parseTennisManualMarketDecision, parseTennisMarketConfiguration, parseTennisMarketDefinition,
 } from "@betstan/common";
 import { Event } from "../model/Event";
 import { EventMarket, publicEventMarket } from "../model/EventMarket";
 import { MarketTemplate, publicMarketTemplate } from "../model/MarketTemplate";
 import { cashBackAuthorityWritable } from "../service/CashBackSourceService";
 import { marketStarters } from "../service/MarketStarters";
+import { tennisMarketStarters } from "../service/TennisMarketStarters";
 import { parseMarketLayout } from "../service/MarketLayout";
 import { getBackofficePublicationService } from "../service/BackofficePublicationService";
 
 const router = express.Router();
 const writingEnabled = () => process.env.EXTENSIBLE_MARKETS_ENABLED === "true";
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const parseDefinition = (raw: unknown) =>
+  raw && typeof raw === "object" && "schemaVersion" in raw && raw.schemaVersion === 2
+    ? parseTennisMarketDefinition(raw) : parseMarketDefinition(raw);
+const fixtureSport = (version: 1 | 2) => version === 2 ? { sport: "TENNIS" } : { sport: { $in: [null, "FOOTBALL"] } };
 const nextRevision = (value: unknown) => {
   const revision = marketRevision(value);
   if (revision === Number.MAX_SAFE_INTEGER) throw new MarketValidationError("Revision is exhausted");
@@ -31,19 +36,23 @@ const requireWriting: RequestHandler = (_req, res, next) => {
   next();
 };
 
-router.get("/api/backoffice/market-templates", run(async (_req, res) => {
-  const templates = await MarketTemplate.find().sort({ templateId: 1 }).lean();
-  res.send({ enabled: writingEnabled(), templates: templates.map(publicMarketTemplate), starters: marketStarters });
+router.get("/api/backoffice/market-templates", run(async (req, res) => {
+  const sport = req.query.sport ?? "FOOTBALL";
+  if (sport !== "FOOTBALL" && sport !== "TENNIS" && sport !== "ALL") throw new MarketValidationError("Unsupported template sport");
+  const versions = sport === "ALL" ? [1, 2] : [sport === "TENNIS" ? 2 : 1];
+  const templates = await MarketTemplate.find({ "versions.0.definition.schemaVersion": { $in: versions } }).sort({ templateId: 1 }).lean();
+  res.send({ enabled: writingEnabled(), templates: templates.map(publicMarketTemplate),
+    starters: sport === "ALL" ? [] : sport === "TENNIS" ? tennisMarketStarters : marketStarters });
 }));
 
 router.post("/api/backoffice/market-templates", requireWriting, run(async (req, res) => {
   const body = marketObject(req.body, ["requestId", "definition", "starterId", "layout"], "Template creation");
   const requestId = marketKey(body.requestId, "Request id");
-  const starter = body.starterId === undefined ? undefined : marketStarters.find(item => item.id === body.starterId);
+  const starter = body.starterId === undefined ? undefined : [...marketStarters, ...tennisMarketStarters].find(item => item.id === body.starterId);
   if (body.starterId !== undefined && !starter) throw new MarketValidationError("Unknown starter template");
-  const definition = parseMarketDefinition(starter?.definition ?? body.definition);
+  const definition = parseDefinition(starter?.definition ?? body.definition);
   const layout = body.layout === undefined ? undefined : parseMarketLayout(body.layout, definition);
-  const templateId = hash(["template", requestId]).slice(0, 32);
+  const templateId = hash([definition.schemaVersion === 2 ? "tennis-template" : "template", requestId]).slice(0, 32);
   const fingerprint = hash(layout ? { definition, layout } : definition);
   try {
     const template = await MarketTemplate.create({
@@ -80,7 +89,8 @@ router.put("/api/backoffice/market-templates/:templateId", requireWriting, run(a
     res.send(publicMarketTemplate(updated.toObject())); return;
   }
   if (current.archived) { res.status(409).send({ message: "Restore the template before adding a version" }); return; }
-  const definition = parseMarketDefinition(body.definition);
+  const definition = parseDefinition(body.definition);
+  if (definition.schemaVersion !== current.versions[0].definition.schemaVersion) throw new MarketValidationError("Template sport cannot change");
   const layout = body.layout === undefined ? undefined : parseMarketLayout(body.layout, definition);
   const version = nextRevision(current.versions[current.versions.length - 1].version);
   const updated = await MarketTemplate.findOneAndUpdate({ templateId, revision, archived: false }, {
@@ -108,7 +118,7 @@ router.get("/api/backoffice/events/:eventId/markets", run(async (req, res) => {
   if (!event) { res.status(404).send({ message: "Event not found" }); return; }
   res.send({
     enabled: writingEnabled(),
-    event: { eventId: event.eventId, name: event.name, time: event.time, status: event.status, visibility: event.visibility },
+    event: { eventId: event.eventId, name: event.name, time: event.time, status: event.status, visibility: event.visibility, sport: event.sport ?? "FOOTBALL" },
     markets: (event.customMarkets ?? []).map(publicEventMarket),
   });
 }));
@@ -149,7 +159,7 @@ router.post("/api/backoffice/events/:eventId/markets", requireWriting, run(async
   const template = source?.versions.find(item => item.version === version);
   if (!template) { res.status(404).send({ message: "Published template version not found or template archived" }); return; }
   const layout = source?.layouts?.[version];
-  const definition = parseMarketDefinition(template.definition);
+  const definition = parseDefinition(template.definition);
   const parameters = bindMarketParameters(definition, body.parameters);
   const pricing = body.pricing === undefined
     ? (definition.settlementMode === "FINAL_SCORE" ? parseMarketPricingInstruction(definition, { method: "SCORE_MODEL" }) : undefined)
@@ -162,7 +172,7 @@ router.post("/api/backoffice/events/:eventId/markets", requireWriting, run(async
     ...(layout ? { layout: parseMarketLayout(layout, definition) } : {}),
   };
   const event = await Event.findOneAndUpdate({
-    eventId, status: { $ne: EventStatus.RESULTED }, newEventPublicationPending: { $ne: true },
+    eventId, ...fixtureSport(definition.schemaVersion), status: { $ne: EventStatus.RESULTED }, newEventPublicationPending: { $ne: true },
     "customMarkets.marketId": { $ne: marketId }, $and: [cashBackAuthorityWritable],
     $expr: { $gt: [{ $convert: { input: "$time", to: "date", onError: null, onNull: null } }, "$$NOW"] },
   }, { $push: { customMarkets: market }, $inc: { cashBackAuthorityRevision: 1 }, $currentDate: { cashBackAuthorityAt: true } }, { new: true })
@@ -186,7 +196,7 @@ router.put("/api/backoffice/events/:eventId/markets/:marketId", requireWriting, 
   if (!current || current.status === "PUBLISHING" || current.decision) {
     res.status(409).send({ message: "Market changed, is still publishing, or is already settled" }); return;
   }
-  const definition = parseMarketDefinition(current.template.definition);
+  const definition = parseDefinition(current.template.definition);
   const parameters = body.parameters === undefined ? current.parameters : bindMarketParameters(definition, body.parameters);
   if (current.configuration && JSON.stringify(parameters) !== JSON.stringify(current.parameters)) {
     throw new MarketValidationError("Published rules and parameters are immutable; create a replacement market");
@@ -199,14 +209,16 @@ router.put("/api/backoffice/events/:eventId/markets/:marketId", requireWriting, 
     status: body.publish ? "PUBLISHING" : "DRAFT", configuredAt: new Date().toISOString(),
   };
   if (body.publish) {
-    updated.configuration = parseEventMarketConfiguration({
-      schemaVersion: 1, marketId, eventId, revision: updatedRevision, rulesRevision: updated.rulesRevision,
+    const parse = definition.schemaVersion === 2 ? parseTennisMarketConfiguration : parseEventMarketConfiguration;
+    updated.configuration = parse({
+      schemaVersion: definition.schemaVersion, ...(definition.schemaVersion === 2 ? { sport: "TENNIS" } : {}),
+      marketId, eventId, revision: updatedRevision, rulesRevision: updated.rulesRevision,
       template: updated.template, parameters, pricing, availability, configuredAt: updated.configuredAt,
     });
     updated.publicationPending = true;
   }
   const event = await Event.findOneAndUpdate({
-    eventId, status: { $ne: EventStatus.RESULTED },
+    eventId, ...fixtureSport(definition.schemaVersion), status: { $ne: EventStatus.RESULTED },
     customMarkets: { $elemMatch: { marketId, revision, status: { $ne: "PUBLISHING" }, decision: { $exists: false } } },
     $and: [cashBackAuthorityWritable],
     $expr: { $gt: [{ $convert: { input: "$time", to: "date", onError: null, onNull: null } }, "$$NOW"] },
@@ -224,26 +236,44 @@ router.post("/api/backoffice/events/:eventId/markets/:marketId/result", run(asyn
   const requestId = marketKey(body.requestId, "Request id");
   const source = await Event.findOne({ eventId }).select("+customMarkets").lean();
   const current = source?.customMarkets?.find(item => item.marketId === marketId);
-  if (!current?.publishedConfiguration) { res.status(409).send({ message: "Market has not been published" }); return; }
-  const decision = parseManualMarketDecision({
+  if (!current) { res.status(404).send({ message: "Market not found" }); return; }
+  if (!current.publishedConfiguration) { res.status(409).send({ message: "Market has not been published" }); return; }
+  const parseDecision = current.template.definition.schemaVersion === 2 ? parseTennisManualMarketDecision : parseManualMarketDecision;
+  let decision = parseDecision({
     schemaVersion: 1, decisionId: hash([eventId, marketId, requestId]).slice(0, 32),
     eventId, marketId, rulesRevision: current.rulesRevision, reviewedRevision: revision,
     decidedAt: current.decision?.decidedAt ?? new Date().toISOString(),
     result: body.result, winningOutcomeKeys: body.winningOutcomeKeys,
   }, current.template.definition);
   if (current.decision) {
-    if (JSON.stringify(parseManualMarketDecision(current.decision, current.template.definition)) !== JSON.stringify(decision)) {
+    if (JSON.stringify(parseDecision(current.decision, current.template.definition)) !== JSON.stringify(decision)) {
       res.status(409).send({ message: "Market already has a different immutable decision" }); return;
     }
   } else {
     const event = await Event.findOneAndUpdate({
-      eventId, $and: [cashBackAuthorityWritable],
+      eventId, ...fixtureSport(current.template.definition.schemaVersion), $and: [cashBackAuthorityWritable],
+      ...(current.template.definition.schemaVersion === 2 ? {
+        status: EventStatus.RESULTED, tennisResult: { $type: "object" },
+        $expr: { $let: {
+          vars: { kickoff: { $convert: { input: "$time", to: "date", onError: null, onNull: null } } },
+          in: { $and: [{ $ne: ["$$kickoff", null] }, { $lte: ["$$kickoff", "$$NOW"] }, { $lte: ["$$kickoff", new Date(decision.decidedAt)] }] },
+        } },
+      } : {}),
       customMarkets: { $elemMatch: { marketId, revision, decision: { $exists: false } } },
     }, {
       $set: { "customMarkets.$.decision": decision, "customMarkets.$.resultPublicationPending": true },
       $inc: { cashBackAuthorityRevision: 1 }, $currentDate: { cashBackAuthorityAt: true },
     });
-    if (!event) { res.status(409).send({ message: "Market changed or event is reserved; review it again" }); return; }
+    if (!event) {
+      // Another request may have committed the same decision with its own immutable domain time.
+      const winner = (await Event.findOne({ eventId }).select("+customMarkets").lean())
+        ?.customMarkets?.find(item => item.marketId === marketId)?.decision;
+      if (!winner || JSON.stringify(parseDecision(winner, current.template.definition)) !==
+        JSON.stringify({ ...decision, decidedAt: winner.decidedAt })) {
+        res.status(409).send({ message: "Market changed, is reserved, or is awaiting match closure; review it again" }); return;
+      }
+      decision = winner;
+    }
   }
   await getBackofficePublicationService(messengerWrapper.connection).publishMarketsNow(eventId);
   const latest = await Event.findOne({ eventId }).select("+customMarkets").lean();

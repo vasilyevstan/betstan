@@ -2,10 +2,17 @@ import {
   BetKind,
   BetStatus,
   CashBackFinancialSnapshot,
+  EventSport,
   LiveMarketStatus,
   ModerationDeclineReason,
   MarketBet,
   SlipRowStatus,
+  TennisLiveMarketType,
+  TennisMarketBet,
+  TennisMarketTarget,
+  TennisOutcome,
+  TennisProductType,
+  TennisSettlementReason,
 } from "@betstan/common";
 import { HydratedDocument, Schema, model } from "mongoose";
 import {
@@ -16,7 +23,14 @@ import {
 
 export interface BetRowRecord {
   reasonCodes?: string[];
-  marketBet?: MarketBet;
+  marketBet?: MarketBet | TennisMarketBet;
+  sport?: EventSport;
+  home?: string;
+  away?: string;
+  productType?: TennisProductType;
+  outcomeKey?: TennisOutcome;
+  target?: TennisMarketTarget;
+  targetLabel?: string;
   id: string;
   eventId: string;
   eventName: string;
@@ -31,7 +45,7 @@ export interface BetRowRecord {
   eventTime?: string;
   betKind?: BetKind;
   marketId?: string;
-  marketType?: LiveMarketType;
+  marketType?: LiveMarketType | TennisLiveMarketType;
   marketVersion?: number;
   quoteVersion?: number;
   selectionId?: string;
@@ -39,7 +53,7 @@ export interface BetRowRecord {
   selectedAt?: string;
   quoteValidUntil?: string;
   winningSide?: TeamSide;
-  settlementReason?: LiveSettlementReason;
+  settlementReason?: LiveSettlementReason | TennisSettlementReason;
   settlementSequence?: number;
   declineReason?: ModerationDeclineReason;
   marketStatus?: LiveMarketStatus;
@@ -58,6 +72,8 @@ export interface BetRecord {
   declineReason?: ModerationDeclineReason;
   rows: BetRowRecord[];
   cashBackFinancial?: CashBackFinancialSnapshot;
+  accountingPlacementFingerprint?: string;
+  settledPosition?: { stakeMinor: number; returnMinor: number };
 }
 
 export type BetDocument = HydratedDocument<BetRecord>;
@@ -69,6 +85,13 @@ type SerializedBet = Partial<BetRecord> & {
 const betRowSchema = new Schema<BetRowRecord>({
   reasonCodes: { type: [String], default: undefined },
   marketBet: { type: Schema.Types.Mixed },
+  sport: { type: String, enum: ["FOOTBALL", "TENNIS"] },
+  home: String,
+  away: String,
+  productType: { type: String, enum: Object.values(TennisProductType) },
+  outcomeKey: String,
+  target: { type: Schema.Types.Mixed },
+  targetLabel: String,
   eventId: {
     type: String,
     required: true,
@@ -133,7 +156,7 @@ const betRowSchema = new Schema<BetRowRecord>({
   marketType: {
     type: String,
     required: false,
-    enum: Object.values(LiveMarketType),
+    enum: [...Object.values(LiveMarketType), ...Object.values(TennisLiveMarketType)],
   },
   marketVersion: {
     type: Number,
@@ -168,7 +191,7 @@ const betRowSchema = new Schema<BetRowRecord>({
   settlementReason: {
     type: String,
     required: false,
-    enum: Object.values(LiveSettlementReason),
+    enum: [...Object.values(LiveSettlementReason), "TENNIS_DECIDED", "TENNIS_NO_OCCURRENCE", "TENNIS_MANUAL_UNPROVED"],
   },
   settlementSequence: {
     type: Number,
@@ -193,6 +216,11 @@ const betRowSchema = new Schema<BetRowRecord>({
 const betSchema = new Schema<BetRecord>(
   {
     reasonCodes: { type: [String], default: undefined },
+    accountingPlacementFingerprint: { type: String, immutable: true },
+    settledPosition: {
+      type: new Schema({ stakeMinor: { type: Number, required: true }, returnMinor: { type: Number, required: true } }, { _id: false }),
+      required: false,
+    },
     cashBackFinancial: {
       type: new Schema<CashBackFinancialSnapshot>({
         revision: { type: Number, required: true },
@@ -265,6 +293,7 @@ const normalizeSerializedBet = (record: SerializedBet) => {
 
 betSchema.set("toJSON", {
   transform: (_doc, ret) => {
+    delete ret.accountingPlacementFingerprint;
     normalizeSerializedBet(ret as SerializedBet);
     return ret;
   },

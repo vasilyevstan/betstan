@@ -206,12 +206,20 @@ sequenceDiagram
 
 The scheduler maintains a configurable pool of future start slots. Slot
 identity is deterministic, so retries do not create a second logical event.
-For a newly inserted slot, two independently generated Faker city names become
+For a newly inserted football slot, two independently generated Faker city names become
 the home and away teams. `EventTemplate` then builds the public event name,
 start time, and pre-match products once.
 
 Publication uses persisted claim and confirmation state. If a publish attempt
 fails, the stored event remains eligible for replay rather than disappearing.
+
+With tennis creation enabled, the default nine scheduled fixtures are shared
+between football and tennis, not nine of each. After the existing football
+horizon, pairs can start together; a singleton alternates sport across cycles.
+The pre-match shelf alternates football and tennis while both are available,
+keeps start-time order within each sport and shows all remaining fixtures.
+Manually created fixtures are additional. Turning off new tennis creation
+does not convert or cancel matches that were already issued.
 
 ### Event projection retention
 
@@ -227,6 +235,31 @@ cleanup. This policy applies to the Event read-model database only. Other
 services retain their own data according to their domain responsibilities.
 
 ### Backoffice-created events
+
+Choose **Football** or **Tennis** in public Backoffice. Football is the legacy
+default. Tennis requires two different players and uses the same visibility,
+live and cash-back controls. A tennis card offers **Who will win?**, **Correct
+score (sets)** and **Opening game winner**. The first-listed player's score is
+shown first: `2–1` means that player wins two sets to one, not two games to one.
+
+Gamecenter simulates best-of-three singles with advantage games and a
+seven-point, win-by-two tiebreak at 6–6. Its live slot lasts up to ten minutes;
+a match can finish sooner. The scoreboard shows sets, games, points and the
+server. Predefined live markets cover match winner, correct set score,
+current set, current and next game, next point, next rally out and deuce.
+**Next out** grades the player who hits the ball out; a double fault does not
+count. **Deuce** grades the first 40–40 in the specified ordinary game; there
+is no deuce market in a tiebreak. An unresolved occurrence that never takes
+place is void, not a losing pick.
+
+To enter a tennis result, review the confirmed score and submit completed sets,
+including tiebreak points for a 7–6 set. The form shows pending, accepted,
+stale or rejected separately from the recorded final. Gamecenter cannot accept
+a result before the start or one that contradicts confirmed play. With a
+manual finish, markets grade on what the final and confirmed play establish;
+unproved point, game or opening-game outcomes are void. My Bets keeps the
+frozen selection, actual winner when known and recorded return even after the
+event leaves the catalogue.
 
 The Backoffice form accepts bounded home-team and away-team inputs. The server
 schedules the event 15 minutes after creation, normalizes the team names,
@@ -302,6 +335,13 @@ visibility button on each compact Backoffice event opens
 `/backoffice/events/:eventId/markets`, where the operator only picks which
 templates the event offers; it does not expand the score controls. Authoring
 remains public, consistent with the existing Backoffice.
+Choose a sport in the designer. Tennis templates are separate from football,
+including when their labels match. Tennis starters cover winner, exact set
+score, sets won by either player, total sets, opening game and manual results.
+Only templates for the fixture's sport can be attached. Same-match pre-match
+Builders use one joint model price; manually graded and operator-priced picks
+are singles. There is no live template authoring or same-match live Builder
+for either sport.
 `EXTENSIBLE_MARKETS_ENABLED` is on in the deployed Backoffice, Event, Slip and
 Moderation manifests.
 

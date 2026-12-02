@@ -751,6 +751,20 @@ describe('sections, history and all-events switches', () => {
     return { data: { revision: policy.revision, requestId: data.requestId, defaultsVersion: 1, rules: [...policy.rules] } };
   });
 
+  it('lets risk block a tennis template without blocking its same-name football counterpart', async () => {
+    const policy = snapshot(), tennisId = 'c'.repeat(32);
+    const tennis = { ...templates.templates[0], sport: 'TENNIS', templateId: tennisId };
+    axios.get.mockImplementation(async (url, options) => ({ data: url === '/api/backoffice/market-templates'
+      ? { ...templates, templates: options?.params?.sport === 'ALL' ? [templates.templates[0], tennis] : [templates.templates[0]] }
+      : policy }));
+    policyWrites(policy);
+    mount(); await openTab('Markets');
+    const pre = screen.getByRole('region', { name: 'Pre-match' });
+    const tennisMarkets = within(pre).getByRole('heading', { name: 'Tennis' }).nextElementSibling;
+    fireEvent.click(within(tennisMarkets).getByRole('button', { name: /Total goals/ }));
+    await waitFor(() => expect(axios.request.mock.calls[0][0].data.rule.scope.templateIds).toEqual([tennisId]));
+  });
+
   it('keeps keyboard navigation, rule input and its original revision across workspaces', async () => {
     mount(); await selectRule(); editLimit('2100');
     const tabs = screen.getAllByRole('tab');

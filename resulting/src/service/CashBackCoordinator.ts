@@ -3,15 +3,16 @@ import { isDeepStrictEqual } from "util";
 import {
   APublisher, BetKind, BetStatus, CashBackFinancialSnapshot, CashBackOperationIdentity,
   CashBackQuote, CashBackQuoteEvidence, CashBackReceipt, CashBackSelectionQuote,
-  CashBackSourceReply, CashBackSourceRequest, CashBackSourceReserveRequest,
+  CashBackAcceptedSelection, CashBackSourceReply, CashBackSourceReserveRequest,
   CashBackSourceSnapshot, CashBackSourceSnapshotRequest, CashBackUnavailableReason,
   IAmqpConnection, ICashBackOutcomeEvent, ICashBackRequestEvent,
-  ICashBackSourceReplyEvent, ICashBackSourceRequestEvent, QueueNames, ResultingStatus,
+  ICashBackSourceRequestEvent, QueueNames, ResultingStatus, EventSport, EventStatus, LiveMarketStatus,
 } from "@betstan/common";
 import { Bet, BetArchive } from "../model/Bet";
 import { CashBackOperation, CashBackOperationRecord, CashBackPending } from "../model/CashBackOperation";
-import FinalScoreLedger from "../model/FinalScoreLedger";
+import FinalScoreLedger, { TennisFinalLedger } from "../model/FinalScoreLedger";
 import LiveSettlementLedger from "../model/LiveSettlementLedger";
+import { ManualMarketLedger } from "../model/ManualMarketLedger";
 import {
   CashBackBet, cashBackAtOrAfterDeadline, cashBackBeforeDeadline, cashBackHash,
   mongoDecisionTime, publicBetStatus, rejectionReceiptExpression,
@@ -23,11 +24,11 @@ import { archiveBet } from "./resulting";
 import { cashBackAccountingFields } from "./betAccounting";
 import { retainAccountingHistory } from "./accountingHistory";
 
-class SourcePublisher extends APublisher<ICashBackSourceRequestEvent> {
+class SourcePublisher extends APublisher<ICashBackSourceRequestEvent<EventSport>> {
   queue = QueueNames.CASH_BACK_SOURCE_REQUEST;
   serviceName = "resulting_cash_back_source";
 }
-class OutcomePublisher extends APublisher<ICashBackOutcomeEvent> {
+class OutcomePublisher extends APublisher<ICashBackOutcomeEvent<EventSport>> {
   queue = QueueNames.CASH_BACK_OUTCOME;
   serviceName = "resulting_cash_back_outcome";
 }
@@ -55,7 +56,8 @@ const now = async (): Promise<Date> => {
 };
 
 const financialSnapshot = (bet: CashBackBet): CashBackFinancialSnapshot => {
-  if (bet.cashBackUnavailableReason === "MARKET_BET_UNSUPPORTED" || bet.rows.some(row => row.marketBet !== undefined)) {
+  if (bet.cashBackUnavailableReason === "MARKET_BET_UNSUPPORTED" || bet.rows.some(row => row.marketBet !== undefined &&
+    (row.sport !== "TENNIS" || row.betKind !== BetKind.PRE_MATCH || row.marketBet?.schemaVersion !== 2))) {
     throw new CashBackUnavailable("MARKET_BET_UNSUPPORTED");
   }
   const stored = bet.cashBackFinancial;
@@ -78,6 +80,21 @@ const financialSnapshot = (bet: CashBackBet): CashBackFinancialSnapshot => {
   return financial;
 };
 
+function sameOriginalRow(row: CashBackBet["rows"][number], selection?: CashBackAcceptedSelection<EventSport>) {
+  if (!selection || (row.sport ?? "FOOTBALL") !== (selection.sport ?? "FOOTBALL") ||
+    selection.eventId !== row.eventId || selection.productId !== row.productId || selection.oddsId !== row.oddsId ||
+    selection.betKind !== row.betKind || selection.acceptedOdds !== String(row.oddsValue)) return false;
+  if (selection.betKind === BetKind.LIVE) {
+    return selection.selectionId === row.selectionId && selection.marketId === row.marketId &&
+      selection.marketType === row.marketType && selection.marketVersion === row.marketVersion &&
+      (selection.sport !== "TENNIS" || (selection.outcomeKey === row.outcomeKey && isDeepStrictEqual(row.target, selection.target)));
+  }
+  if (selection.sport !== "TENNIS") return row.marketBet === undefined;
+  if (selection.exposure?.kind === "QUOTED") return isDeepStrictEqual(selection.exposure.marketBet, row.marketBet);
+  return selection.exposure?.kind === "NATIVE" && row.marketBet === undefined &&
+    selection.exposure.productType === row.productType && selection.exposure.outcomeKey === row.outcomeKey;
+}
+
 const assertEligible = (bet: CashBackBet | null, operation: CashBackOperationIdentity): CashBackBet => {
   if (
     !bet || bet.userId !== operation.userId || bet.betKind !== operation.betKind
@@ -92,6 +109,16 @@ const assertEligible = (bet: CashBackBet | null, operation: CashBackOperationIde
     || bet.rows.length !== bet.cashBackOriginalManifest.selections.length
     || bet.rows.some(row => row.result !== ResultingStatus.ROW_NO_RESULT || row.pendingRemoval)
   ) throw new CashBackUnavailable("SELECTION_RESOLVED");
+  // Never send a tennis row down the predecessor's static football price path,
+  // even when an incomplete historical manifest happens to have the same size.
+  const selections = bet.cashBackOriginalManifest.selections;
+  if (bet.rows.some(r => r.sport === "TENNIS") || selections.some(s => s.sport === "TENNIS")) {
+    const byId = new Map(selections.map(s => [s.slipRowId, s] as const));
+    if (cashBackHash(selections) !== bet.cashBackOriginalManifest.fingerprint || byId.size !== selections.length ||
+      bet.rows.some(row => !sameOriginalRow(row, byId.get(row.id)))) {
+      throw new CashBackUnavailable("AUTHORITY_UNAVAILABLE");
+    }
+  }
   return bet;
 };
 
@@ -100,7 +127,7 @@ const reference = (operation: CashBackOperationIdentity) => ({
   slipId: operation.slipId, betKind: operation.betKind,
 });
 
-const reserveRequests = (op: Operation): CashBackSourceReserveRequest[] => {
+const reserveRequests = (op: Operation): CashBackSourceReserveRequest<EventSport>[] => {
   if (!op.quote || !op.evidence) throw new Error("Confirmation lacks its stored quote");
   const quote = op.quote;
   const evidence = op.evidence;
@@ -120,6 +147,49 @@ const reserveRequests = (op: Operation): CashBackSourceReserveRequest[] => {
     deadline: quote.expiresAt,
   }));
 };
+
+// Reject malformed or cross-target tennis replies BEFORE recording them in
+// the operation's immutable first-reply slot. A correct redelivery can progress.
+function assertTennisSnapshot(request: CashBackSourceSnapshotRequest<EventSport>, snapshot: CashBackSourceSnapshot<EventSport>) {
+  const { evidence, observedAt } = snapshot;
+  const proof = evidence.quoteEvidence;
+  const invalid = (): never => { throw new Error("Invalid tennis cash-back snapshot binding"); };
+  if (!request.selections.some(s => s.sport === "TENNIS")) {
+    if (proof.kind === "TENNIS_PRE_MATCH" || (proof.kind === "LIVE" && proof.quotes.some(q => q.sport === "TENNIS"))) invalid();
+    return;
+  }
+  if (!request.selections.every(s => s.sport === "TENNIS") || evidence.lifecycle.status !== EventStatus.NO_RESULT ||
+    !/^[0-9a-f]{64}$/.test(evidence.authorityFingerprint) || Date.parse(observedAt) < Date.parse(evidence.occurredAt)) invalid();
+  const prematch = request.operation.betKind === BetKind.PRE_MATCH;
+  if (prematch && (evidence.cutoffAt !== evidence.kickoffAt || Date.parse(observedAt) >= Date.parse(evidence.kickoffAt))) invalid();
+  if (evidence.owner === "GAMEMASTER") {
+    if (evidence.lifecycle.phase !== (prematch ? "PRE_MATCH" : "TENNIS_PLAY") || evidence.lifecycle.bettingStatus !== "OPEN") invalid();
+    if (prematch) { if (proof.kind !== "PRE_MATCH_STATIC") invalid(); return; }
+    if (!Number.isSafeInteger(evidence.lifecycle.sequence) || evidence.lifecycle.sequence <= 0) invalid();
+  } else if (!prematch) {
+    if (proof.kind !== "LIFECYCLE_ONLY") invalid();
+    return;
+  }
+  if (proof.kind !== "TENNIS_PRE_MATCH" && proof.kind !== "LIVE") return invalid();
+  if ((proof.kind === "TENNIS_PRE_MATCH") !== prematch || !Array.isArray(proof.quotes) ||
+    proof.quotes.length !== request.selections.length) invalid();
+  for (const s of request.selections) {
+    const quotes = proof.quotes.filter(q => q.slipRowId === s.slipRowId);
+    const q = quotes[0];
+    if (quotes.length !== 1 || q.sport !== "TENNIS" || q.eventId !== s.eventId || q.productId !== s.productId ||
+      q.oddsId !== s.oddsId || q.betKind !== s.betKind || !/^[0-9a-f]{64}$/.test(q.quoteFingerprint) ||
+      !/^[1-9]\d*(?:\.\d*[1-9])?$/.test(q.odds) || typeof q.odds !== "string" || q.odds.length > 256 ||
+      !Number.isFinite(Date.parse(q.quoteValidUntil)) || Date.parse(q.quoteValidUntil) <= Date.parse(observedAt)) invalid();
+    if (q.betKind === BetKind.PRE_MATCH) {
+      if (s.betKind !== BetKind.PRE_MATCH || s.sport !== "TENNIS" || q.sport !== "TENNIS" ||
+        !isDeepStrictEqual(s.exposure, q.exposure) || q.quoteValidUntil !== evidence.kickoffAt) invalid();
+    } else if (s.betKind !== BetKind.LIVE || s.sport !== "TENNIS" || q.sport !== "TENNIS" ||
+      s.marketId !== q.marketId || s.marketType !== q.marketType || s.marketVersion !== q.marketVersion ||
+      s.selectionId !== q.selectionId || s.outcomeKey !== q.outcomeKey || !isDeepStrictEqual(s.target, q.target) ||
+      q.marketStatus !== LiveMarketStatus.OPEN || !Number.isSafeInteger(q.quoteVersion) || q.quoteVersion < 1) invalid();
+  }
+  if (Date.parse(evidence.cutoffAt ?? "") !== Math.min(...proof.quotes.map(q => Date.parse(q.quoteValidUntil)))) invalid();
+}
 
 export class CashBackCoordinator {
   private readonly publishers: CashBackPublishers;
@@ -254,7 +324,7 @@ export class CashBackCoordinator {
     await this.advance(data.operation.operationId);
   }
 
-  async receiveSourceReply(data: CashBackSourceReply): Promise<void> {
+  async receiveSourceReply(data: CashBackSourceReply<EventSport>): Promise<void> {
     const request = data.request;
     const op = await CashBackOperation.findOne({ operationId: request.operation.operationId });
     if (!op || !isDeepStrictEqual(op.operation, request.operation)) {
@@ -275,6 +345,7 @@ export class CashBackCoordinator {
           ...(data.snapshot.evidence.cutoffAt ? [data.snapshot.evidence.cutoffAt] : []),
         ].every(value => typeof value === "string" && Number.isFinite(Date.parse(value)))
       )) throw new Error("Invalid source snapshot evidence");
+      if (data.outcome === "SNAPSHOT") assertTennisSnapshot(expected, data.snapshot);
       await CashBackOperation.updateOne(
         {
           operationId: op.operationId, stage: "SNAPSHOTS",
@@ -399,7 +470,7 @@ export class CashBackCoordinator {
       if (op.snapshotRequests.length === 0) {
         const requestedAt = (await now()).toISOString();
         const eventIds = [...new Set(manifest.selections.map(selection => selection.eventId))].sort();
-        const requests: CashBackSourceSnapshotRequest[] = [];
+        const requests: CashBackSourceSnapshotRequest<EventSport>[] = [];
         for (const eventId of eventIds) {
           const [first, ...rest] = manifest.selections.filter(selection => selection.eventId === eventId);
           if (!first) throw new Error("Missing original event selections");
@@ -424,7 +495,7 @@ export class CashBackCoordinator {
             : denied.reason === "SUSPENDED" || denied.reason === "QUOTE_CHANGED" ? "MARKET_UNAVAILABLE"
               : "AUTHORITY_UNAVAILABLE");
       }
-      const sources: CashBackSourceSnapshot[] = [];
+      const sources: CashBackSourceSnapshot<EventSport>[] = [];
       for (const request of op.snapshotRequests) {
         const reply = op.snapshotReplies.find(item => item.request.requestId === request.requestId);
         if (!reply) {
@@ -434,8 +505,17 @@ export class CashBackCoordinator {
         if (reply.outcome !== "SNAPSHOT") throw new Error("Unexpected snapshot response");
         sources.push(reply.snapshot);
       }
-      const currentQuotes: CashBackSelectionQuote[] = manifest.selections.map(selection => {
+      const currentQuotes: CashBackSelectionQuote<EventSport>[] = manifest.selections.map(selection => {
         if (selection.betKind === BetKind.PRE_MATCH) {
+          if (selection.sport === "TENNIS") {
+            const source = sources.find(item => item.evidence.owner === "BACKOFFICE" && item.evidence.eventId === selection.eventId)?.evidence;
+            if (source?.quoteEvidence.kind !== "TENNIS_PRE_MATCH") throw new CashBackUnavailable("AUTHORITY_UNAVAILABLE");
+            const matches = source.quoteEvidence.quotes.filter(quote => quote.sport === "TENNIS" &&
+              quote.betKind === selection.betKind && quote.slipRowId === selection.slipRowId && quote.eventId === selection.eventId &&
+              quote.productId === selection.productId && quote.oddsId === selection.oddsId && isDeepStrictEqual(quote.exposure, selection.exposure));
+            if (matches.length !== 1) throw new CashBackUnavailable("AUTHORITY_UNAVAILABLE");
+            return matches[0];
+          }
           const cutoff = Math.min(...sources.filter(source => source.evidence.eventId === selection.eventId)
             .map(source => Date.parse(source.evidence.kickoffAt)));
           return {
@@ -455,6 +535,8 @@ export class CashBackCoordinator {
           && quote.marketId === selection.marketId && quote.marketVersion === selection.marketVersion
           && quote.selectionId === selection.selectionId && quote.oddsId === selection.oddsId
           && quote.productId === selection.productId && quote.marketType === selection.marketType
+          && (selection.sport === "TENNIS" ? quote.sport === "TENNIS" && quote.outcomeKey === selection.outcomeKey
+            && isDeepStrictEqual(quote.target, selection.target) : quote.sport !== "TENNIS")
         );
         if (quotes.length !== 1) throw new CashBackUnavailable("AUTHORITY_UNAVAILABLE");
         return quotes[0];
@@ -484,7 +566,7 @@ export class CashBackCoordinator {
       const quote: CashBackQuote = op.request.portion.mode === "FULL"
         ? { ...common, mode: "FULL", remainingStakeMinorAfter: 0 }
         : { ...common, mode: "PARTIAL" };
-      const evidence: CashBackQuoteEvidence = {
+      const evidence: CashBackQuoteEvidence<EventSport> = {
         originalManifest: { fingerprint: manifest.fingerprint, selections: manifest.selections },
         anySelectionResolved: false,
         currentQuotes: [firstQuote, ...otherQuotes], sources: [firstSource, ...otherSources],
@@ -550,9 +632,15 @@ export class CashBackCoordinator {
     const selections = pending.evidence.originalManifest.selections;
     const liveKeys = selections.filter(selection => selection.betKind === BetKind.LIVE)
       .map(selection => ({ eventId: selection.eventId, marketId: selection.marketId, marketVersion: selection.marketVersion }));
+    const manualKeys = selections.flatMap(s => s.sport === "TENNIS" && s.betKind === BetKind.PRE_MATCH && s.exposure.kind === "QUOTED"
+      ? s.exposure.marketBet.selections.filter(p => p.settlementMode === "MANUAL").map(p =>
+        ({ eventId: s.eventId, marketId: p.marketId, rulesRevision: p.rulesRevision })) : []);
     if (
-      await FinalScoreLedger.exists({ eventId: { $in: [...new Set(selections.map(selection => selection.eventId))] } })
+      await FinalScoreLedger.exists({ eventId: { $in: [...new Set(selections.map(selection => selection.eventId))] }, sport: { $ne: "TENNIS" } })
+      || await TennisFinalLedger.exists({ eventId: { $in: [...new Set(selections.map(selection => selection.eventId))] },
+        sport: "TENNIS", $or: [{ final: { $exists: true } }, { close: { $exists: true } }] })
       || (liveKeys.length > 0 && await LiveSettlementLedger.exists({ $or: liveKeys }))
+      || (manualKeys.length > 0 && await ManualMarketLedger.exists({ $or: manualKeys }))
     ) return this.reject(root, "SELECTION_RESOLVED");
     const quote = pending.quote;
     const nextFinancial: CashBackFinancialSnapshot = {
@@ -639,7 +727,7 @@ export class CashBackCoordinator {
     }
     const receiptFingerprint = cashBackHash(receipt);
     const operationId = pending.operation.operationId;
-    const outcome: ICashBackOutcomeEvent["data"] = receipt.outcome === "ACCEPTED"
+    const outcome: ICashBackOutcomeEvent<EventSport>["data"] = receipt.outcome === "ACCEPTED"
       ? { outcome: "ACCEPTED", operation: pending.operation, receipt, receiptFingerprint,
         ...(pending.accounting ? { accounting: pending.accounting } : {}) }
       : { outcome: "REJECTED", operation: pending.operation, receipt, receiptFingerprint };

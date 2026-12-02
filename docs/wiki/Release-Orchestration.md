@@ -1531,6 +1531,11 @@ Risk Centre generations contain **33 queues**: 22 existing static queues,
 five cash-back queues, three market queues, two risk-accounting readers, and
 one pod-scoped Event fanout queue. The two risk readers consume existing
 settlement and cash-back outcome events; settlement does not wait for them.
+The tennis generation adds three durable consumers, bringing the inventory
+to **36** even while tennis creation is disabled. `resulting_new_event` records
+the fixture used to validate sporting results. `gamemaster_tennis_result_request`
+receives public result requests; `backoffice_tennis_result_disposition` records
+their decisions. Neither request nor disposition is a payable final.
 The OCI contract test derives the expected set from source listeners, so
 a new consumer cannot merge without its catalog entry.
 Readiness verifies names and consumers for every queue, not count alone.
@@ -1542,6 +1547,19 @@ count override to make a mismatch pass.
 ## Activation
 
 User-facing live behavior is activated separately from image deployment.
+
+**Tennis creation is a separate producer switch.** Leave
+`TENNIS_CREATION_ENABLED` off on Event and Backoffice for the first rollout
+of compatible readers. Check the serving images, 36 consumed queues and
+pending publications before enabling new fixtures in a subsequent governed
+release. Change both producer manifests together; the rendered-topology check
+rejects a missing or mismatched switch. Do not edit the running deployments
+directly.
+The existing live-kickoff control still governs whether Gamecenter starts a
+simulation. To stop issuing new tennis fixtures, disable creation at both
+sources and keep the compatible readers running. Once tennis fixtures, bets
+or receipts exist, an image-only downgrade to football-only readers is not a
+safe rollback; drain outstanding work and preserve archive access or forward-fix.
 
 ### Risk Centre prerequisites
 

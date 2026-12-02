@@ -4,6 +4,7 @@ import { json } from "body-parser";
 import { errorHandler } from "@betstan/common";
 import { ShowEvents } from "./route/ShowEvents";
 import { SetResult } from "./route/SetResult";
+import { TennisResult } from "./route/TennisResult";
 import { NewEvent } from "./route/NewEvent";
 import { EventVisibility } from "./route/EventVisibility";
 import { publicBackofficeAccess } from "./middleware/PublicBackofficeAccess";
@@ -35,6 +36,7 @@ app.use((error: any, req: express.Request, res: express.Response, next: express.
 app.use("/api/backoffice", publicBackofficeAccess);
 
 app.use(ShowEvents);
+app.use(TennisResult);
 app.use(SetResult);
 app.use(NewEvent);
 app.use(EventVisibility);

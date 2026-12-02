@@ -14,7 +14,9 @@ sessions and odds calculation, see [[Application Processes]].
 | Odds selected | `event:odds:selected` | Event (user or `guest:<id>` principal) | Slip |
 | Slip submitted | `slip:bet` | Slip | Moderation, Resulting, Bet |
 | Moderation completed | `moderation:result` | Moderation | Slip, Resulting, Bet |
-| Event created | `event:new` | Event or Backoffice | Event, Gamemaster, Backoffice |
+| Event created | `event:new` | Event or Backoffice | Event, Gamemaster, Backoffice; Resulting registers tennis fixture identity |
+| Tennis score requested | `backoffice:tennis:result:request` | Backoffice | Gamemaster |
+| Tennis request decided | `gamemaster:tennis:result:disposition` | Gamemaster | Backoffice |
 | Event result available | `backoffice:event:result` | Gamemaster or Backoffice | Event, Resulting, Moderation, Backoffice, Gamemaster |
 | Visibility changed | `backoffice:event:visibility` | Backoffice | Event |
 | Live state advanced | `gamemaster:event:live` | Gamemaster | Event, Moderation, Resulting |
@@ -171,10 +173,9 @@ and public Event snapshots preserve that choice. Replayed creation cannot
 change an already initialized event's mode. `cashBackEnabled` remains
 Backoffice-owned source authority rather than a second mirrored decision.
 
-All eight backend consumers pin the published `1.1.0-rc.5`, which declares
-the optional field. The wire reader still validates supplied booleans.
+The wire reader validates supplied booleans; omitted sport means football.
 
-### Tennis contracts (source candidate, not an active flow)
+### Tennis in a compatible deployment
 
 Tennis uses the existing creation, Gamecenter live-update and final-result
 routes with an explicit sport. It carries ordered set scores and the actual
@@ -182,15 +183,20 @@ opening-game winner instead of football goals. A live pick identifies one
 occurrence; the next point or game cannot inherit it. The pre-match Builder
 prices the joint outcome rather than multiplying correlated odds.
 
-The public Backoffice tennis result request is a separate, non-settling
-message. Only a Gamecenter final can supply settlement evidence; a live final
-references its closing sequence. A request, an HTTP acknowledgement, or a
-score displayed in the browser is not a payout instruction. The `1.1.0-rc.6`
-candidate adds a nonpayable Gamecenter disposition so Backoffice can tell a
-rejected request from one still waiting. Row settlement identifies the original
-tennis product, live occurrence or pre-match quote. Cash-back contracts can
-carry the exact tennis exposure without changing the historical football
-format. These contracts do not establish that tennis is available to bettors.
+Slip freezes the submission time and exact selections before publication. For a
+live tennis row, Event's public market catalogue explicitly states whether
+the fixture is live-enabled. Moderation checks that field, the frozen Slip
+receipt, the offer that was open at that instant, and the risk rules pinned to the submission. A
+delayed delivery does not extend an expired quote. Resulting verifies the
+sequence of public play before grading the affected occurrences.
+
+Public Backoffice result entry creates a nonpayable request. Gamecenter checks
+the requested scores against confirmed play and returns a disposition. Only
+its final can settle the match; a live final references its closing sequence.
+A `202`, an accepted request, and the score displayed by the browser are not
+payout instructions. Resulting publishes a row result bound to the original
+product, live occurrence or pre-match quote. Bet retains the selected player,
+outcome and actual return in My Bets, independently of the Event catalogue.
 
 ## Selecting odds and building a board
 

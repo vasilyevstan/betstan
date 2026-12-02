@@ -1,12 +1,18 @@
-import { AListener, IMarketConfiguredEvent, MarketValidationError, QueueNames } from "@betstan/common";
+import { AListener, IMarketConfiguredEvent, MarketValidationError, QueueNames, TennisMarketConfiguration } from "@betstan/common";
 import { ConsumeMessage } from "amqplib";
 import { storeMarketConfiguration } from "../../service/MarketProjectionService";
 
-export class MarketConfiguredListener extends AListener<IMarketConfiguredEvent> {
+type ConfiguredEvent = { data: IMarketConfiguredEvent["data"] | TennisMarketConfiguration };
+export class MarketConfiguredListener extends AListener<ConfiguredEvent> {
   serviceName = "event_market_configured";
   queue = QueueNames.MARKET_CONFIGURED;
 
-  async onMessage(event: IMarketConfiguredEvent, message: ConsumeMessage): Promise<void> {
+  async init(): Promise<void> {
+    await super.init();
+    await this.channel.prefetch(1);
+  }
+
+  async onMessage(event: ConfiguredEvent, message: ConsumeMessage): Promise<void> {
     try {
       await storeMarketConfiguration(event.data);
       this.ack(message);
