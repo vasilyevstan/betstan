@@ -134,6 +134,47 @@ PROVENANCE_DIR="$WORK_DIR/provenance" SOURCE_SHA="$CURRENT_SHA" \
 OUTPUT_FILE="$WORK_DIR/images.tsv" VERIFY_REMOTE=0 BOOT_IMAGES=0 \
   "$OCI_DIR/scripts/verify-images.sh" >/dev/null
 
+mkdir -p "$WORK_DIR/manifest-bin"
+cat >"$WORK_DIR/manifest-bin/docker" <<'SH'
+#!/usr/bin/env bash
+set -eu
+[[ "$1 $2 $3" == "buildx imagetools inspect" ]] || exit 99
+if [[ "$5" == --raw ]]; then
+  digest="${4##*@}"
+  if [[ "$digest" == "$(printf 'sha256:%064d' 1)" ]]; then
+    printf '%s\n' "$*" >>"$READ_LOG"
+    if [[ "$READ_MODE" == denied ]]; then echo "ERROR: denied" >&2; exit 1; fi
+    if [[ "$(wc -l <"$READ_LOG")" -eq 1 || "$READ_MODE" == persistent ]]; then
+      echo "ERROR: failed to do request: Head \"https://ghcr.io/v2/vasilyevstan/betstan-images/manifests/$digest\": dial tcp 192.0.2.1:443: i/o timeout" >&2
+      exit 1
+    fi
+    if [[ "$READ_MODE" == mismatch ]]; then digest="$(printf 'sha256:%064d' 99)"; fi
+  fi
+  printf '{"manifests":[{"platform":{"os":"linux","architecture":"arm64"},"digest":"%s"}]}\n' "$digest"
+else
+  name="${4#*:arm64-}"; name="${name%-*}"
+  sed -n 's/^digest=//p' "$PROVENANCE_DIR/$name.env"
+fi
+SH
+chmod +x "$WORK_DIR/manifest-bin/docker"
+for mode in recover persistent denied mismatch; do
+  read_log="$WORK_DIR/read-$mode.log"
+  output="$WORK_DIR/remote-$mode.tsv"
+  status=0
+  PATH="$WORK_DIR/manifest-bin:$PATH" READ_LOG="$read_log" READ_MODE="$mode" \
+    PROVENANCE_DIR="$WORK_DIR/provenance" SOURCE_SHA="$CURRENT_SHA" \
+    ANONYMOUS_PULL=1 VERIFY_REMOTE=1 BOOT_IMAGES=0 OUTPUT_FILE="$output" \
+    "$OCI_DIR/scripts/verify-images.sh" >"$WORK_DIR/read-$mode.out" 2>&1 || status=$?
+  if [[ "$mode" == recover ]]; then
+    [[ "$status" == 0 ]] && cmp -s "$WORK_DIR/images.tsv" "$output" || fail "recovered read lost verified image evidence"
+  else
+    [[ "$status" != 0 && ! -e "$output" ]] || fail "$mode read emitted usable image evidence"
+  fi
+  reads=2; [[ "$mode" != denied ]] || reads=1
+  [[ "$(wc -l <"$read_log")" -eq "$reads" && "$(sort -u "$read_log" | wc -l)" -eq 1 ]] ||
+    fail "$mode read did not preserve the exact request and retry bound"
+done
+
 rm "$WORK_DIR/provenance/telemetry.env"
 PROVENANCE_DIR="$WORK_DIR/provenance" SOURCE_SHA="$CURRENT_SHA" \
 GENERATION_PROFILE=compatible \
