@@ -137,6 +137,24 @@ validate_provenance_shape() {
   ' "$file"
 }
 
+inspect_manifest() (
+  local stderr_file output status
+  local timeout='^ERROR: failed to do request: (Head|Get) "https://ghcr\.io/v2/[a-z0-9._/-]+/manifests/[a-zA-Z0-9._:-]+": dial tcp [^[:space:]]+:443: i/o timeout$'
+  stderr_file="$(mktemp)"
+  trap 'rm -f -- "$stderr_file"' EXIT
+  if output="$(docker buildx imagetools inspect "$@" 2>"$stderr_file")"; then
+    cat "$stderr_file" >&2
+    printf '%s\n' "$output"
+  else
+    status=$?
+    cat "$stderr_file" >&2
+    [[ "$(<"$stderr_file")" =~ $timeout ]] || return "$status"
+    echo "Retrying the same GHCR manifest read once after a connection timeout" >&2
+    sleep 1
+    docker buildx imagetools inspect "$@"
+  fi
+)
+
 for expected_service in "${expected[@]}"; do
   file="$PROVENANCE_DIR/${expected_service}.env"
   [[ -f "$file" && ! -L "$file" ]] ||
@@ -251,11 +269,11 @@ for expected_service in "${expected[@]}"; do
 
   if [[ "$VERIFY_REMOTE" == "1" ]]; then
     tag_digest="$(
-      docker buildx imagetools inspect "$tag" --format '{{json .Manifest.Digest}}' |
+      inspect_manifest "$tag" --format '{{json .Manifest.Digest}}' |
         tr -d '"'
     )"
     [[ "$tag_digest" == "$digest" ]] || oci_die "remote tag digest mismatch for $service"
-    manifest_json="$(docker buildx imagetools inspect "$image_ref" --raw)"
+    manifest_json="$(inspect_manifest "$image_ref" --raw)"
     observed_platform_digest="$(
       jq -r --arg fallback "$digest" '
         if has("manifests") then
@@ -271,7 +289,7 @@ for expected_service in "${expected[@]}"; do
       oci_die "remote linux/arm64 platform digest mismatch for $service"
     if ! jq -e 'has("manifests")' <<<"$manifest_json" >/dev/null; then
       single_platform="$(
-        docker buildx imagetools inspect "$image_ref" \
+        inspect_manifest "$image_ref" \
           --format '{{.Image.OS}}/{{.Image.Architecture}}'
       )"
       [[ "$single_platform" == "linux/arm64" ]] ||

@@ -63,6 +63,9 @@ before you spend a one-use SHA:
   even a flaky one, leaves the SHA without trusted OCI images.
 - Confirm that every prerequisite the remaining stages read exists. Do not
   check only the first stage.
+- GHCR manifest verification retries the same read once on a connection timeout.
+  A second timeout, access denial or digest mismatch still blocks release. This
+  does not authorize rerunning a failed workflow or reusing its dispatch.
 - Use fenced data recovery only to recover data. It stops every writer, so
   never use it for an application, probe or telemetry fault.
 - While production relies on the released no-rebuild path, limit `dev` to
