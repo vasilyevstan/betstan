@@ -1,6 +1,8 @@
 import { createHash } from "crypto";
 import { EventStatus, EventVisibility } from "@betstan/common";
 import { Event } from "../../model/Event";
+import { SchedulerGeneration } from "../../model/SchedulerGeneration";
+import { listPublicEvents } from "../../live/LiveEventReadModel";
 import {
   EventScheduler,
   EventSchedulerConfig,
@@ -21,6 +23,28 @@ const publisher = (): jest.Mocked<SchedulerPublisher> => ({
   init: jest.fn().mockResolvedValue(undefined),
   initConfirmChannel: jest.fn().mockResolvedValue(undefined),
   publishWithConfirm: jest.fn().mockResolvedValue(undefined),
+});
+
+it("pins the tennis cutover across workers, confirms its stored prices, and excludes unconfirmed matches from the public shelf", async () => {
+  let now = new Date("2030-01-01T00:01:00.000Z");
+  const sent = publisher();
+  const options = { config: config({ createTennis: true }), now: () => now, publisherFactory: () => sent };
+  await new EventScheduler(options).runOnce();
+  const generation = await SchedulerGeneration.findById("scheduled-fixtures").lean().orFail();
+  const spacing = 200000;
+  now = new Date(generation.firstPairedIndex * spacing);
+  sent.publishWithConfirm.mockImplementation(async message => {
+    if (message.data.sport === "TENNIS") throw new Error("confirm unavailable");
+  });
+  await new EventScheduler(options).runOnce();
+  const tennis = await Event.findOne({ sport: "TENNIS" }).orFail().lean();
+  expect(await listPublicEvents(now)).not.toContainEqual(expect.objectContaining({ eventId: tennis.eventId }));
+  sent.publishWithConfirm.mockResolvedValue(undefined);
+  await new EventScheduler({ ...options, config: config({ createTennis: false }) }).runOnce();
+  expect((await listPublicEvents(now)).find(e => e.eventId === tennis.eventId)?.products.map(p => p.type))
+    .toEqual(["TENNIS_MATCH_WINNER", "TENNIS_CORRECT_SET_SCORE", "TENNIS_OPENING_GAME_WINNER"]);
+  expect(sent.publishWithConfirm).toHaveBeenCalledWith({ data: expect.objectContaining({ sport: "TENNIS", tennisModel: tennis.tennisModel }) });
+  expect(await SchedulerGeneration.findById("scheduled-fixtures").lean()).toEqual(generation);
 });
 
 const deferred = <T = void>() => {

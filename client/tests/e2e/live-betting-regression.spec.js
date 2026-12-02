@@ -1293,7 +1293,9 @@ for (const scenario of [
     await expect(first.getByRole('button', { name: /Take offline/ })).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(first.getByRole('link', { name: 'Markets for Northport - Lakewood', exact: true })).toBeFocused();
-    await main.getByLabel('Home team', { exact: true }).focus();
+    await main.getByLabel('Sport', { exact: true }).focus();
+    await page.keyboard.press('Tab');
+    await expect(main.getByLabel('Home team', { exact: true })).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(main.getByLabel('Away team', { exact: true })).toBeFocused();
     await page.keyboard.press('Tab');

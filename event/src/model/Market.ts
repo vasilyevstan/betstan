@@ -1,4 +1,4 @@
-import { EventMarketConfiguration, MarketBet, MarketPublication } from "@betstan/common";
+import { EventMarketConfiguration, MarketBet, MarketPublication, TennisMarketBet, TennisMarketConfiguration, TennisMarketPublication } from "@betstan/common";
 import { model, Schema } from "mongoose";
 
 export interface MarketProjectionRecord {
@@ -6,9 +6,9 @@ export interface MarketProjectionRecord {
   marketId: string;
   revision: number;
   fingerprint: string;
-  configuration: EventMarketConfiguration;
+  configuration: EventMarketConfiguration | TennisMarketConfiguration;
   processingPending: boolean;
-  publication?: MarketPublication;
+  publication?: MarketPublication | TennisMarketPublication;
   publicationPending: boolean;
   lastAttemptedAt?: Date;
 }
@@ -33,7 +33,7 @@ interface MarketQuoteRecord {
   quoteId: string;
   ownerId: string;
   requestFingerprint: string;
-  quote: MarketBet;
+  quote: MarketBet | TennisMarketBet;
 }
 const quoteSchema = new Schema<MarketQuoteRecord>({
   quoteId: { type: String, required: true },

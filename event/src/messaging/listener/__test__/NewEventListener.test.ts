@@ -5,6 +5,7 @@ import {
   EventVisibility,
   INewEventEvent,
   EventMarketConfiguration,
+  createTennisPricingModel,
   messengerWrapper,
 } from "@betstan/common";
 import NewEventListener from "../NewEventListener";
@@ -51,6 +52,24 @@ it("preserves pre-match-only metadata after an out-of-order visibility placehold
   await creation.onMessage(configured, buildMessage());
   await creation.onMessage(legacy, buildMessage());
   expect((await Event.findOne({ eventId: "pre-match-only" }))?.liveEnabled).toBe(false);
+});
+
+it("initializes a visibility-only tennis placeholder once, keeping the winning model and private visibility on conflicting retries", async () => {
+  const visibility = new EventVisibilityListener(messengerWrapper.connection);
+  const listener = new NewEventListener(messengerWrapper.connection);
+  const id = "tennis-placeholder";
+  await visibility.onMessage({ data: { eventId: id, visibility: EventVisibility.OFFLINE } }, buildMessage());
+  const tennis = { sport: "TENNIS" as const, id, home: "One", away: "Two", name: "One - Two",
+    time: "2030-01-01T12:00:00.000Z", tennisModel: createTennisPricingModel(id), liveEnabled: false };
+  await listener.onMessage({ data: tennis }, buildMessage());
+  await listener.onMessage({ data: tennis }, buildMessage());
+  for (const change of [{ tennisModel: createTennisPricingModel("other") }, { away: "Three" }, { liveEnabled: true }]) {
+    await expect(listener.onMessage({ data: { ...tennis, ...change } }, buildMessage())).rejects.toThrow("creation authority");
+  }
+  const stored = await Event.findOne({ eventId: id }).lean();
+  expect(stored).toMatchObject({ sport: "TENNIS", visibility: EventVisibility.OFFLINE, away: "Two",
+    eventMetadataInitialized: true, liveEnabled: false, tennisModel: tennis.tennisModel });
+  expect(stored?.products).toHaveLength(3);
 });
 
 it("defers market pricing for a visibility placeholder until its creation metadata and model arrive", async () => {
@@ -429,6 +448,8 @@ it("keeps the original generated products when delivery is duplicated", async ()
 it("acks duplicate key races without failing the consumer", async () => {
   const listener = new NewEventListener(messengerWrapper.connection);
   await listener.init();
+  const eventId = new mongoose.Types.ObjectId().toHexString();
+  await Event.create({ eventId, name: "Team A - Team B", home: "Team A", away: "Team B", time: new Date(), products: [] });
   const updateOneSpy = jest
     .spyOn(Event, "updateOne")
     .mockRejectedValueOnce({ code: 11000 } as any)
@@ -440,7 +461,7 @@ it("acks duplicate key races without failing the consumer", async () => {
         sender: "other_service",
         timestamp: new Date().toISOString(),
         data: {
-          id: new mongoose.Types.ObjectId().toHexString(),
+          id: eventId,
           name: "Team A - Team B",
           time: new Date().toISOString(),
           home: "Team A",

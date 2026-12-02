@@ -2,7 +2,6 @@ import {
   assertMarketPlacementBudget,
   BetKind,
   IAmqpConnection,
-  IPlaceBetEvent,
   SlipStatus,
 } from "@betstan/common";
 import { Types } from "mongoose";
@@ -68,11 +67,17 @@ const DEFAULT_WORKER_OPTIONS: Omit<SlipSubmissionWorkerOptions, "workerId"> = {
 const buildNormalizedRowBetKindExpression = (betKind: BetKind) =>
   betKind === BetKind.LIVE ? BetKind.LIVE : { $ifNull: ["$$row.betKind", BetKind.PRE_MATCH] };
 
+const sportFields = {
+  sport: "$$row.sport", home: "$$row.home", away: "$$row.away", productType: "$$row.productType",
+  outcomeKey: "$$row.outcomeKey", target: "$$row.target", targetLabel: "$$row.targetLabel",
+};
+
 const buildNormalizedRowsExpression = (betKind: BetKind) => ({
   $map: {
     input: { $ifNull: ["$rows", []] },
     as: "row",
     in: {
+      ...sportFields,
       _id: "$$row._id",
       eventId: "$$row.eventId",
       eventName: "$$row.eventName",
@@ -102,6 +107,7 @@ const buildSubmittedEventRowsExpression = (betKind: BetKind) => ({
     input: { $ifNull: ["$rows", []] },
     as: "row",
     in: {
+      ...sportFields,
       eventId: "$$row.eventId",
       eventName: "$$row.eventName",
       oddsId: "$$row.oddsId",
@@ -213,11 +219,11 @@ export const submitDraftSlipAtomically = async (
         boardFingerprint: args.expectedBoardFingerprint,
         rows: buildNormalizedRowsExpression(args.betKind),
         submittedEvent: marketEvent ? { $literal: marketEvent } : {
-          userId: args.userId,
-          userName: args.userName,
+          userId: { $literal: args.userId },
+          userName: { $literal: args.userName },
           slipId: args.slipId,
           submittedAt,
-          placementAttemptId: args.placementAttemptId,
+          placementAttemptId: { $literal: args.placementAttemptId },
           wager: args.wager,
           rows: buildSubmittedEventRowsExpression(args.betKind),
           betKind: args.betKind,
@@ -571,7 +577,7 @@ export class SlipSubmissionWorker {
       await Promise.race([
         this.publisher.publishWithConfirm({
           data: toPublishedSubmittedEventData(submittedEvent),
-        } as IPlaceBetEvent),
+        }),
         new Promise<never>((_resolve, reject) => {
           timeoutId = setTimeout(() => {
             reject(new Error("Publish confirm timed out"));

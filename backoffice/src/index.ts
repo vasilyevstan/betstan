@@ -3,6 +3,7 @@ import { app, runtimeHealth } from "./app";
 import { messengerWrapper } from "@betstan/common";
 import NewEventListener from "./event/listener/NewEventListener";
 import EventResultListener from "./event/listener/EventResultListener";
+import { listenForTennisDispositions } from "./event/listener/TennisDisposition";
 import { CashBackSourceListener } from "./event/listener/CashBackSourceListener";
 import { MarketPublishedListener } from "./event/listener/MarketPublishedListener";
 import { MarketTemplate } from "./model/MarketTemplate";
@@ -48,6 +49,7 @@ const startUp = async () => {
     eventResultListener.listen();
 
     await mongoose.connect(process.env.MONGO_URI);
+    await listenForTennisDispositions(connection);
     console.log("Connected to database");
     await MarketTemplate.init();
     const marketPublishedListener = new MarketPublishedListener(messengerWrapper.connection);

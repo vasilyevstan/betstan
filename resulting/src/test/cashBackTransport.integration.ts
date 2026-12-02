@@ -1,16 +1,18 @@
 import { ChildProcess, fork } from "child_process";
 import { resolve } from "path";
-import { randomUUID } from "crypto";
+import { createHash, randomUUID } from "crypto";
 import jwt from "jsonwebtoken";
 import http from "http";
 import type { CashBackQuote, CashBackReceipt } from "@betstan/common";
+import { createTennisPricingModel, fixedOddsReturnMinor, priceTennisCombination, TennisProductType, TennisRule } from "@betstan/common";
+import { isolatedCashBackBroker } from "./cashBackTestBroker";
 
 if (process.env.CASH_BACK_INTEGRATION !== "1") throw new Error("Real cash-back integration must be explicitly enabled");
 const mongoBase = process.env.CASH_BACK_TEST_MONGO_BASE;
 const broker = process.env.CASH_BACK_TEST_RABBIT_URI;
 if (
   !mongoBase || !/^mongodb:\/\/127\.0\.0\.1:\d+$/.test(mongoBase)
-  || !broker || !/^amqp:\/\/cashback_test:cashback_test@127\.0\.0\.1:\d+$/.test(broker)
+  || !isolatedCashBackBroker(broker)
 ) throw new Error("Isolated loopback Mongo/RabbitMQ endpoints are required");
 
 jest.setTimeout(60_000);
@@ -215,6 +217,91 @@ const confirm = async (slipId: string, operation: OfferedOperation) => {
     value => typeof value.body.state === "string" && ["ACCEPTED", "REJECTED", "UNAVAILABLE"].includes(value.body.state)
   );
 };
+
+it("settles only the partial tennis remainder and replays full closure through real RabbitMQ", async () => {
+  const eventId = randomUUID(), at = new Date().toISOString();
+  const time = new Date(Date.now() + 20_000).toISOString();
+  const model = createTennisPricingModel(eventId);
+  const fixture = { sport: "TENNIS", id: eventId, home: "A", away: "B", name: "A - B", time, liveEnabled: false, tennisModel: model };
+  await gm.command("tennis-fixture", fixture);
+  for (const actor of [gm, bo]) await until(() => actor.command("event-state", { eventId }), Boolean);
+  const catalogue = Object.values(TennisProductType).flatMap(type => {
+    const marketId = createHash("sha256").update(`tennis-product:${eventId}:${type}`).digest("hex").slice(0, 32);
+    const choices: [string, TennisRule][] = type === TennisProductType.CORRECT_SET_SCORE
+      ? [[2, 0], [2, 1], [1, 2], [0, 2]].map(([homeSets, awaySets]) => [`SETS_${homeSets}_${awaySets}`, { kind: "CORRECT_SET_SCORE", homeSets, awaySets }])
+      : (["HOME", "AWAY"] as const).map(player => [player, { kind: type === TennisProductType.MATCH_WINNER ? "MATCH_WINNER" : "OPENING_GAME_WINNER", player }]);
+    return choices.map(([outcome, rule]) => ({ origin: "STANDARD", marketId, outcomeKey: `${marketId}_${outcome}`,
+      rulesRevision: 1, quoteRevision: 1, templateId: marketId, templateVersion: 1, marketName: type, label: outcome,
+      terms: "Best of three sets", settlementMode: "FINAL_SCORE", pricingMethod: "SCORE_MODEL", rule,
+      odds: priceTennisCombination(model, [rule]) }));
+  });
+  const pub = { schemaVersion: 2, sport: "TENNIS", kind: "MODEL_RETAINED", eventId, occurredAt: at, model, standardSelections: catalogue };
+  await gm.command("tennis-model", pub);
+  await until(() => bo.command("event-state", { eventId }), v => objectWith(v, "hasModelReceipt", true));
+  const pick = catalogue.find(s => s.rule.kind === "MATCH_WINNER" && s.rule.player === "HOME")!;
+  const place = async () => {
+    const slipId = randomUUID();
+    await resulting.command("place", { userId: "owner", userName: "Owner", slipId, wager: 100, betKind: "PRE_MATCH", rows: [{
+      id: randomUUID(), sport: "TENNIS", eventId, eventName: fixture.name, home: fixture.home, away: fixture.away, eventTime: time,
+      productType: TennisProductType.MATCH_WINNER, outcomeKey: "HOME", productId: pick.marketId, oddsId: pick.outcomeKey,
+      productName: pick.marketName, oddsName: "A", oddsValue: pick.odds, betKind: "PRE_MATCH", timestamp: at,
+    }] });
+    for (const [actor, status] of [[bet, "CONFIRMED"], [resulting, "BET_APPROVED"]] as const) {
+      await until(() => actor.command("bet-state", { slipId }), v => objectWith(v, "status", status));
+    }
+    return slipId;
+  };
+  const [partial, full] = await Promise.all([place(), place()]);
+  const close = async (slipId: string, stakeMinor?: number) => {
+    const quote = await offer(slipId, `close-${slipId}`, stakeMinor);
+    const accepted = await confirm(slipId, quote);
+    expect(accepted.body.receipt).toMatchObject({ outcome: "ACCEPTED", financial: {
+      cumulativeClosedStakeMinor: stakeMinor ?? 10000, remainingStakeMinor: 10000 - (stakeMinor ?? 10000),
+    } });
+    for (const actor of [gm, bo]) await until(() => actor.command("event-state", { eventId }), v => objectWith(v, "held", false));
+    return { quote, receipt: accepted.body.receipt };
+  };
+  const partiallyClosed = await close(partial, 4000);
+  const closed = await close(full);
+  const identity = { slipId: full, operationId: closed.quote.operationId };
+  const before = await until(() => resulting.command("archive-state", identity), v => objectWith(v, "active", null) && !objectWith(v, "archiveHash", null));
+  // Use the fixture's real immutable kickoff; no synthetic process clock is
+  // shared with the databases that enforce reservation deadlines.
+  await new Promise(resolve => setTimeout(resolve, Math.max(0, Date.parse(time) - Date.now()) + 1));
+  const final = { sport: "TENNIS", eventId, home: "A", away: "B", occurredAt: time, terminal: { mode: "RESULT_ONLY" },
+    result: { source: "SIMULATED", openingGameWinner: "HOME", sets: [{ homeGames: 6, awayGames: 2 }, { homeGames: 6, awayGames: 1 }] } };
+  await gm.command("tennis-final", final);
+  const completedFinals = async () => {
+    const [a, b] = await Promise.all([resulting, resultingPeer].map(actor => actor.command("completed-tennis-finals", { eventId })));
+    return Number(a) + Number(b);
+  };
+  await until(completedFinals, count => count === 1);
+  const won = await until(() => bet.command("bet-state", { slipId: partial }), v => objectWith(v, "status", "WIN"));
+  const ordinaryReturn = fixedOddsReturnMinor(6000, [String(pick.odds)]);
+  expect(won).toMatchObject({ settledPosition: { stakeMinor: 6000, returnMinor: ordinaryReturn },
+    financial: { cumulativeClosedStakeMinor: 4000, remainingStakeMinor: 6000 } });
+  await gm.command("tennis-final", final);
+  await until(completedFinals, count => count === 2);
+  expect((await confirm(full, closed.quote)).body.receipt).toEqual(closed.receipt);
+  expect(await resulting.command("archive-state", identity)).toEqual(before);
+  expect((await api(bet, `/api/bet/${full}/cash-back/history`)).body.items).toEqual([closed.receipt]);
+  const cashBackMovement = (slipId: string, closedStakeMinor: number, returnMinor: number) => ({
+    movementId: `${slipId}:accounting:1`, source: "CASH_BACK", revision: 1, closedStakeMinor, returnMinor,
+    remainingStakeMinor: 10000 - closedStakeMinor,
+  });
+  const partialReturn = partiallyClosed.quote.quote.returnMinor, fullReturn = closed.quote.quote.returnMinor;
+  expect(await resulting.command("accounting-movements", { slipId: partial })).toMatchObject([
+    cashBackMovement(partial, 4000, partialReturn),
+    { movementId: `${partial}:accounting:2`, source: "SETTLEMENT", revision: 2, closedStakeMinor: 6000,
+      returnMinor: ordinaryReturn, remainingStakeMinor: 0 },
+  ]);
+  expect(await resulting.command("accounting-movements", { slipId: full })).toMatchObject([cashBackMovement(full, 10000, fullReturn)]);
+  process.stdout.write(`Tennis proof (minor units): partial return ${partialReturn}, remainder 6000, ordinary return ${ordinaryReturn}; full return ${fullReturn}, remainder 0; two completed final deliveries\n`);
+});
+
+function objectWith(value: unknown, key: string, expected: unknown) {
+  return value !== null && typeof value === "object" && Reflect.get(value, key) === expected;
+}
 
 it("runs repeated partial/full HTTP flows through real RabbitMQ and two independent Resulting workers", async () => {
   const fixture = await seed();

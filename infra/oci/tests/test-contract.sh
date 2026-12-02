@@ -1044,8 +1044,8 @@ fi
 if oci_rabbitmq_queue_rows <<<$'name messages_ready messages_unacknowledged consumers\nname messages_ready messages_unacknowledged consumers' >/dev/null; then
   fail "duplicate RabbitMQ queue headers were accepted"
 fi
-[[ "$(oci_application_rabbitmq_queue_count)" == "33" ]] ||
-  fail "current RabbitMQ application queue count omits cash-back, market or risk consumers"
+[[ "$(oci_application_rabbitmq_queue_count)" == "36" ]] ||
+  fail "current RabbitMQ application queue count differs from the tennis generation"
 expected_queues="$(oci_application_rabbitmq_queue_names)"
 current_queue_rows="$(
   sed 's/^event_live_update\.\*$/event_live_update.fixture-pod/' <<<"$expected_queues" |
@@ -1080,7 +1080,10 @@ if oci_rabbitmq_queue_inventory_matches \
     "$(printf '%s\nevent_live_update.second-pod\t0\t0\t1\n' "$current_queue_rows")" "$expected_queues"; then
   fail "unexpected second pod-scoped Event queue was accepted"
 fi
-historical_queues="$(grep -vE '_cash_back_|_market_(published|configured|settled)$|^moderation_risk_' <<<"$expected_queues" |
+pre_tennis_queues="$(grep -vxE 'resulting_new_event|gamemaster_tennis_result_request|backoffice_tennis_result_disposition' <<<"$expected_queues")"
+[[ "$(awk 'END {print NR}' <<<"$pre_tennis_queues")" == "33" ]] ||
+  fail "tennis compatibility baseline changed the Risk Centre inventory"
+historical_queues="$(grep -vE '_cash_back_|_market_(published|configured|settled)$|^moderation_risk_' <<<"$pre_tennis_queues" |
   sed 's/^event_live_update\.\*$/event_live_update.historical-pod/')"
 [[ "$(awk 'END {print NR}' <<<"$historical_queues")" == "23" ]] ||
   fail "cash-back compatibility baseline changed historical queue names"
@@ -1105,7 +1108,13 @@ for path in sorted(root.glob("*/src/**/*.ts")):
     rel = path.relative_to(root).as_posix()
     if rel.startswith("common/") or "/test/" in rel or "/__test__/" in rel or rel.endswith(".test.ts"):
         continue
-    for block in re.split(r"(?=\bclass\s)", path.read_text(encoding="utf-8"))[1:]:
+    source = path.read_text(encoding="utf-8")
+    if "channel.consume(queue," in source:
+        queues = re.findall(r'\bqueue\s*=\s*"([^"]+)"', source)
+        if len(queues) != 1:
+            raise SystemExit(f"cannot identify durable consumer queue in {rel}")
+        names.add(queues[0])
+    for block in re.split(r"(?=\bclass\s)", source)[1:]:
         if not re.match(r"class\s+\w+(?:<[^>{]*>)?\s+extends\s+\w*Listener\b", block):
             continue
         match = re.search(r'\bserviceName(?:\s*:\s*string)?\s*=\s*"([^"]+)"', block)
@@ -1413,6 +1422,17 @@ moderation_deployments = by_kind.fetch("Deployment").select {
   |deployment| deployment.dig("metadata", "name") == "gaming-moderation-depl"
 }
 abort "exactly one Moderation deployment required" unless moderation_deployments.length == 1
+tennis_producers = by_kind.fetch("Deployment").to_h do |deployment|
+  env = deployment.dig("spec", "template", "spec", "containers", 0, "env") || []
+  [deployment.dig("metadata", "name"), env.select { |entry| entry["name"] == "TENNIS_CREATION_ENABLED" }]
+end.reject { |_, entries| entries.empty? }
+abort "tennis creation must be configured on both fixture producers only" unless
+  tennis_producers.keys.sort == %w[gaming-backoffice-depl gaming-event-depl]
+tennis_flags = tennis_producers.values.map do |entries|
+  abort "tennis creation requires one explicit boolean" unless entries.size == 1 && %w[false true].include?(entries.first["value"])
+  entries.first["value"]
+end
+abort "tennis fixture producers disagree on activation" unless tennis_flags.uniq.size == 1
 moderation = moderation_deployments.first
 abort "Moderation must remain a single replica" unless moderation.dig("spec", "replicas") == 1
 abort "Moderation rollout must prevent consumer overlap" unless moderation.dig(

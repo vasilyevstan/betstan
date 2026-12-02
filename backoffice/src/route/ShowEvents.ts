@@ -21,9 +21,14 @@ router.get("/api/backoffice", async (_req: Request, res: Response) => {
         decision: { $exists: false },
       } } },
     ],
-  }).sort({ status: 1, time: 1 });
+  }).select("+tennisReceipts").sort({ status: 1, time: 1 });
 
-  res.send(events);
+  res.send(events.map(event => {
+    const { tennisReceipts, ...item } = event.toObject();
+    if (!tennisReceipts?.length) return item;
+    const { publicationPending, ...resultRequest } = tennisReceipts[0];
+    return { ...item, resultRequest };
+  }));
 });
 
 export { router as ShowEvents };

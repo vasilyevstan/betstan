@@ -12,6 +12,11 @@ jest.mock("@betstan/common", () => {
   return {
     ...mocked,
     parseMarketBet: actual.parseMarketBet,
+    parseTennisMarketBet: actual.parseTennisMarketBet,
+    parseTennisMarketTarget: actual.parseTennisMarketTarget,
+    marketRevision: actual.marketRevision,
+    tennisLiveMarketId: actual.tennisLiveMarketId,
+    tennisOutcomeKey: actual.tennisOutcomeKey,
     assertMarketSlipCompatibility: actual.assertMarketSlipCompatibility,
     MarketValidationError: actual.MarketValidationError,
     nominalStakeMinor: actual.nominalStakeMinor,

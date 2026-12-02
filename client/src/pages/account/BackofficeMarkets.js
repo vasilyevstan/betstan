@@ -10,6 +10,7 @@ import MarketDefinitionEditor, { blankMarketDefinition } from './MarketDefinitio
 import MarketPreview, { PlayerPreview } from '../../components/MarketPreview';
 
 const TEMPLATES_PATH = '/api/backoffice/market-templates';
+const libraryPath = sport => sport === 'TENNIS' ? `${TEMPLATES_PATH}?sport=TENNIS` : TEMPLATES_PATH;
 const MIN_ODDS = 1.01;
 const MAX_ODDS = 1000;
 const PUBLISHING_MESSAGE = 'Publishing. The market goes live when pricing is confirmed.';
@@ -31,9 +32,10 @@ const resultBadge = (definition) => definition.settlementMode === 'FINAL_SCORE' 
 const validOdds = (value) => value !== '' && value !== null && value !== undefined
   && Number.isFinite(Number(value)) && Number(value) >= MIN_ODDS && Number(value) <= MAX_ODDS;
 const selectedMarketStatus = (data, marketId) => data?.markets.find((item) => item.marketId === marketId)?.status;
-const formatKickoff = (value) => {
+const formatKickoff = (value, tennis) => {
   const parsed = new Date(value ?? '');
-  return Number.isNaN(parsed.getTime()) ? 'Kickoff time unavailable' : `Kickoff ${format(parsed, 'MMMM do, yyyy H:mm')}`;
+  const label = tennis ? 'Match start' : 'Kickoff';
+  return Number.isNaN(parsed.getTime()) ? `${label} time unavailable` : `${label} ${format(parsed, 'MMMM do, yyyy H:mm')}`;
 };
 
 export const marketStatus = (market) => {
@@ -291,7 +293,7 @@ const MarketEditor = ({
   </section>;
 };
 
-const AddMarketPanel = ({ templates, starters, hasRetainedModel, busy, onCreate, onCancel }) => {
+const AddMarketPanel = ({ templates, starters, sport, hasRetainedModel, busy, onCreate, onCancel }) => {
   const groups = useMemo(() => {
     const saved = templates.filter((template) => !template.archived).map((template) => {
       const latest = latestVersion(template);
@@ -310,7 +312,9 @@ const AddMarketPanel = ({ templates, starters, hasRetainedModel, busy, onCreate,
   const [choice, setChoice] = useState(() => options.find((item) => !needsModel(item.definition))?.id ?? '');
   const option = options.find((item) => item.id === choice);
   const [values, setValues] = useState(() => (option ? parameterDefaults(option.definition) : {}));
-  const designer = <a href={`/backoffice/markets${window.location.search}`}>Market designer</a>;
+  const search = new URLSearchParams(window.location.search);
+  if (sport === 'TENNIS') search.set('sport', sport);
+  const designer = <a href={`/backoffice/markets${search.size ? `?${search}` : ''}`}>Market designer</a>;
   const choose = (next) => {
     setChoice(next.id);
     setValues(parameterDefaults(next.definition));
@@ -366,7 +370,7 @@ const AddMarketPanel = ({ templates, starters, hasRetainedModel, busy, onCreate,
   </form>;
 };
 
-const TemplateLibrary = ({ library, enabled, busy, onSave, onArchive, onDelete }) => {
+const TemplateLibrary = ({ library, sport, onSport, enabled, busy, onSave, onArchive, onDelete }) => {
   const [draft, setDraft] = useState(null);
   const [deleting, setDeleting] = useState(null);
   const sequence = useRef(0);
@@ -381,17 +385,20 @@ const TemplateLibrary = ({ library, enabled, busy, onSave, onArchive, onDelete }
     <div className="market-library__header">
       <div>
         <h2 className="market-editor__title">Template library</h2>
-        <p className="market-help">Templates are shared by all events; add one from an event's Markets page.
+        <p className="market-help">Templates are shared by events of the same sport; add one from an event's Markets page.
           Editing creates a new version; markets already on events keep theirs.</p>
       </div>
+      <label>Sport<select className="form-select" value={sport} disabled={busy || Boolean(draft)} onChange={e => onSport(e.target.value)}>
+        <option value="FOOTBALL">Football</option><option value="TENNIS">Tennis</option>
+      </select></label>
       <button type="button" className={marketActionClass(true)} disabled={busy || !enabled || Boolean(draft)}
-        onClick={() => open(blankMarketDefinition(), { start: '' })}>New template</button>
+        onClick={() => open(blankMarketDefinition(sport), { start: '' })}>New template</button>
     </div>
     {draft ? <div className="market-library__editor">
       {draft.templateId ? null : <label className="market-library__start">Start from<select className="form-select" value={draft.start}
         disabled={busy} onChange={(event) => {
           const starter = starters.find((item) => item.id === event.target.value);
-          open(starter ? copyDefinition(starter.definition) : blankMarketDefinition(), {
+          open(starter ? copyDefinition(starter.definition) : blankMarketDefinition(sport), {
             start: event.target.value, layout: starter?.layout, sourceName: starter?.definition.name,
           });
         }}>
@@ -409,7 +416,7 @@ const TemplateLibrary = ({ library, enabled, busy, onSave, onArchive, onDelete }
         {[{ id: '', definition: MANUAL_SAMPLE }, ...starters].map((starter) => <li key={starter.id}>
           <button type="button" className="market-choice" disabled={busy || !enabled}
             aria-label={`Use ${starter.id ? starter.definition.name : 'Free draw'} template`}
-            onClick={() => open(starter.id ? copyDefinition(starter.definition) : blankMarketDefinition(), {
+            onClick={() => open(starter.id ? copyDefinition(starter.definition) : blankMarketDefinition(sport), {
               start: starter.id, layout: starter.layout, sourceName: starter.id ? starter.definition.name : undefined,
             })}>
             <span className="market-choice__body">
@@ -535,13 +542,15 @@ const BackofficeMarketView = ({ eventId }) => {
     // The public catalog only tells whether automatic pricing exists; its failure leaves that unknown.
     const retained = axios.get(`/api/event/events/${encodeURIComponent(eventId)}/markets`)
       .then((response) => (typeof response.data?.hasRetainedModel === 'boolean' ? response.data.hasRetainedModel : null), () => null);
-    const [eventResponse, templates, model] = await Promise.all([axios.get(path), axios.get(TEMPLATES_PATH), retained]);
+    const [eventResponse, model] = await Promise.all([axios.get(path), retained]);
+    const templates = await axios.get(libraryPath(eventResponse.data.event?.sport));
     return { event: eventResponse.data, library: templates.data, hasRetainedModel: model };
   }, [eventId, path]);
   const {
     data: loaded, refreshing, busy, error, setError, loadError, message, setMessage, active, acting, feedback, reload, run,
   } = useMarketWorkspace(load);
   const data = loaded?.event;
+  const tennis = data?.event.sport === 'TENNIS';
   const library = loaded?.library;
   const hasRetainedModel = loaded?.hasRetainedModel ?? null;
   const [adding, setAdding] = useState(false);
@@ -574,7 +583,7 @@ const BackofficeMarketView = ({ eventId }) => {
   const banner = loadError ? { tone: 'danger', text: data ? `Couldn't refresh markets. ${loadError}` : `Couldn't load markets for this event. ${loadError}` }
     : !data || !library ? null
       : !authoringOn ? { tone: 'warning', text: 'Market authoring is off. You can view markets and record results for published manual markets.' }
-        : started ? { tone: 'warning', text: `${resulted ? 'This event has a final result.' : 'Kickoff has passed.'} Markets can't be added or changed. Record results for manual markets below.` }
+        : started ? { tone: 'warning', text: `${resulted ? 'This event has a final result.' : tennis ? 'The match has started.' : 'Kickoff has passed.'} Markets can't be added or changed. Record results for manual markets below.` }
           : hasRetainedModel === false ? { tone: 'info', text: 'This event has no pricing model, so only manual-result templates can be added. To use an automatic design here, copy it in the Market designer and set Result to Manual.' }
             : null;
   const selectMarket = (marketId) => {
@@ -611,8 +620,8 @@ const BackofficeMarketView = ({ eventId }) => {
     <header className="market-page-heading">
       <h1 className="h3" id="backoffice-markets-title">{data?.event.name || 'Event markets'}</h1>
       {data ? <p className="market-page-meta">
-        <span>{formatKickoff(data.event.time)}</span>
-        <span>{resulted ? 'Result recorded' : started ? 'Kicked off' : 'Before kickoff'}</span>
+        <span>{formatKickoff(data.event.time, tennis)}</span>
+        <span>{resulted ? 'Result recorded' : tennis ? started ? 'Match started' : 'Pre-match' : started ? 'Kicked off' : 'Before kickoff'}</span>
         <span>{data.event.visibility === 'ONLINE' ? 'Online' : data.event.visibility === 'OFFLINE' ? 'Offline' : 'Visibility unknown'}</span>
       </p> : null}
     </header>
@@ -652,7 +661,7 @@ const BackofficeMarketView = ({ eventId }) => {
           })}</ul> : null}
         </div>
         <div className="market-detail">
-          {adding && writable ? <AddMarketPanel templates={templates} starters={library?.starters ?? []}
+          {adding && writable ? <AddMarketPanel templates={templates} starters={library?.starters ?? []} sport={data.event.sport}
             hasRetainedModel={hasRetainedModel} busy={busy} onCreate={createMarket} onCancel={() => setAdding(false)} />
             : market ? <MarketEditor key={`${market.marketId}:${editorVersion}`} market={market} writable={writable}
               hasRetainedModel={hasRetainedModel} busy={busy} focusToken={focusToken}
@@ -669,9 +678,8 @@ const BackofficeMarketView = ({ eventId }) => {
   </section>;
 };
 
-const loadLibrary = async () => (await axios.get(TEMPLATES_PATH)).data;
-
-export const BackofficeMarketDesigner = () => {
+const DesignerWorkspace = ({ sport, onSport }) => {
+  const loadLibrary = useCallback(async () => (await axios.get(libraryPath(sport))).data, [sport]);
   const { data: library, refreshing, busy, error, loadError, message, feedback, reload, run } = useMarketWorkspace(loadLibrary);
   const templateRequest = useRef(null);
   const enabled = Boolean(library?.enabled) && !loadError;
@@ -709,10 +717,15 @@ export const BackofficeMarketDesigner = () => {
     {!library && !loadError ? <p role="status" className="market-help">Loading templates...</p> : null}
     {library ? <>
       <Feedback error={error} message={message} feedback={feedback} />
-      <TemplateLibrary library={library} enabled={enabled} busy={busy} onSave={saveTemplate} onArchive={archiveTemplate}
+      <TemplateLibrary library={library} sport={sport} onSport={onSport} enabled={enabled} busy={busy} onSave={saveTemplate} onArchive={archiveTemplate}
         onDelete={deleteTemplate} />
     </> : null}
   </section>;
+};
+
+export const BackofficeMarketDesigner = () => {
+  const [sport, setSport] = useState(() => new URLSearchParams(window.location.search).get('sport') === 'TENNIS' ? 'TENNIS' : 'FOOTBALL');
+  return <DesignerWorkspace key={sport} sport={sport} onSport={setSport} />;
 };
 
 const BackofficeMarkets = () => {

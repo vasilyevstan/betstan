@@ -1,5 +1,5 @@
 import express, { NextFunction, Request, Response } from "express";
-import { Event } from "../model/Event";
+import { confirmedFixtureFilter, Event } from "../model/Event";
 import {
   BadRequestError,
   BetKind,
@@ -8,6 +8,7 @@ import {
   EventVisibility,
   LiveMarketStatus,
   messengerWrapper,
+  TennisProductType, TennisLiveMarketType, parseTennisMarketTarget, tennisLiveMarketId, tennisOutcomeKey,
 } from "@betstan/common";
 import { LiveMarketType, TeamSide } from "../compat/LiveContract";
 import EventOddsSelectedPublisher from "../messaging/publisher/EventOddsSelectedPublisher";
@@ -41,6 +42,9 @@ const PRE_KICKOFF_MARKET_TYPES = new Set<LiveMarketType>([
   LiveMarketType.FIRST_MINUTE_GOAL,
 ]);
 
+const isTennisMarket = (type: LiveMarketType | TennisLiveMarketType): type is TennisLiveMarketType =>
+  type.startsWith("TENNIS_");
+
 let _publisher: EventOddsSelectedPublisher | null = null;
 const getPublisher = async (): Promise<EventOddsSelectedPublisher> => {
   if (!_publisher) {
@@ -64,8 +68,8 @@ const parseInteger = (value: unknown): number | null => {
 };
 
 const isLiveSelectionPhase = (
-  phase: EventPhase | undefined,
-  marketType?: LiveMarketType
+  phase: string | undefined,
+  marketType?: string
 ): boolean => {
   if (phase === undefined || phase === EventPhase.FULL_TIME) {
     return false;
@@ -73,7 +77,7 @@ const isLiveSelectionPhase = (
   if (phase === EventPhase.PRE_MATCH) {
     // Pre-kickoff candidacy: only the two dedicated pre-kickoff markets are
     // selectable while the event is still in phase PRE_MATCH.
-    return marketType !== undefined && PRE_KICKOFF_MARKET_TYPES.has(marketType);
+    return [...PRE_KICKOFF_MARKET_TYPES].some(type => type === marketType);
   }
   return true;
 };
@@ -115,7 +119,7 @@ const getEventTime = (event: {
 
 const hasPrematchStarted = (event: {
   time?: Date | string;
-  live?: { phase?: EventPhase; kickoffAt?: string | null } | null;
+  live?: { phase?: string; kickoffAt?: string | null } | null;
 }): boolean => {
   if (event.live && isLiveSelectionPhase(event.live.phase)) {
     return true;
@@ -163,7 +167,7 @@ router.post(
       return next(new BadRequestError("eventId must be provided"));
     }
 
-    const event = await Event.findOne({ eventId }).lean();
+    const event = await Event.findOne({ eventId, ...confirmedFixtureFilter }).lean();
 
     if (!event) {
       return next(new BadRequestError("Event not found"));
@@ -252,9 +256,9 @@ router.post(
 
       const publisher = await getPublisher();
       const principal = resolveOddsPrincipal(req);
-
-      publisher.publish({
-        data: {
+      const liveType = Object.values(LiveMarketType).find(type => type === selectedMarket.marketType);
+      const tennisType = Object.values(TennisLiveMarketType).find(type => type === selectedMarket.marketType);
+      const common = {
           userId: principal.userId,
           eventId: event.eventId,
           eventName: event.name,
@@ -263,22 +267,34 @@ router.post(
           oddsName:
             selectedSelection.label
             || getSelectionName(selectedSelection.side, event),
-          productName:
-            LIVE_MARKET_NAMES[selectedMarket.marketType] ||
-            selectedMarket.marketType,
+          productName: liveType ? LIVE_MARKET_NAMES[liveType] : tennisType
+            ? tennisType.slice(7).toLowerCase().replace(/_/g, " ") : selectedMarket.marketType,
           productId: selectedMarket.marketId,
           eventTime: getEventTime(event),
-          betKind: BetKind.LIVE,
+          betKind: BetKind.LIVE as const,
           marketId: selectedMarket.marketId,
-          marketType: selectedMarket.marketType,
           marketVersion: selectedMarket.marketVersion,
           quoteVersion: selectedMarket.quoteVersion,
           selectionId: selectedSelection.selectionId,
           side: selectedSelection.side,
           selectedAt: selectedAt.toISOString(),
           quoteValidUntil,
-        },
-      });
+      };
+      if (event.sport === "TENNIS") {
+        if (!tennisType || live.phase !== "TENNIS_PLAY" || !event.home || !event.away || !selectedMarket.targetLabel) {
+          return next(new BadRequestError("Invalid live tennis market"));
+        }
+        const target = parseTennisMarketTarget(tennisType, selectedMarket.target);
+        const prefix = `${tennisLiveMarketId(eventId, tennisType, target)}:${marketVersion}:`;
+        if (selectedMarket.marketId !== tennisLiveMarketId(eventId, tennisType, target) || !selectionId.startsWith(prefix)) {
+          return next(new BadRequestError("Invalid tennis occurrence"));
+        }
+        publisher.publish({ data: { ...common, sport: "TENNIS", marketType: tennisType, home: event.home, away: event.away,
+          target, targetLabel: selectedMarket.targetLabel, outcomeKey: tennisOutcomeKey(tennisType, selectionId.slice(prefix.length)) } });
+      } else {
+        if (isTennisMarket(selectedMarket.marketType) || live.phase === "TENNIS_PLAY") return next(new BadRequestError("Market does not belong to this sport"));
+        publisher.publish({ data: { ...common, marketType: selectedMarket.marketType } });
+      }
 
       refreshGuestCookie(req, res, principal);
       res.sendStatus(200);
@@ -289,6 +305,9 @@ router.post(
       return next(new BadRequestError("productId and oddsId must be provided"));
     }
 
+    if (event.sport === "TENNIS" && event.status === "RESULTED") {
+      return next(new BadRequestError("This tennis match has finished"));
+    }
     if (hasPrematchStarted(event)) {
       return next(new BadRequestError("Pre-match selections close at kickoff"));
     }
@@ -312,8 +331,7 @@ router.post(
     const publisher = await getPublisher();
     const principal = resolveOddsPrincipal(req);
 
-    const eventPayload = {
-      data: {
+    const data = {
         userId: principal.userId,
         eventId: event.eventId,
         eventName: event.name,
@@ -323,12 +341,21 @@ router.post(
         productName: selectedProduct.name,
         productId: selectedProduct.id,
         eventTime: getEventTime(event),
-        betKind: BetKind.PRE_MATCH,
+        betKind: BetKind.PRE_MATCH as const,
         selectedAt: new Date().toISOString(),
-      },
     };
-
-    publisher.publish(eventPayload);
+    if (event.sport === "TENNIS") {
+      const productType = Object.values(TennisProductType).find(type => type === selectedProduct.type);
+      if (!productType || !event.home || !event.away) return next(new BadRequestError("Invalid tennis product"));
+      const outcomeKey = tennisOutcomeKey(productType, selectedOdds.outcomeKey);
+      if (outcomeKey === "YES" || outcomeKey === "NO") return next(new BadRequestError("Invalid tennis pre-match outcome"));
+      publisher.publish({ data: { ...data, sport: "TENNIS", home: event.home, away: event.away, productType, outcomeKey } });
+    } else {
+      if (selectedOdds.outcomeKey !== undefined || Object.values(TennisProductType).some(type => type === selectedProduct.type)) {
+        return next(new BadRequestError("Product does not belong to this sport"));
+      }
+      publisher.publish({ data });
+    }
 
     refreshGuestCookie(req, res, principal);
     res.sendStatus(200);

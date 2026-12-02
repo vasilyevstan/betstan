@@ -1,7 +1,7 @@
 import {
   BetKind,
   IModerationAffectedRow,
-  IPlaceBetEvent,
+  SportPlaceBetEvent, SportSlipRow, TennisLiveMarketType, TennisMarketBet, parseTennisMarketBet,
   LiveMarketStatus,
   LiveMarketType,
   MarketBet,
@@ -15,6 +15,7 @@ import { createHash, randomUUID } from "crypto";
 import { Types } from "mongoose";
 import { Slip, SlipArchive } from "./Slip";
 import { SlipPublicationState } from "./SlipPublicationState";
+import { placedRow } from "./placedRow";
 
 type ModelId = string | { toString(): string };
 
@@ -34,8 +35,18 @@ interface MutableModerationAffectedRow {
   selectionId?: string | null;
 }
 
-export interface MutableSlipRow extends MutableModel {
-  marketBet?: MarketBet;
+interface StoredSportPick {
+  sport?: string | null;
+  home?: string | null;
+  away?: string | null;
+  productType?: string | null;
+  target?: unknown;
+  targetLabel?: string | null;
+  outcomeKey?: string | null;
+  marketBet?: MarketBet | TennisMarketBet;
+}
+
+export interface MutableSlipRow extends MutableModel, StoredSportPick {
   id?: string;
   _id?: ModelId;
   eventId: string;
@@ -49,7 +60,7 @@ export interface MutableSlipRow extends MutableModel {
   eventTime?: string | null;
   betKind?: BetKind | null;
   marketId?: string | null;
-  marketType?: LiveMarketType | null;
+  marketType?: LiveMarketType | TennisLiveMarketType | null;
   marketVersion?: number | null;
   quoteVersion?: number | null;
   selectionId?: string | null;
@@ -98,8 +109,7 @@ export interface MutablePublicationState {
   exhaustedAt?: string | null;
 }
 
-export interface MutableSubmittedEventRow {
-  marketBet?: MarketBet;
+export interface MutableSubmittedEventRow extends StoredSportPick {
   eventId: string;
   eventName: string;
   oddsId: string;
@@ -112,7 +122,7 @@ export interface MutableSubmittedEventRow {
   eventTime?: string | null;
   betKind?: BetKind | null;
   marketId?: string | null;
-  marketType?: LiveMarketType | null;
+  marketType?: LiveMarketType | TennisLiveMarketType | null;
   marketVersion?: number | null;
   quoteVersion?: number | null;
   selectionId?: string | null;
@@ -132,8 +142,7 @@ export interface SubmittedEventData {
   betKind?: BetKind | null;
 }
 
-export interface PlainSlipRow {
-  marketBet?: MarketBet;
+export interface PlainSlipRow extends StoredSportPick {
   _id?: string | Types.ObjectId;
   eventId: string;
   eventName: string;
@@ -146,7 +155,7 @@ export interface PlainSlipRow {
   eventTime?: string | null;
   betKind?: BetKind | null;
   marketId?: string | null;
-  marketType?: LiveMarketType | null;
+  marketType?: LiveMarketType | TennisLiveMarketType | null;
   marketVersion?: number | null;
   quoteVersion?: number | null;
   selectionId?: string | null;
@@ -178,7 +187,7 @@ export interface PlainSlip {
   rows: PlainSlipRow[];
 }
 
-export type PublishedSubmittedEventData = IPlaceBetEvent["data"] & {
+export type PublishedSubmittedEventData = SportPlaceBetEvent["data"] & {
   placementAttemptId?: string;
   submittedAt?: string;
 };
@@ -860,8 +869,12 @@ export const upsertDraftSlipRow = async (
   },
   guest?: { maxRows: number; expiresAt: Date }
 ): Promise<{ wasInserted: boolean; accepted: boolean }> => {
+  if (row.sport != null || row.outcomeKey != null || row.target != null || row.productType != null
+      || (row.marketType && Object.values(TennisLiveMarketType).some(t => t === row.marketType))) {
+    placedRow(row, String(row._id ?? ""), betKind);
+  }
   if (row.marketBet !== undefined) {
-    const quote = parseMarketBet(row.marketBet);
+    const quote = row.sport === "TENNIS" ? parseTennisMarketBet(row.marketBet) : parseMarketBet(row.marketBet);
     if (betKind !== BetKind.PRE_MATCH || quote.eventId !== row.eventId || quote.odds !== row.oddsValue) {
       throw new MarketValidationError("Market quote does not match the pre-match row");
     }
@@ -1144,7 +1157,7 @@ export const upsertDraftSlipRow = async (
 
 export const toPlaceBetRows = (
   slip: MutableSlip
-): IPlaceBetEvent["data"]["rows"] => {
+): SportSlipRow[] => {
   const slipBetKind = normalizeBetKind(slip.betKind);
 
   return Array.from(slip.rows).map((row) => {
@@ -1154,28 +1167,7 @@ export const toPlaceBetRows = (
       throw new Error("Slip row id is missing");
     }
 
-    return {
-      eventId: row.eventId,
-      eventName: row.eventName,
-      oddsId: row.oddsId,
-      oddsValue: row.oddsValue,
-      oddsName: row.oddsName,
-      productName: row.productName,
-      productId: row.productId,
-      timestamp: row.timestamp,
-      id: rowId,
-      eventTime: row.eventTime ?? undefined,
-      betKind: normalizeBetKind(row.betKind ?? slipBetKind),
-      marketId: row.marketId ?? undefined,
-      marketType: row.marketType ?? undefined,
-      marketVersion: row.marketVersion ?? undefined,
-      quoteVersion: row.quoteVersion ?? undefined,
-      selectionId: row.selectionId ?? undefined,
-      side: row.side ?? undefined,
-      selectedAt: row.selectedAt ?? undefined,
-      quoteValidUntil: row.quoteValidUntil ?? undefined,
-      marketBet: row.marketBet === undefined ? undefined : parseMarketBet(row.marketBet),
-    };
+    return placedRow(row, rowId, normalizeBetKind(row.betKind ?? slipBetKind));
   });
 };
 
@@ -1573,26 +1565,5 @@ export const toPublishedSubmittedEventData = (
   placementAttemptId: canonicalPlacementAttemptId(submittedEvent),
   wager: submittedEvent.wager,
   betKind: submittedEvent.betKind ?? undefined,
-  rows: Array.from(submittedEvent.rows).map((row) => ({
-    eventId: row.eventId,
-    eventName: row.eventName,
-    oddsId: row.oddsId,
-    oddsValue: row.oddsValue,
-    oddsName: row.oddsName,
-    productName: row.productName,
-    productId: row.productId,
-    timestamp: row.timestamp,
-    id: row.id,
-    eventTime: row.eventTime ?? undefined,
-    betKind: row.betKind ?? undefined,
-    marketId: row.marketId ?? undefined,
-    marketType: row.marketType ?? undefined,
-    marketVersion: row.marketVersion ?? undefined,
-    quoteVersion: row.quoteVersion ?? undefined,
-    selectionId: row.selectionId ?? undefined,
-    side: row.side ?? undefined,
-    selectedAt: row.selectedAt ?? undefined,
-    quoteValidUntil: row.quoteValidUntil ?? undefined,
-    marketBet: row.marketBet === undefined ? undefined : parseMarketBet(row.marketBet),
-  })),
+  rows: Array.from(submittedEvent.rows).map(row => placedRow(row, row.id, row.betKind)),
 });

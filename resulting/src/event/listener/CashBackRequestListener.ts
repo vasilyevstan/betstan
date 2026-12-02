@@ -12,12 +12,16 @@ export class CashBackRequestListener extends AListener<ICashBackRequestEvent> {
   }
 
   async onMessage(event: ICashBackRequestEvent, message: ConsumeMessage): Promise<void> {
-    if (event.sender !== "bet_cash_back_request") {
+    if (event?.sender !== "bet_cash_back_request" || !["QUOTE", "CONFIRM"].includes(event.data?.action)) {
       console.error("resulting_cash_back_invalid_request_sender");
       this.channel.nack(message, false, false);
       return;
     }
-    await getCashBackCoordinator(this.connection).receiveRequest(event.data);
+    try { await getCashBackCoordinator(this.connection).receiveRequest(event.data); }
+    catch {
+      this.channel.nack(message, false, false); // Bet retries until its operation receives the durable outcome.
+      return;
+    }
     this.ack(message);
   }
 }

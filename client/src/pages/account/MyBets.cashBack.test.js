@@ -115,6 +115,38 @@ afterEach(() => {
   Object.defineProperty(window, 'crypto', { configurable: true, value: originalCrypto });
 });
 
+it('shows the archived tennis pick, actual winner and recorded return on the remainder without a current event', async () => {
+  installApi({ bets: [bet({ status: 'WIN', cashBackFinancial: financial({ status: 'WIN', remainingStakeMinor: 6000,
+    cumulativeClosedStakeMinor: 4000, cumulativeReturnMinor: 2000 }), settledPosition: { stakeMinor: 6000, returnMinor: 11340 },
+    rows: [{ id: 'out-four', eventId: 'retired', sport: 'TENNIS', betKind: 'LIVE', home: 'Avery', away: 'Blair',
+      eventName: 'Avery – Blair', oddsName: 'Player A', productName: 'Next out', targetLabel: 'Rally out 4',
+      oddsValue: 1.89, marketId: 'four', marketVersion: 1, marketType: 'TENNIS_NEXT_OUT',
+      winningSelection: 'four:1:HOME', status: 'WIN' }] })] });
+  mount();
+  fireEvent.click(await screen.findByRole('button', { name: /Bet details/ }));
+  expect(card()).toHaveTextContent('Player A (winner: Avery)');
+  expect(card()).toHaveTextContent('Rally out 4');
+  expect(card()).toHaveTextContent('Remainder stake that settled: 60.00');
+  expect(card()).toHaveTextContent('Settled return on remaining stake: 113.40');
+  expect(card()).toHaveTextContent('Cumulative recorded nominal return: 20.00');
+  expect(axios.get.mock.calls.some(([url]) => url.startsWith('/api/event'))).toBe(false);
+});
+
+it('allows requesting a server quote for a pre-match tennis Builder but not a football custom ticket', async () => {
+  const placed = bet(), row = placed.rows[0];
+  const marketBet = { kind: 'BUILDER', sport: 'TENNIS', schemaVersion: 2, selections: [
+    { marketId: 'winner', outcomeKey: 'HOME', marketName: 'Match winner', label: 'Rowan' },
+    { marketId: 'opening', outcomeKey: 'AWAY', marketName: 'Opening game', label: 'Quinn' },
+  ] };
+  installApi({ bets: [bet({ rows: [{ ...row, sport: 'TENNIS', betKind: 'PRE_MATCH', marketBet }] }),
+    bet({ slipId: 'football', rows: [{ ...row, marketBet: { ...marketBet, sport: 'FOOTBALL', schemaVersion: 1 } }] })] });
+  mount();
+  await waitFor(() => expect(within(card()).getByRole('button', { name: 'Get cash-back offer' })).toBeEnabled());
+  expect(within(card('football')).queryByRole('button', { name: 'Get cash-back offer' })).toBeNull();
+  fireEvent.click(within(card()).getByRole('button', { name: 'Get cash-back offer' }));
+  await within(card()).findByRole('button', { name: 'Confirm full cash back' });
+});
+
 it('shows the exact partial offer and all original identities before a separate confirmation, without repricing', async () => {
   const state = installApi({ confirm: accepted });
   mount();

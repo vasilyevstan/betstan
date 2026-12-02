@@ -1,8 +1,11 @@
-import { createHash, randomUUID } from "crypto";
-import { INewEventEvent, messengerWrapper } from "@betstan/common";
+import { randomUUID } from "crypto";
+import { messengerWrapper, parseTennisNewEvent, SportNewEvent } from "@betstan/common";
 import EventTemplate from "../data/EventTemplate";
 import NewEventPublisher from "../messaging/publisher/NewEventPublisher";
 import { Event } from "../model/Event";
+import { enumerateSchedulerSlots, planPairedSlotCutover } from "./schedulerSlots";
+import { SchedulerGeneration } from "../model/SchedulerGeneration";
+import { tennisEventTemplate } from "../data/TennisEventTemplate";
 
 export interface EventSchedulerConfig {
   enabled: boolean;
@@ -10,12 +13,13 @@ export interface EventSchedulerConfig {
   horizonMinutes: number;
   tickMs: number;
   maxInsertsPerTick: number;
+  createTennis?: boolean;
 }
 
 export interface SchedulerPublisher {
   init(): Promise<void>;
   initConfirmChannel(): Promise<void>;
-  publishWithConfirm(event: INewEventEvent): Promise<void>;
+  publishWithConfirm(event: SportNewEvent): Promise<void>;
 }
 
 interface EventSchedulerOptions {
@@ -92,6 +96,7 @@ export const getEventSchedulerConfig = (
       1000
     ),
     maxInsertsPerTick: Math.min(poolSize, maxInsertsPerTick),
+    ...(env.TENNIS_CREATION_ENABLED === "true" ? { createTennis: true } : {}),
   };
 };
 
@@ -199,31 +204,31 @@ export class EventScheduler {
     await this.publishFutureSlots(now);
   }
 
-  private async insertMissingSlots(now: Date): Promise<void> {
-    const horizonMs = this.config.horizonMinutes * 60 * 1000;
-    const slotMs = Math.max(
-      60 * 1000,
-      Math.floor(horizonMs / this.config.poolSize)
-    );
-    const firstIndex = Math.floor(now.getTime() / slotMs) + 1;
-    let inserted = 0;
+  private async generation(now: Date) {
+    const key = "scheduled-fixtures";
+    const pinned = await SchedulerGeneration.findById(key).lean();
+    if (pinned || !this.config.createTennis) return pinned ?? undefined;
+    const horizonMs = this.config.horizonMinutes * 60_000;
+    const spacing = Math.floor(horizonMs / this.config.poolSize);
+    const newest = await Event.findOne({ source: "SCHEDULER", slotKey: { $type: "string" } })
+      .sort({ time: -1 }).select("slotKey").lean();
+    // Include the complete outstanding writer horizon, not just rows already observed.
+    const fence = `${spacing}:${Math.floor((now.getTime() + horizonMs) / spacing)}`;
+    const candidate = planPairedSlotCutover(this.config, newest?.slotKey ? [fence, newest.slotKey] : [fence]);
+    return SchedulerGeneration.findOneAndUpdate({ _id: key }, { $setOnInsert: candidate },
+      { new: true, upsert: true }).orFail().lean();
+  }
 
-    for (
-      let index = firstIndex;
-      index < firstIndex + this.config.poolSize &&
-      inserted < this.config.maxInsertsPerTick;
-      index++
-    ) {
-      const slotKey = `${slotMs}:${index}`;
-      const eventId = createHash("sha256")
-        .update(slotKey)
-        .digest("hex")
-        .slice(0, 24);
-      const template = new EventTemplate(
+  private async insertMissingSlots(now: Date): Promise<void> {
+    let inserted = 0;
+    const cutover = await this.generation(now);
+    for (const { slotKey, eventId, kickoffMs, sport } of enumerateSchedulerSlots(this.config, now, cutover)) {
+      if (sport === "TENNIS" && !this.config.createTennis) continue;
+      const template = sport === "TENNIS" ? tennisEventTemplate(eventId, new Date(kickoffMs)) : new EventTemplate(
         eventId,
         undefined,
         undefined,
-        new Date(index * slotMs).toISOString()
+        new Date(kickoffMs).toISOString()
       );
 
       try {
@@ -248,6 +253,7 @@ export class EventScheduler {
         );
         if (result.upsertedCount === 1) {
           inserted++;
+          if (inserted >= this.config.maxInsertsPerTick) break;
         }
       } catch (err: unknown) {
         if (!isDuplicateKeyError(err)) {
@@ -261,6 +267,7 @@ export class EventScheduler {
     await Event.updateMany(
       {
         source: "SCHEDULER",
+        sport: { $ne: "TENNIS" },
         slotKey: { $type: "string" },
         newEventPublishedAt: null,
         time: { $lt: now },
@@ -283,7 +290,7 @@ export class EventScheduler {
       source: "SCHEDULER",
       slotKey: { $type: "string" },
       newEventPublishedAt: null,
-      time: { $gte: now },
+      $or: [{ time: { $gte: now } }, { sport: "TENNIS" }],
     }).sort({ time: 1 });
 
     for (const event of pendingEvents) {
@@ -313,15 +320,16 @@ export class EventScheduler {
 
       try {
         const publisher = await this.getPublisher();
-        await publisher.publishWithConfirm({
-          data: {
+        const fixture = {
             id: claimedEvent.eventId,
             name: claimedEvent.name,
             time: claimedEvent.time.toISOString(),
             home: claimedEvent.home as string,
             away: claimedEvent.away as string,
-          },
-        });
+        };
+        await publisher.publishWithConfirm(claimedEvent.sport === "TENNIS"
+          ? { data: parseTennisNewEvent({ ...fixture, sport: claimedEvent.sport, tennisModel: claimedEvent.tennisModel }) }
+          : { data: fixture });
         await Event.updateOne(
           {
             _id: claimedEvent._id,

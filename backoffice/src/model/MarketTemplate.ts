@@ -1,4 +1,4 @@
-import { MarketTemplateVersion } from "@betstan/common";
+import { MarketTemplateVersion, TennisMarketTemplateVersion } from "@betstan/common";
 import { Schema, model } from "mongoose";
 import { MarketLayout } from "../service/MarketLayout";
 
@@ -7,11 +7,11 @@ interface TemplateRecord {
   revision: number;
   archived: boolean;
   creationFingerprint: string;
-  versions: MarketTemplateVersion[];
+  versions: (MarketTemplateVersion | TennisMarketTemplateVersion)[];
   layouts?: Record<string, MarketLayout>;
 }
 
-const versionSchema = new Schema<MarketTemplateVersion>({
+const versionSchema = new Schema<MarketTemplateVersion | TennisMarketTemplateVersion>({
   id: { type: String, required: true },
   version: { type: Number, required: true },
   definition: { type: Schema.Types.Mixed, required: true },
@@ -34,6 +34,7 @@ export const publicMarketTemplate = ({ creationFingerprint: _fingerprint, layout
   creationFingerprint?: string;
 }) => ({
   ...template,
+  ...(template.versions[0]?.definition.schemaVersion === 2 ? { sport: "TENNIS" as const } : {}),
   versions: template.versions.map(version => ({
     ...version, ...(layouts?.[version.version] ? { layout: layouts[version.version] } : {}),
   })),

@@ -48,6 +48,7 @@ router.post("/api/backoffice/result", async (req: Request, res: Response) => {
   const event = await Event.findOneAndUpdate(
     {
       eventId,
+      $or: [{ sport: { $exists: false } }, { sport: "FOOTBALL" }],
       status: { $ne: EventStatus.RESULTED },
       newEventPublicationPending: { $ne: true },
       $and: [cashBackAuthorityWritable],
@@ -71,6 +72,10 @@ router.post("/api/backoffice/result", async (req: Request, res: Response) => {
     );
     if (!existingEvent) {
       res.status(404).send({ message: "Event not found" });
+      return;
+    }
+    if (existingEvent.sport === "TENNIS") {
+      res.status(409).send({ message: "Tennis results require ordered set scores and Gamecenter confirmation" });
       return;
     }
     if (existingEvent.cashBackHold) {

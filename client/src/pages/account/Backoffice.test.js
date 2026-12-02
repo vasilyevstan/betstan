@@ -81,6 +81,49 @@ describe('public Backoffice access', () => {
     axios.post.mockResolvedValue({ data: {} });
   });
 
+  it('creates a public tennis match using player names and never submits a duplicate player', async () => {
+    renderBackoffice();
+    await screen.findByText(event.name);
+    fireEvent.change(screen.getByLabelText('Sport'), { target: { value: 'TENNIS' } });
+    fireEvent.change(screen.getByLabelText('First player'), { target: { value: 'Quinn' } });
+    fireEvent.change(screen.getByLabelText('Second player'), { target: { value: 'quinn' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create', exact: true }));
+    expect(await screen.findByText('Enter two different players.')).toBeVisible();
+    expect(axios.post).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('Second player'), { target: { value: 'Rowan' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create', exact: true }));
+    await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/backoffice/new_event',
+      expect.objectContaining({ sport: 'TENNIS', home: 'Quinn', away: 'Rowan', requestId: expect.any(String) })));
+  });
+
+  it('submits ordered sets against the reviewed tennis revision; pending and stale requests never appear as final', async () => {
+    const court = { ...event, sport: 'TENNIS' };
+    axios.get.mockResolvedValueOnce({ data: [court] })
+      .mockResolvedValueOnce({ data: { event: { ...court, resultRevision: 16, completedSets: [{ homeGames: 4, awayGames: 6 }] } } });
+    axios.post.mockImplementation(async (_url, data) => ({ status: 202, data: { resultRequest: { ...data, disposition: 'PENDING' } } }));
+    renderBackoffice();
+    fireEvent.click(await screen.findByRole('button', { name: 'Review and enter result' }));
+    const input = await screen.findByLabelText('Final sets · Home first');
+    expect(input).toHaveValue('4-6');
+    expect(screen.queryByLabelText('Home score')).not.toBeInTheDocument();
+    fireEvent.change(input, { target: { value: '4-6, 7-6, 6-3' } });
+    fireEvent.click(screen.getByText('Submit result request'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('tiebreak points');
+    expect(axios.post).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: '4-6, 7-6 (7-5), 6-3' } });
+    fireEvent.click(screen.getByText('Submit result request'));
+    expect(await screen.findByText('Waiting for Gamecenter.')).toBeVisible();
+    const [url, payload] = axios.post.mock.calls[0];
+    expect(url).toBe('/api/backoffice/result');
+    expect(payload).toEqual({ sport: 'TENNIS', eventId: court.eventId, requestId: expect.any(String), expectedRevision: 16,
+      sets: [{ homeGames: 4, awayGames: 6 }, { homeGames: 7, awayGames: 6, tiebreak: { homePoints: 7, awayPoints: 5 } }, { homeGames: 6, awayGames: 3 }] });
+    axios.get.mockResolvedValueOnce({ data: { resultRequest: { ...payload, disposition: 'STALE' } } });
+    fireEvent.click(screen.getByRole('button', { name: 'Check result request' }));
+    expect(await screen.findByText(/The match advanced/)).toBeVisible();
+    expect(within(screen.getByRole('article', { name: court.name })).getByText('Not recorded')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Review and enter result' })).toBeVisible();
+  });
+
   it.each([
     ['anonymous visitors', undefined],
     ['ordinary users', { email: 'user@example.com', role: 'USER' }],

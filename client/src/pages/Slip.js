@@ -170,7 +170,8 @@ const SlipBoardPanel = ({
       return <div className="slip-row-card" key={rowId ?? `${row.eventId}-${row.oddsId}`} ref={reveal ? revealRowRef : null}>
         <div>
           <div>{row.eventName}</div>
-          <div className="slip-row-card__meta">Kickoff {formatTimestamp(row.eventTime ?? row.timestamp)}</div>
+          {row.sport === 'TENNIS' && <small>Tennis{row.targetLabel && ` · ${row.targetLabel}`}</small>}
+          <div className="slip-row-card__meta">{row.sport === 'TENNIS' ? 'Match start' : 'Kickoff'} {formatTimestamp(row.eventTime ?? row.timestamp)}</div>
         </div>
         <button
           aria-label={`Remove ${row.oddsName} from ${getBetKindLabel(betKind)} slip`}

@@ -4,6 +4,7 @@ import { Server } from "http";
 import { createHash } from "crypto";
 import type { APublisher, IAmqpConnection, IEvent, IEventResultEvent, IPlaceBetEvent, QueueNames } from "@betstan/common";
 import type { Application } from "express";
+import { isolatedCashBackBroker } from "./cashBackTestBroker";
 
 interface Listener { init(): Promise<void>; listen(): void }
 interface Worker { init?(): Promise<void>; start(): Promise<void>; stop(): Promise<void> }
@@ -22,7 +23,7 @@ const uri = process.env.CASH_BACK_TEST_MONGO_URI;
 const broker = process.env.CASH_BACK_TEST_RABBIT_URI;
 if (
   !uri || !/^mongodb:\/\/127\.0\.0\.1:\d+\/cashback_it_[a-z0-9_]+$/.test(uri)
-  || !broker || !/^amqp:\/\/cashback_test:cashback_test@127\.0\.0\.1:\d+$/.test(broker)
+  || !isolatedCashBackBroker(broker)
 ) throw new Error("Only explicitly isolated loopback test infrastructure is allowed");
 const load = createRequire(resolve(root, role, "package.json"));
 const mongo: typeof import("mongoose") = load("mongoose");
@@ -45,6 +46,7 @@ let resumePublication: (() => void) | undefined;
 let publicationGate: Promise<void> | undefined;
 let replayPublishers: import("../service/resulting").SettlementPublishers | undefined;
 const normalSettlements = new Map<string, number>();
+const completedTennisFinals = new Map<string, number>();
 const object = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 
@@ -82,16 +84,20 @@ const listeners = async (paths: readonly [string, string][]) => {
 
 class FixturePublisher extends common.APublisher<IEvent> {
   serviceName = "cashback_transport_fixture";
-  constructor(public queue: QueueNames) { super(common.messengerWrapper.connection); }
+  constructor(public queue: QueueNames, sender?: string) {
+    super(common.messengerWrapper.connection);
+    if (sender) this.serviceName = sender;
+  }
 }
-const publishers = new Map<QueueNames, FixturePublisher>();
-const publish = async (queue: QueueNames, data: unknown) => {
+const publishers = new Map<string, FixturePublisher>();
+const publish = async (queue: QueueNames, data: unknown, sender?: string) => {
   if (!object(data)) throw new Error("Fixture message data must be an object");
-  let publisher = publishers.get(queue);
+  const key = `${queue}/${sender ?? ""}`;
+  let publisher = publishers.get(key);
   if (!publisher) {
-    publisher = new FixturePublisher(queue);
+    publisher = new FixturePublisher(queue, sender);
     await publisher.initConfirmChannel();
-    publishers.set(queue, publisher);
+    publishers.set(key, publisher);
   }
   await publisher.publishWithConfirm({ data });
 };
@@ -113,6 +119,18 @@ const start = async () => {
   await mongo.connect(uri);
   await common.messengerWrapper.connect(broker);
   if (role === "resulting") {
+    // Observe successful returns from the real broker consumer, not merely
+    // publisher confirms (or acknowledgements of parked failures).
+    const service: typeof import("../service/resulting") = load("./src/service/resulting");
+    const handleFinal = service.processFinalScore;
+    service.processFinalScore = async (...args) => {
+      const result = await handleFinal(...args);
+      const data = args[0].data;
+      if ("sport" in data && data.sport === "TENNIS") {
+        completedTennisFinals.set(data.eventId, (completedTennisFinals.get(data.eventId) ?? 0) + 1);
+      }
+      return result;
+    };
     const operations: typeof import("../model/CashBackOperation") = load("./src/model/CashBackOperation");
     const quoteUpdate = operations.CashBackOperation.collection.updateOne.bind(operations.CashBackOperation.collection);
     operations.CashBackOperation.collection.updateOne = async (filter, changes, options) => {
@@ -227,6 +245,7 @@ const start = async () => {
       ["./src/event/listener/NewEventListener", "default"],
       ["./src/event/listener/EventResultListener", "default"],
       ["./src/event/listener/CashBackSourceListener", "CashBackSourceListener"],
+      ...(role === "backoffice" ? [["./src/event/listener/MarketPublishedListener", "MarketPublishedListener"] as [string, string]] : []),
     ]);
   }
   if (role === "backoffice" || role === "bet") {
@@ -306,7 +325,7 @@ const handle = async ({ action, data = {} }: Command): Promise<unknown> => {
     if (role !== "backoffice" && role !== "gamemaster") throw new Error("Wrong source database");
     const module: { Event: import("mongoose").Model<Record<string, unknown>> } = load("./src/model/Event");
     const event = await module.Event.findOne({ eventId: data.eventId })
-      .select("+cashBackGeneration +cashBackHold +cashBackAuthorityIntent +cashBackArchived +cashBackAuthoritySnapshot").lean();
+      .select("+cashBackGeneration +cashBackHold +cashBackAuthorityIntent +cashBackArchived +cashBackAuthoritySnapshot +tennisModelPublication").lean();
     const intent = object(event?.cashBackAuthorityIntent) ? event.cashBackAuthorityIntent : undefined;
     const message = object(intent?.message) ? intent.message : undefined;
     const snapshot = event?.cashBackAuthoritySnapshot ?? message?.data;
@@ -314,6 +333,7 @@ const handle = async ({ action, data = {} }: Command): Promise<unknown> => {
       status: event.status, generation: event.cashBackGeneration,
       held: Boolean(event.cashBackHold), intent: Boolean(event.cashBackAuthorityIntent),
       archived: Boolean(event.cashBackArchived),
+      hasModelReceipt: Boolean(event.tennisModelPublication),
       preKickoffPublished: Boolean(event.livePreKickoffPublishedAt),
       snapshotHash: snapshot ? createHash("sha256").update(JSON.stringify(snapshot)).digest("hex") : undefined,
     } : null;
@@ -346,6 +366,13 @@ const handle = async ({ action, data = {} }: Command): Promise<unknown> => {
       { $sort: { offset: 1 } },
     ]).toArray();
   }
+  if (action === "completed-tennis-finals") return completedTennisFinals.get(String(data.eventId)) ?? 0;
+  if (action === "accounting-movements") {
+    if (role !== "resulting") throw new Error("Wrong accounting owner");
+    const { AccountingMovement }: typeof import("../service/accountingHistory") = load("./src/service/accountingHistory");
+    const stored = await AccountingMovement.find({ slipId: data.slipId }).sort({ revision: 1 }).lean();
+    return stored.map(row => row.movement);
+  }
   if (action === "ledger-state") {
     if (role !== "resulting") throw new Error("Wrong ledger owner");
     const module: typeof import("../model/FinalScoreLedger") = load("./src/model/FinalScoreLedger");
@@ -361,7 +388,7 @@ const handle = async ({ action, data = {} }: Command): Promise<unknown> => {
     const pending = object(bet?.cashBackPending) ? bet.cashBackPending : undefined;
     const operation = object(pending?.operation) ? pending.operation : undefined;
     return bet ? {
-      status: bet.status, financial: bet.cashBackFinancial, wager: bet.wager,
+      status: bet.status, financial: bet.cashBackFinancial, wager: bet.wager, settledPosition: bet.settledPosition,
       pending: pending ? { state: pending.state, operationId: operation?.operationId } : null,
     } : null;
   }
@@ -376,7 +403,8 @@ const handle = async ({ action, data = {} }: Command): Promise<unknown> => {
       active: active ? { id: active._id.toString(), status: active.status } : null,
       archiveHash: archived ? createHash("sha256").update(JSON.stringify(archived)).digest("hex") : null,
       receiptHash: operation?.outcome ? createHash("sha256").update(JSON.stringify(operation.outcome)).digest("hex") : null,
-      financial: archived?.cashBackFinancial, normalSettlements: normalSettlements.get(String(data.slipId)) ?? 0,
+      financial: archived?.cashBackFinancial, accounting: archived?.accounting,
+      normalSettlements: normalSettlements.get(String(data.slipId)) ?? 0,
     };
   }
   if (["replay-placement", "replay-approval", "replay-result"].includes(action)) {
@@ -408,6 +436,18 @@ const handle = async ({ action, data = {} }: Command): Promise<unknown> => {
   }
   if (action === "result") {
     await publish(common.QueueNames.EVENT_RESULT, data);
+    return true;
+  }
+  if (action === "tennis-fixture") {
+    await publish(common.QueueNames.NEW_EVENT, data, "event_new_event");
+    return true;
+  }
+  if (action === "tennis-model") {
+    await publish(common.QueueNames.MARKET_PUBLISHED, data, "event_market_published");
+    return true;
+  }
+  if (action === "tennis-final") {
+    await publish(common.QueueNames.EVENT_RESULT, data, "gamemaster_result_set");
     return true;
   }
   if (action === "stop") { await close(); return true; }

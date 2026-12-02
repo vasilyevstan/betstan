@@ -197,9 +197,11 @@ const HandleMyBetsList = ({ currentUser, isCurrentUserResolved = true, onAuthRef
     const financial = bet.cashBackFinancial;
     const terminal = isTerminalBetStatus(bet.status);
     const settled = ['WIN', 'LOSS', 'VOID'].includes(bet.status);
-    const remainder = financial?.remainingStakeMinor ?? parseStakeMinor(String(bet.wager));
+    const remainder = bet.settledPosition?.stakeMinor ?? financial?.remainingStakeMinor ?? parseStakeMinor(String(bet.wager));
     const returnOdds = settlementOddsForBet(bet);
     const hasCustomMarket = rows.some((row) => row.marketBet);
+    const unsupportedCashBack = rows.some((row) => row.marketBet && !(row.sport === 'TENNIS'
+      && row.betKind === 'PRE_MATCH' && row.marketBet.schemaVersion === 2 && row.marketBet.sport === 'TENNIS'));
     const nominalReturn = remainder === null
       ? returnOdds ? (Number(returnOdds) * bet.wager).toFixed(2) : 'Unavailable'
       : possibleReturn(remainder, returnOdds);
@@ -263,6 +265,7 @@ const HandleMyBetsList = ({ currentUser, isCurrentUserResolved = true, onAuthRef
           return <div className="row my-bets-row" key={row._id || row.id}>
             <div className={`col-5 col-md-4${rowColor}`} data-label="Event / Time">
               <div className="my-bets-event-name">{row.eventName}</div>
+              {row.sport === 'TENNIS' && <div className="my-bets-event-time">Tennis{row.targetLabel && ` · ${row.targetLabel}`}</div>}
               <div className="my-bets-event-time">Event time: {formatRowTimestamp(row.eventTime ?? row.timestamp)}</div>
             </div>
             <div className={`col-3 col-md-3${rowColor}`} data-label="Market">
@@ -289,7 +292,9 @@ const HandleMyBetsList = ({ currentUser, isCurrentUserResolved = true, onAuthRef
       <div className="my-bets-footer">
         <span>Accepted total odds: {totalOdds.toFixed(2)}</span>
         {!terminal ? <span>Possible return on remaining stake: {nominalReturn} Stanbucks</span> : null}
-        {hasCustomMarket && settled ? <span>Settled return (nominal): {bet.status === 'WIN' ? nominalReturn
+        {settled && rows.some((row) => row.sport === 'TENNIS') ? <span>Settled return on remaining stake: {bet.settledPosition
+          ? `${formatMinor(bet.settledPosition.returnMinor)} Stanbucks` : 'Not available'}</span>
+          : hasCustomMarket && settled ? <span>Settled return (nominal): {bet.status === 'WIN' ? nominalReturn
           : bet.status === 'VOID' ? Number(bet.wager).toFixed(2) : '0.00'} Stanbucks</span> : null}
         {financial?.cumulativeClosedStakeMinor > 0 ? <>
           <span>Cumulative closed principal: {formatMinor(financial.cumulativeClosedStakeMinor)} Stanbucks</span>
@@ -298,7 +303,7 @@ const HandleMyBetsList = ({ currentUser, isCurrentUserResolved = true, onAuthRef
       </div>
       </div> : null}
       <div className="card-body my-bets-cash-back">
-        {hasCustomMarket ? <p className="market-help">{cashBackReason('MARKET_BET_UNSUPPORTED')}</p> : <CashBackPanel bet={bet} ownerId={currentUser?.id} model={model}
+        {unsupportedCashBack ? <p className="market-help">{cashBackReason('MARKET_BET_UNSUPPORTED')}</p> : <CashBackPanel bet={bet} ownerId={currentUser?.id} model={model}
           draft={drafts.ownerId === currentUser?.id ? drafts.values[bet.slipId] ?? emptyCashBackDraft : emptyCashBackDraft}
           onDraftChange={updateDraft} />}
       </div>

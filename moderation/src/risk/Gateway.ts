@@ -1,4 +1,6 @@
-import { IModerationAffectedRow, IPlaceBetEvent, ModerationDecisionReasonCode, ModerationDeclineReason, ModerationStatus } from "@betstan/common";
+import { IModerationAffectedRow, SportPlaceBetEvent, ModerationDecisionReasonCode, ModerationDeclineReason, ModerationStatus } from "@betstan/common";
+import { exactTennisWindow, tennisLiveFailure } from "../service/TennisAdmission";
+import { hasSlipStamp, needsSlipReceipt } from "../service/SlipReceiptVerifier";
 import { ClientSession } from "mongoose";
 import { Bet } from "../model/Bet";
 import { ParkedPlaceBet, ParkedPlaceBetStatus } from "../model/ParkedPlaceBet";
@@ -30,16 +32,19 @@ async function realisedFor(rules: Rule[], userId: string, now: Date, session: Cl
   }).limit(10001).session(session).lean();
 }
 
-export async function receiveRisk(event: IPlaceBetEvent, _now: Date, rawData: unknown = event.data): Promise<any> {
+export async function receiveRisk(event: SportPlaceBetEvent, _now: Date, rawData: unknown = event.data): Promise<any> {
   return transaction(async (session, policy, now) => {
     const data: any = event.data;
     const hash = placementFingerprint(data);
+    const rawHash = fingerprint(rawData);
+    const needsStamp = needsSlipReceipt(data);
     const previous = await RiskPosition.findById(data.slipId).session(session).lean() as any;
     if (previous) {
-      if (previous.fingerprint !== hash) throw new RiskError("PLACEMENT_CONFLICT", "Immutable placement conflicts with first receipt", 409);
+      if (previous.fingerprint !== hash || (needsStamp && previous.accountingFingerprint !== rawHash)) throw new RiskError("PLACEMENT_CONFLICT", "Immutable placement conflicts with first receipt", 409);
       return previous;
     }
     const stored = await Bet.findOne({ slipId: data.slipId }).session(session).lean();
+    if (stored?.rawSlipFingerprint && stored.rawSlipFingerprint !== rawHash) throw new RiskError("PLACEMENT_CONFLICT", "Conflicting raw Slip receipt", 409);
     if (stored && placementFingerprint(stored) !== hash) throw new RiskError("PLACEMENT_CONFLICT", "Immutable placement conflicts with stored slip", 409);
     if (stored && stored.status !== ModerationStatus.RECEIVED) return undefined; // explicit historical terminal reader
     const baseline = await RiskBaseline.findById(data.slipId).session(session).lean() as any;
@@ -57,7 +62,7 @@ export async function receiveRisk(event: IPlaceBetEvent, _now: Date, rawData: un
     const state = await RiskState.findById("active").session(session).lean() as any;
     const position: any = {
       _id: data.slipId, fingerprint: hash, selectionFingerprint: selectionFingerprint(data),
-      accountingFingerprint: fingerprint(rawData),
+      accountingFingerprint: rawHash, ...(needsStamp ? { replayData: rawData } : {}),
       receiptSequence: state.serial,
       event, userId: data.userId, facts: facts(data), receivedAt,
       // Legacy publisher timestamp is used only when original submittedAt is absent.
@@ -85,6 +90,7 @@ export async function receiveRisk(event: IPlaceBetEvent, _now: Date, rawData: un
         ...identity(data), timestamp: position.submittedAt, status: ModerationStatus.RECEIVED,
         riskPolicyRevision: policy.revision, decisionId: `moderation:${data.slipId}`,
         placementFingerprint: position.accountingFingerprint,
+        ...(needsStamp ? { rawSlipFingerprint: rawHash } : {}),
         moderationTimestamp: "", publishedAt: "", affectedRows: [], __v: 0,
       }], { session });
     } else {
@@ -95,7 +101,7 @@ export async function receiveRisk(event: IPlaceBetEvent, _now: Date, rawData: un
     // Receipt and wake-up obligation are indivisible; no crash can strand a
     // received bet between inserting it and parking it.
     await ParkedPlaceBet.updateOne({ slipId: data.slipId }, {
-      $set: { event, status: ParkedPlaceBetStatus.PENDING, nextAttemptAt: position.decisionDueAt, pendingEventIds: [], leaseOwner: "", leaseUntil: "" },
+      $set: { event: needsStamp ? { ...event, data: rawData } : event, status: ParkedPlaceBetStatus.PENDING, nextAttemptAt: position.decisionDueAt, pendingEventIds: [], leaseOwner: "", leaseUntil: "" },
       $setOnInsert: { attemptCount: 0, lastError: "", exhaustedAt: "", __v: 0 },
     }, { upsert: true, session });
     return position;
@@ -114,6 +120,20 @@ export async function terminalRisk(slipId: string, decision: ModerationDecision,
     const standardReady = Array.isArray(decision.standardMarketTypes) && decision.standardMarketTypes.length > 0
       && decision.standardMarketTypes.every(id => builtinMarkets.some(market => market.id === id && market.betKind === "PRE_MATCH"));
     if (decision.status === ModerationStatus.APPROVED && !reason && standardRequired && !standardReady) reason = "RISK_EVIDENCE_UNAVAILABLE";
+    if (decision.status === ModerationStatus.APPROVED && standardRequired && !reason) {
+      for (const row of (position.event as SportPlaceBetEvent).data.rows) {
+        if (row.sport !== "TENNIS" || row.betKind === "LIVE") continue;
+        const products = row.marketBet ? row.marketBet.selections.filter(s => s.origin === "STANDARD").map(s => s.marketId) : [row.productId];
+        for (const productId of products) {
+          const ids = new Set(decision.tennisStandards?.filter(s => s.eventId === row.eventId && s.productId === productId).map(s => s.marketTypeId));
+          const [id] = ids;
+          if (ids.size !== 1 || !builtinMarkets.some(m => m.id === id && m.sport === "TENNIS" && m.betKind === "PRE_MATCH")
+            || !decision.standardMarketTypes?.includes(id) || ("productType" in row && id !== `PRE_MATCH:${row.productType}`)) {
+            reason = "RISK_EVIDENCE_UNAVAILABLE";
+          }
+        }
+      }
+    }
     const rules = matching(position.policy, position.event.data, standardReady ? decision.standardMarketTypes : []);
     if (decision.status === ModerationStatus.APPROVED && !reason) {
       // Always re-evaluate cutoff-independent static rules and dynamic windows
@@ -146,6 +166,7 @@ export async function terminalRisk(slipId: string, decision: ModerationDecision,
         if (ended.has(row.eventId)) veto(row.id, "RISK_EVENT_RESULTED");
         const mirror = await LiveEventMirror.findOne({ eventId: row.eventId }).session(session).lean() as any;
         if (mirror) {
+          if ((mirror.sport ?? "FOOTBALL") !== (row.sport ?? "FOOTBALL")) veto(row.id, "INPUT_INTEGRITY");
           // Touch each mirror read: a concurrent current-state/history update
           // conflicts and retries this transaction rather than committing stale safety.
           await LiveEventMirror.updateOne({ _id: mirror._id }, { $inc: { riskAdmissionRevision: 1 } }, { session });
@@ -154,23 +175,46 @@ export async function terminalRisk(slipId: string, decision: ModerationDecision,
             timingEvidence.kickoffs[row.eventId] = mirror.kickoffAt;
           }
         }
+        if (row.sport === "TENNIS" && row.betKind !== "LIVE") {
+          const kickoff = Date.parse(decision.timingEvidence?.kickoffs[row.eventId] ?? "");
+          const submitted = Date.parse(position.event.data.submittedAt ?? "");
+          if (!(submitted <= now.getTime()) || (row.marketBet && !(Date.parse(row.marketBet.issuedAt) <= submitted
+            && submitted < Date.parse(row.marketBet.expiresAt)))) veto(row.id, "RISK_STALE_QUOTE");
+          if (!Number.isFinite(kickoff)) veto(row.id, "RISK_EVIDENCE_UNAVAILABLE");
+          else if (now.getTime() >= Date.parse(timingEvidence.kickoffs[row.eventId])
+            || (mirror && mirror.phase !== "PRE_MATCH")) veto(row.id, "RISK_EVENT_STARTED");
+        }
         if (row.marketBet) {
           if (!Number.isFinite(Date.parse(row.marketBet.expiresAt))) veto(row.id, "RISK_EVIDENCE_UNAVAILABLE");
           else if (now.getTime() >= Date.parse(row.marketBet.expiresAt)) veto(row.id, "RISK_STALE_QUOTE");
         } else if (row.betKind !== "LIVE") {
-          const kickoff = Date.parse(mirror?.kickoffAt ?? row.eventTime ?? row.timestamp);
+          const kickoff = Date.parse(row.sport === "TENNIS" ? timingEvidence.kickoffs[row.eventId] : mirror?.kickoffAt ?? row.eventTime ?? row.timestamp);
           if (!Number.isFinite(kickoff) || now.getTime() >= kickoff) veto(row.id, "RISK_EVENT_STARTED");
         } else {
-          const market = mirror?.markets?.find((m: any) => m.marketId === row.marketId && m.marketVersion === row.marketVersion);
+          const market = row.sport === "TENNIS" ? exactTennisWindow(row, mirror)?.offer
+            : mirror?.markets?.find((m: any) => m.marketId === row.marketId && m.marketVersion === row.marketVersion);
           const builtins = position.policy.rules.filter((rule: Rule) => rule.enabled && rule.scope.marketTypes?.some(id => id.startsWith("LIVE:")));
           if (builtins.length) {
-            const id = builtinMarketId("LIVE", market?.marketType);
+            const id = builtinMarketId("LIVE", market?.marketType, mirror?.sport);
             if (!id) veto(row.id, "RISK_EVIDENCE_UNAVAILABLE");
             else if (builtins.some((rule: Rule) => rule.scope.marketTypes!.includes(id))) veto(row.id, "RISK_DENY");
           }
+          if (row.sport === "TENNIS") {
+            if (!hasSlipStamp(position.event.data) || !stored.verifiedSlipFingerprint
+              || stored.verifiedSlipFingerprint !== position.accountingFingerprint
+              || stored.rawSlipFingerprint !== stored.verifiedSlipFingerprint) veto(row.id, "RISK_EVIDENCE_UNAVAILABLE");
+            if (!(Date.parse(decision.timingEvidence?.kickoffs[row.eventId] ?? "") <= Date.parse(position.event.data.submittedAt))) {
+              veto(row.id, "RISK_EVIDENCE_UNAVAILABLE");
+            }
+            const failure = tennisLiveFailure(row, mirror, position.event.data.submittedAt, now);
+            if (failure === "AWAIT_SOURCE" || failure === ModerationDeclineReason.RISK_EVIDENCE_UNAVAILABLE) veto(row.id, "RISK_EVIDENCE_UNAVAILABLE");
+            else if (failure) veto(row.id, failure === ModerationDeclineReason.STALE_QUOTE ? "RISK_STALE_QUOTE" : "RISK_CURRENT_SOURCE_UNSAFE", failure);
+            continue;
+          }
           const selections = market?.selections?.filter((s: any) => row.selectionId ? s.selectionId === row.selectionId : s.side === row.side) ?? [];
-          const eligible = mirror && (["FIRST_HALF", "FIRST_HALF_STOPPAGE", "HALF_TIME", "SECOND_HALF", "SECOND_HALF_STOPPAGE"].includes(mirror.phase)
-            || (mirror.phase === "PRE_MATCH" && ["KICKOFF_TEAM", "FIRST_MINUTE_GOAL"].includes(market?.marketType)));
+          const eligible = mirror && (mirror.sport ?? "FOOTBALL") === "FOOTBALL"
+            && (["FIRST_HALF", "FIRST_HALF_STOPPAGE", "HALF_TIME", "SECOND_HALF", "SECOND_HALF_STOPPAGE"].includes(mirror.phase)
+              || (mirror.phase === "PRE_MATCH" && ["KICKOFF_TEAM", "FIRST_MINUTE_GOAL"].includes(market?.marketType)));
           if (!eligible) veto(row.id, "RISK_CURRENT_SOURCE_UNSAFE", ModerationDeclineReason.EVENT_NOT_LIVE);
           else if (mirror.bettingStatus !== "OPEN" || market?.status === "SUSPENDED") veto(row.id, "RISK_CURRENT_SOURCE_UNSAFE", ModerationDeclineReason.MARKET_SUSPENDED);
           else if (market?.status !== "OPEN") veto(row.id, "RISK_CURRENT_SOURCE_UNSAFE", ModerationDeclineReason.MARKET_CLOSED);

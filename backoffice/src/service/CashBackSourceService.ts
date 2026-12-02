@@ -10,10 +10,13 @@ import {
   CashBackSourceReserveRequest,
   EventStatus,
   EventVisibility,
+  EventSport, CashBackSelectionIdentity, TennisMarketPublication,
 } from "@betstan/common";
 import { Types } from "mongoose";
 import { BackofficeCashBackHold, Event } from "../model/Event";
 import { readCashBackSetting } from "../model/CashBackSetting";
+import { EventMarket } from "../model/EventMarket";
+import { tennisCashBackPrice, TennisPriceUnavailable } from "./tennisCashBackPricing";
 
 export const cashBackAuthorityWritable = {
   cashBackHold: { $exists: false },
@@ -26,6 +29,12 @@ export const cashBackAuthorityWritable = {
 };
 
 interface SourceRecord {
+  sport?: EventSport;
+  tennisModel?: unknown;
+  tennisModelPublication?: Extract<TennisMarketPublication, { kind: "MODEL_RETAINED" }>;
+  customMarkets?: EventMarket[];
+  hasTennisResult: boolean;
+  tennisReceipts?: { disposition: string }[];
   cashBackEnabled?: boolean;
   _id: Types.ObjectId;
   eventId: string;
@@ -53,7 +62,7 @@ const validTime = (value: unknown): value is string =>
 const validCounter = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
-const operationParts = (request: CashBackSourceRequest): readonly unknown[] => {
+const operationParts = (request: CashBackSourceRequest<EventSport>): readonly unknown[] => {
   const operation = request.operation;
   return [
     operation.clientOperationId, operation.operationId, operation.fingerprint,
@@ -62,7 +71,7 @@ const operationParts = (request: CashBackSourceRequest): readonly unknown[] => {
   ];
 };
 
-const reserveFingerprint = (request: CashBackSourceReserveRequest): string =>
+const reserveFingerprint = (request: CashBackSourceReserveRequest<EventSport>): string =>
   digest([
     ...operationParts(request), request.action, request.requestId, request.requestedAt,
     request.expected, request.quote, request.grantedGeneration, request.deadline,
@@ -74,6 +83,7 @@ const sourceEvidence = (record: SourceRecord, betKind: BetKind): CashBackSourceE
   authorityFingerprint: digest([
     record.eventId, record.time, record.status, record.visibility,
     record.cashBackAuthorityRevision, record.cashBackAuthorityAt!.toISOString(),
+    ...(record.sport === "TENNIS" ? [record.sport] : []),
   ]),
   occurredAt: record.cashBackAuthorityAt!.toISOString(),
   kickoffAt: new Date(record.time).toISOString(),
@@ -83,6 +93,8 @@ const sourceEvidence = (record: SourceRecord, betKind: BetKind): CashBackSourceE
 });
 
 const eligible = (record: SourceRecord): CashBackSourceDenialReason | undefined => {
+  if (record.hasTennisResult || record.tennisReceipts?.some(r => r.disposition === "ACCEPTED")) return "RESOLVED";
+  if (record.tennisReceipts?.some(r => r.disposition === "PENDING")) return "AUTHORITY_CHANGE_PENDING";
   if (record.status !== EventStatus.NO_RESULT) return "RESOLVED";
   if (record.cashBackEnabled === false) return "SUSPENDED";
   if (
@@ -106,10 +118,10 @@ const eligible = (record: SourceRecord): CashBackSourceDenialReason | undefined 
 };
 
 const deny = (
-  request: CashBackSourceRequest,
+  request: CashBackSourceRequest<EventSport>,
   reason: CashBackSourceDenialReason,
   observedAt: Date
-): CashBackSourceReply => {
+): CashBackSourceReply<EventSport> => {
   console.warn("backoffice_cash_back_denied", {
     requestId: request.requestId, eventId: request.participant.eventId, reason,
   });
@@ -119,7 +131,13 @@ const deny = (
 const readSource = async (eventId: string): Promise<SourceRecord | undefined> => {
   const [record] = await Event.aggregate<SourceRecord>([
     { $match: { eventId } },
-    { $addFields: { observedAt: "$$NOW" } },
+    { $project: {
+      eventId: 1, sport: 1, time: 1, status: 1, visibility: 1, cashBackEnabled: 1,
+      cashBackGeneration: 1, cashBackAuthorityRevision: 1, cashBackAuthorityAt: 1, cashBackHold: 1,
+      newEventPublicationPending: 1, resultPublicationPending: 1, visibilityPublicationPending: 1,
+      tennisModel: 1, tennisModelPublication: 1, customMarkets: 1, "tennisReceipts.disposition": 1,
+      hasTennisResult: { $ne: [{ $ifNull: ["$tennisResult", null] }, null] }, observedAt: "$$NOW",
+    } },
   ]);
   return record;
 };
@@ -132,7 +150,7 @@ const missingSourceTime = async (): Promise<Date> => {
   return response.localTime;
 };
 
-const validateRequest = (request: CashBackSourceRequest): void => {
+const validateRequest = (request: CashBackSourceRequest<EventSport>): void => {
   if (
     !request || !request.operation || !request.participant
     || request.participant.owner !== "BACKOFFICE"
@@ -150,8 +168,8 @@ const validateRequest = (request: CashBackSourceRequest): void => {
 };
 
 export const handleCashBackSourceRequest = async (
-  request: CashBackSourceRequest
-): Promise<CashBackSourceReply> => {
+  request: CashBackSourceRequest<EventSport>
+): Promise<CashBackSourceReply<EventSport>> => {
   validateRequest(request);
   const eventId = request.participant.eventId;
   // Only a pristine, existing aggregate may initialize its fence; never upsert.
@@ -190,7 +208,25 @@ export const handleCashBackSourceRequest = async (
   // above, so an outstanding hold can still be confirmed or released while it is off.
   if (!(await readCashBackSetting()).enabled) return deny(request, "SUSPENDED", record.observedAt);
   if (record.cashBackHold) return deny(request, "CONTENDED", record.observedAt);
-  const evidence = sourceEvidence(record, request.operation.betKind);
+  let evidence: CashBackSourceEvidence<EventSport> = sourceEvidence(record, request.operation.betKind);
+  if (request.action === "SNAPSHOT" && (!Array.isArray(request.selections) || request.selections.some(s =>
+    (s.sport ?? "FOOTBALL") !== (record.sport ?? "FOOTBALL")))) return deny(request, "UNKNOWN_AUTHORITY", record.observedAt);
+  if (record.sport === "TENNIS" && request.operation.betKind === BetKind.PRE_MATCH) {
+    const proof = request.action === "RESERVE" ? request.expected?.evidence?.quoteEvidence : undefined;
+    const selections: readonly CashBackSelectionIdentity<EventSport>[] = request.action === "SNAPSHOT" ? request.selections
+      : proof?.kind === "TENNIS_PRE_MATCH" ? proof.quotes : [];
+    try {
+      const [first, ...rest] = selections.map(s => {
+        if (s.sport !== "TENNIS" || s.betKind !== BetKind.PRE_MATCH) throw new Error("Wrong tennis price source");
+        return tennisCashBackPrice(record, s);
+      });
+      if (!first || evidence.owner !== "BACKOFFICE") return deny(request, "UNKNOWN_AUTHORITY", record.observedAt);
+      evidence = { ...evidence, quoteEvidence: { kind: "TENNIS_PRE_MATCH", quotes: [first, ...rest] },
+        authorityFingerprint: digest([evidence.authorityFingerprint, first.quoteFingerprint, ...rest.map(q => q.quoteFingerprint)]) };
+    } catch (error) {
+      return deny(request, error instanceof TennisPriceUnavailable ? error.reason : "UNKNOWN_AUTHORITY", record.observedAt);
+    }
+  }
   if (request.action === "SNAPSHOT") {
     if (
       !Array.isArray(request.selections) || request.selections.length === 0
@@ -242,6 +278,24 @@ export const handleCashBackSourceRequest = async (
   if (setting.updatedAt && !(Date.parse(request.expected.observedAt) > setting.updatedAt.getTime())) {
     return deny(request, "AUTHORITY_CHANGED", record.observedAt);
   }
+  // Match the exact retained pricing inputs read above in the same write as
+  // the grant. After the grant, receipt/config/decision writers must use
+  // cashBackAuthorityWritable. A concurrent receipt cannot slip between
+  // repricing and the CAS even when the displayed price is unchanged.
+  const compare: Record<string, unknown>[] = [{ $lt: ["$$NOW", new Date(deadline)] }];
+  if (record.sport === "TENNIS" && evidence.quoteEvidence.kind === "TENNIS_PRE_MATCH") {
+    const quotes = evidence.quoteEvidence.quotes;
+    if (quotes.some(q => q.exposure.kind === "NATIVE" || q.exposure.marketBet.modelId)) {
+      compare.push({ $eq: ["$tennisModelPublication", { $literal: record.tennisModelPublication }] },
+        { $eq: ["$tennisModel", { $literal: record.tennisModel }] });
+    }
+    const ids = [...new Set(quotes.flatMap(q => q.exposure.kind === "QUOTED"
+      ? q.exposure.marketBet.selections.filter(s => s.origin === "TEMPLATE").map(s => s.marketId) : []))];
+    if (ids.length) compare.push({ $eq: [
+      { $filter: { input: "$customMarkets", as: "m", cond: { $in: ["$$m.marketId", { $literal: ids }] } } },
+      { $literal: record.customMarkets!.filter(m => ids.includes(m.marketId)) },
+    ] });
+  }
   const updated = await Event.findOneAndUpdate(
     {
       eventId,
@@ -253,7 +307,8 @@ export const handleCashBackSourceRequest = async (
       newEventPublicationPending: { $ne: true },
       resultPublicationPending: { $ne: true },
       visibilityPublicationPending: { $ne: true },
-      $expr: { $lt: ["$$NOW", new Date(deadline)] },
+      "tennisReceipts.disposition": { $nin: ["PENDING", "ACCEPTED"] }, tennisResult: { $exists: false },
+      $expr: { $and: compare },
     },
     [{
       $set: {
@@ -289,7 +344,7 @@ export const handleCashBackSourceRequest = async (
 const release = async (
   request: CashBackSourceReleaseRequest,
   record: SourceRecord
-): Promise<CashBackSourceReply> => {
+): Promise<CashBackSourceReply<EventSport>> => {
   const decision = request.decision;
   if (
     !validCounter(request.baseGeneration)

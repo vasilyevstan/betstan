@@ -1,13 +1,13 @@
 import { ConsumeMessage } from "amqplib";
 import {
   AListener,
-  IPlaceBetEvent,
+  SportPlaceBetEvent,
   QueueNames,
 } from "@betstan/common";
 import { requestPendingBetUpdateReplay } from "../../service/PendingBetUpdateWorker";
 import { upsertPlaceBet } from "../../service/betHistory";
 
-class PlaceBetListener extends AListener<IPlaceBetEvent> {
+class PlaceBetListener extends AListener<SportPlaceBetEvent> {
   serviceName: string = "bet_place_bet";
   queue: QueueNames.SLIP_BET = QueueNames.SLIP_BET;
 
@@ -16,7 +16,7 @@ class PlaceBetListener extends AListener<IPlaceBetEvent> {
     await this.channel.prefetch(1);
   }
 
-  async onMessage(event: IPlaceBetEvent, msg: ConsumeMessage) {
+  async onMessage(event: SportPlaceBetEvent, msg: ConsumeMessage) {
     await upsertPlaceBet(event);
     await requestPendingBetUpdateReplay(event.data.slipId);
 

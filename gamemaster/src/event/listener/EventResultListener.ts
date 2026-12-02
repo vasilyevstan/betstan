@@ -31,6 +31,7 @@ class EventResultListener extends AListener<IEventResultEvent> {
     const updatedEvent = await Event.findOneAndUpdate(
       {
         eventId: data.eventId,
+        $or: [{ sport: { $exists: false } }, { sport: "FOOTBALL" }],
         resultPublishedAt: null,
         "pendingResult.source": { $ne: LiveResultSource.MANUAL },
         $and: [cashBackAuthorityWritable],

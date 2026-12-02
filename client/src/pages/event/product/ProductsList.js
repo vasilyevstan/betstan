@@ -12,10 +12,11 @@ const HandleProducts = ({
   products,
   resulted,
   selectedSelectionKeys,
+  sport = 'FOOTBALL',
   uiVariant,
 }) => (
   <>{(products ?? []).map((product) => {
-    if (product.type === '1X2') {
+    if (sport === 'FOOTBALL' && product.type === '1X2') {
       return <Product1X2
         away={away}
         eventId={eventId}
@@ -30,7 +31,8 @@ const HandleProducts = ({
       />;
     }
 
-    if (product.type === 'CS') {
+    if ((sport === 'FOOTBALL' && product.type === 'CS') || (sport === 'TENNIS'
+      && ['TENNIS_MATCH_WINNER', 'TENNIS_CORRECT_SET_SCORE', 'TENNIS_OPENING_GAME_WINNER'].includes(product.type))) {
       return <ProductCS
         eventId={eventId}
         key={product.id}

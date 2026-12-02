@@ -1,4 +1,4 @@
-import { ManualMarketDecision, MarketTemplateVersion } from "@betstan/common";
+import { ManualMarketDecision, MarketTemplateVersion, TennisMarketTemplateVersion } from "@betstan/common";
 import { model, Schema } from "mongoose";
 
 interface ManualMarketRecord {
@@ -7,7 +7,7 @@ interface ManualMarketRecord {
   rulesRevision: number;
   fingerprint: string;
   decision: ManualMarketDecision;
-  template: MarketTemplateVersion;
+  template: MarketTemplateVersion | TennisMarketTemplateVersion;
 }
 
 const schema = new Schema<ManualMarketRecord>({
@@ -21,3 +21,5 @@ const schema = new Schema<ManualMarketRecord>({
 schema.index({ eventId: 1, marketId: 1, rulesRevision: 1 }, { unique: true });
 
 export const ManualMarketLedger = model("ManualMarketLedger", schema);
+
+export type ManualResultEvent = { data: Pick<ManualMarketRecord, "decision" | "template">; timestamp?: string; sender?: string };

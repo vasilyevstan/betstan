@@ -4,7 +4,7 @@ import cookieSession from "cookie-session";
 import jwt from "jsonwebtoken";
 import {
   BetKind, BetStatus, BettingStatus, CashBackAcceptedReceipt, CashBackQuote,
-  CashBackQuoteEvidence, CashBackRejectedReceipt, EventPhase, EventStatus, EventVisibility, ICashBackOutcomeEvent, ISettleSlipEvent,
+  CashBackQuoteEvidence, CashBackRejectedReceipt, EventPhase, EventSport, EventStatus, EventVisibility, ICashBackOutcomeEvent, ISettleSlipEvent,
   messengerWrapper, ModerationStatus, ResultingStatus, SlipRowStatus,
 } from "@betstan/common";
 import { app } from "../../app";
@@ -45,6 +45,25 @@ const createBet = async () => Bet.create({
   }],
 });
 
+it.each([
+  ["TENNIS", BetKind.PRE_MATCH, 2, 202],
+  ["TENNIS", BetKind.LIVE, 2, 409],
+  ["FOOTBALL", BetKind.PRE_MATCH, 2, 409],
+  ["TENNIS", BetKind.PRE_MATCH, 1, 409],
+] as const)("gates quoted rows by sport %s, kind %s and version %i", async (sport, betKind, schemaVersion, expected) => {
+  const bet = await createBet();
+  const marketBet = { schemaVersion, sport: "TENNIS", eventId: "event", kind: "SINGLE", quoteId: "placed",
+    issuedAt: "2026-01-01T00:00:00.000Z", expiresAt: "2026-01-01T00:00:30.000Z", odds: 3,
+    selections: [{ origin: "TEMPLATE", marketId: "product", outcomeKey: "home", rulesRevision: 1, quoteRevision: 1,
+      templateId: "template", templateVersion: 1, marketName: "Winner", label: "A", terms: "Operator ruling",
+      settlementMode: "MANUAL", pricingMethod: "OPERATOR" }] };
+  await Bet.updateOne({ _id: bet._id }, { $set: { betKind, "rows.0.sport": sport, "rows.0.betKind": betKind, "rows.0.marketBet": marketBet } });
+  const reply = await request(app).post(`${prefix}/quote`).set("currentUser", owner)
+    .send({ action: "QUOTE", clientOperationId: "tennis", portion: { mode: "FULL" } }).expect(expected);
+  if (expected === 202) expect(reply.body).toMatchObject({ state: "QUOTE_PENDING" });
+  else expect(await CashBackOperation.countDocuments()).toBe(0);
+});
+
 const createQuote = async (clientOperationId = "partial", full = false) => {
   const response = await request(app).post(`${prefix}/quote`).set("currentUser", owner)
     .send({
@@ -78,7 +97,7 @@ const createQuote = async (clientOperationId = "partial", full = false) => {
     eventId: "event", authorityFingerprint: "private-authority-proof",
     occurredAt: issuedAt.toISOString(), kickoffAt: new Date(Date.now() + 60_000).toISOString(), cutoffAt: null,
   };
-  const evidence: CashBackQuoteEvidence = {
+  const evidence: CashBackQuoteEvidence<EventSport> = {
     quoteFingerprint: "private-quote-proof", anySelectionResolved: false,
     originalManifest: { fingerprint: "private-manifest", selections: [{ ...selection, acceptedOdds: "3" }] },
     currentQuotes: [{ ...selection, odds: "3", quoteFingerprint: "current", quoteValidUntil: expiresAt }],

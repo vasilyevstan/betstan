@@ -1,7 +1,7 @@
 import {
   assertBetAccountingEvidence, BetAccountingEvidence, BetAccountingMovement,
   BetAccountingUnavailableReason, BetPayoutBound, fixedOddsReturnMinor,
-  IPlaceBetEvent, nominalStakeMinor, parseMarketBet, ResultingStatus,
+  IPlaceBetEvent, nominalStakeMinor, parseMarketBet, parseTennisMarketBet, ResultingStatus, SportPlaceBetEvent, TennisMarketBet, TennisLiveMarketType,
 } from "@betstan/common";
 import { canonicalOdds } from "./cashBackPricing";
 import { cashBackHash } from "./cashBackIdentity";
@@ -14,10 +14,13 @@ export interface AccountingBasis {
   rows: { id: string; odds: string }[];
 }
 export type AccountingPlacementTerms = Pick<IPlaceBetEvent["data"], "wager" | "betKind"> & {
-  rows: Pick<IPlaceBetEvent["data"]["rows"][number],
+  rows: (Pick<IPlaceBetEvent["data"]["rows"][number],
     "id" | "eventId" | "productId" | "oddsId" | "oddsValue" | "betKind"
-    | "marketId" | "marketType" | "marketVersion" | "quoteVersion" | "selectionId"
-    | "side" | "selectedAt" | "quoteValidUntil" | "marketBet">[];
+    | "marketId" | "marketVersion" | "quoteVersion" | "selectionId"
+    | "side" | "selectedAt" | "quoteValidUntil"> & {
+      sport?: string; marketBet?: IPlaceBetEvent["data"]["rows"][number]["marketBet"] | TennisMarketBet;
+      marketType?: IPlaceBetEvent["data"]["rows"][number]["marketType"] | TennisLiveMarketType;
+    })[];
 };
 export interface AccountingClosureState {
   accounting: BetAccountingEvidence;
@@ -58,7 +61,7 @@ export function accountingPlacementBasis(
   const rows = data.rows.map(row => {
     if (!row.id) throw new Error("AUTHORITY_UNAVAILABLE");
     if (row.marketBet !== undefined) {
-      const quote = parseMarketBet(row.marketBet);
+      const quote = row.sport === "TENNIS" ? parseTennisMarketBet(row.marketBet) : parseMarketBet(row.marketBet);
       if (quote.odds !== row.oddsValue || quote.eventId !== row.eventId) throw new Error("AUTHORITY_UNAVAILABLE");
     }
     return { id: row.id, odds: canonicalOdds(row.oddsValue) };
@@ -75,7 +78,7 @@ export function accountingPlacementBasis(
   };
 }
 
-export function accountingPlacementState(data: IPlaceBetEvent["data"]): {
+export function accountingPlacementState(data: SportPlaceBetEvent["data"]): {
   accounting: BetAccountingEvidence; accountingBasis?: AccountingBasis; accountingPayoutBound?: BetPayoutBound;
   accountingScope?: RetainedAccountingScope;
 } {

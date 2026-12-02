@@ -1,8 +1,8 @@
 import http from "http";
 import https from "https";
-import { MarketBet } from "@betstan/common";
+import { MarketBet, TennisMarketBet } from "@betstan/common";
 
-export async function verifyMarketQuote(ownerId: string, quote: MarketBet): Promise<boolean> {
+export async function verifyMarketQuote(ownerId: string, quote: MarketBet | TennisMarketBet): Promise<boolean> {
   const serviceUrl = process.env.EVENT_SERVICE_URL;
   if (!serviceUrl) throw new Error("EVENT_SERVICE_URL is not configured");
   const url = new URL(`/api/event/market-quotes/${encodeURIComponent(quote.quoteId)}/validate`, serviceUrl);

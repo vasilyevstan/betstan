@@ -1,7 +1,7 @@
 import { ConsumeMessage } from "amqplib";
 import {
   AListener,
-  ILiveEventUpdateEvent,
+  SportLiveUpdateEvent,
   ListenerQueueOptions,
   QueueNames,
 } from "@betstan/common";
@@ -35,7 +35,7 @@ export const buildPodScopedQueueName = (podId?: string): string => {
   return `event_live_update.${sanitizeQueueSegment(rawPodId)}`;
 };
 
-class LiveEventUpdateListener extends AListener<ILiveEventUpdateEvent> {
+class LiveEventUpdateListener extends AListener<SportLiveUpdateEvent> {
   serviceName: string = "event_live_update";
   queue: QueueNames.LIVE_EVENT_UPDATE = QueueNames.LIVE_EVENT_UPDATE;
   private readonly hub: LiveEventHub;
@@ -58,13 +58,13 @@ class LiveEventUpdateListener extends AListener<ILiveEventUpdateEvent> {
     return POD_SCOPED_QUEUE_OPTIONS;
   }
 
-  async onMessage(event: ILiveEventUpdateEvent, msg: ConsumeMessage) {
+  async onMessage(event: SportLiveUpdateEvent, msg: ConsumeMessage) {
     const localSnapshot = this.hub.getSnapshot(event.data.eventId);
     const storedSnapshot = await getStoredPublicEventSnapshot(event.data.eventId);
     const seedSnapshot =
-      localSnapshot && storedSnapshot
+      localSnapshot && storedSnapshot && (localSnapshot.live?.sequence ?? -1) >= (storedSnapshot.live?.sequence ?? -1)
         ? { ...localSnapshot, visibility: storedSnapshot.visibility }
-        : localSnapshot ?? storedSnapshot;
+        : storedSnapshot ?? localSnapshot;
     const snapshot = createPublicEventSnapshotFromLiveUpdate(
       event,
       seedSnapshot

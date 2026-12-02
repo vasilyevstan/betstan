@@ -1,5 +1,6 @@
 import {
   BetKind,
+  TennisLiveMarketType,
   LiveMarketStatus,
   ModerationDeclineReason,
   ModerationStatus,
@@ -50,6 +51,8 @@ const affectedRowSchema = new Schema(
 const betRowSchema = new Schema(
   {
     marketBet: { type: Schema.Types.Mixed },
+    sport: String, home: String, away: String, productType: String, outcomeKey: String,
+    target: Schema.Types.Mixed, targetLabel: String,
     id: {
       type: String,
       required: true,
@@ -102,7 +105,7 @@ const betRowSchema = new Schema(
     marketType: {
       type: String,
       required: false,
-      enum: Object.values(LiveMarketType),
+      enum: [...Object.values(LiveMarketType), ...Object.values(TennisLiveMarketType)],
     },
     marketVersion: {
       type: Number,
@@ -138,6 +141,8 @@ const betSchema = new Schema({
   riskReason: String,
   decisionId: String,
   placementFingerprint: String,
+  rawSlipFingerprint: String,
+  verifiedSlipFingerprint: String,
   userId: {
     type: String,
     required: true,

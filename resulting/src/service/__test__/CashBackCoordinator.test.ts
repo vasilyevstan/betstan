@@ -1,6 +1,6 @@
 import {
   BetKind, BetStatus, BettingStatus, CashBackOperationIdentity, CashBackSourceReply,
-  CashBackSourceRequest, CashBackSourceEvidence, EventPhase, EventStatus, EventVisibility,
+  CashBackSourceRequest, CashBackSourceEvidence, EventPhase, EventSport, EventStatus, EventVisibility,
   CashBackSelectionQuote, CashBackSourceDenialReason, CashBackUnavailableReason,
   ICashBackOutcomeEvent, messengerWrapper, ModerationStatus, ResultingStatus,
   LiveMarketStatus, LiveMarketType, LiveSettlementReason, TeamSide,
@@ -34,11 +34,11 @@ const setup = async (eventCount = 1, cutoffMs = 60_000, betKind = BetKind.PRE_MA
   const settlementPublishers = publishers();
   await upsertPlaceBet(place, settlementPublishers);
   if (approved) await applyModerationResult(createModerationEvent("slip", ModerationStatus.APPROVED), settlementPublishers);
-  const requests: CashBackSourceRequest[] = [];
-  const outcomes: ICashBackOutcomeEvent["data"][] = [];
+  const requests: CashBackSourceRequest<EventSport>[] = [];
+  const outcomes: ICashBackOutcomeEvent<EventSport>["data"][] = [];
   const generations = new Map<string, number>();
-  const source = jest.fn(async (event: { data: CashBackSourceRequest }) => { requests.push(event.data); });
-  const outcome = jest.fn(async (event: ICashBackOutcomeEvent) => { outcomes.push(event.data); });
+  const source = jest.fn(async (event: { data: CashBackSourceRequest<EventSport> }) => { requests.push(event.data); });
+  const outcome = jest.fn(async (event: ICashBackOutcomeEvent<EventSport>) => { outcomes.push(event.data); });
   const coordinator = new CashBackCoordinator(messengerWrapper.connection, {
     source: { initConfirmChannel: async () => {}, publishWithConfirm: source },
     outcome: { initConfirmChannel: async () => {}, publishWithConfirm: outcome },
@@ -48,18 +48,18 @@ const setup = async (eventCount = 1, cutoffMs = 60_000, betKind = BetKind.PRE_MA
     operationId: id, clientOperationId: `client-${id}`, fingerprint: `fingerprint-${id}`,
     userId: "owner", slipId: "slip", betKind,
   });
-  const reply = (request: CashBackSourceRequest): CashBackSourceReply => {
+  const reply = (request: CashBackSourceRequest<EventSport>): CashBackSourceReply<EventSport> => {
     const key = `${request.participant.eventId}:${request.participant.owner}`;
     if (request.action === "SNAPSHOT") {
       const base = {
         eventId: request.participant.eventId, authorityFingerprint: key,
         occurredAt: new Date().toISOString(), kickoffAt: kickoff, cutoffAt: cutoff,
       };
-      let quoteEvidence: Extract<CashBackSourceEvidence, { owner: "GAMEMASTER" }>["quoteEvidence"] = {
+      let quoteEvidence: Extract<CashBackSourceEvidence<EventSport>, { owner: "GAMEMASTER" }>["quoteEvidence"] = {
         kind: "PRE_MATCH_STATIC",
       };
       if (request.operation.betKind === BetKind.LIVE) {
-        const quotes = request.selections.map((selection): Extract<CashBackSelectionQuote, { betKind: BetKind.LIVE }> => {
+        const quotes = request.selections.map((selection): Extract<CashBackSelectionQuote<EventSport>, { betKind: BetKind.LIVE }> => {
           if (selection.betKind !== BetKind.LIVE) throw new Error("Expected original live selection");
           return {
             ...selection, odds: "6", quoteFingerprint: `current-${selection.slipRowId}`,
@@ -70,7 +70,7 @@ const setup = async (eventCount = 1, cutoffMs = 60_000, betKind = BetKind.PRE_MA
         if (!first) throw new Error("Missing live selection");
         quoteEvidence = { kind: "LIVE", quotes: [first, ...rest] };
       }
-      const evidence: CashBackSourceEvidence = request.participant.owner === "BACKOFFICE"
+      const evidence: CashBackSourceEvidence<EventSport> = request.participant.owner === "BACKOFFICE"
         ? {
             ...base, owner: "BACKOFFICE" as const, cutoffAt: betKind === BetKind.LIVE ? null : cutoff,
             lifecycle: { status: EventStatus.NO_RESULT as const, visibility: EventVisibility.ONLINE },
@@ -101,7 +101,7 @@ const setup = async (eventCount = 1, cutoffMs = 60_000, betKind = BetKind.PRE_MA
       observedGeneration: generations.get(key)!, observedAt: new Date().toISOString(),
     };
   };
-  const pump = async (drop?: (request: CashBackSourceRequest) => boolean, receiver = coordinator) => {
+  const pump = async (drop?: (request: CashBackSourceRequest<EventSport>) => boolean, receiver = coordinator) => {
     for (let count = 0; requests.length; count++) {
       if (count > 100) throw new Error("Source protocol did not converge");
       const request = requests.shift()!;
@@ -418,7 +418,7 @@ const prepareTerminalRelease = async () => {
   const obligation = pending?.obligations.find(item => !item.released);
   if (!pending?.receipt || !obligation?.releaseRequest) throw new Error("Missing terminal release obligation");
   const request = obligation.releaseRequest;
-  const reply: Extract<CashBackSourceReply, { outcome: "FENCED" }> = {
+  const reply: Extract<CashBackSourceReply<EventSport>, { outcome: "FENCED" }> = {
     outcome: "FENCED", request, fenceGeneration: request.baseGeneration + 2,
     observedGeneration: request.baseGeneration + 2, observedAt: new Date().toISOString(),
   };
@@ -694,7 +694,7 @@ it.each<[string, "FENCED" | "RELEASED", string, unknown]>([
   ["normalized invalid release decision date", "RELEASED", "decisionTime", "2026-02-30T00:00:00.000Z"],
 ])("rejects a serialized release ACK with %s and retains durable recovery", async (_name, outcome, field, value) => {
   const { state, request, reply, receipt } = await prepareTerminalRelease();
-  const valid: CashBackSourceReply = outcome === "FENCED" ? reply : {
+  const valid: CashBackSourceReply<EventSport> = outcome === "FENCED" ? reply : {
     outcome: "RELEASED", request, fenceGeneration: reply.fenceGeneration, decisionTime: reply.observedAt,
   };
   const malformed = JSON.parse(JSON.stringify({ ...valid, [field]: value }));
@@ -724,7 +724,7 @@ it.each<[string, "FENCED" | "RELEASED", number]>([
   const observedGeneration = reply.fenceGeneration + generationOffset;
   const sourceKey = `${request.participant.eventId}:${request.participant.owner}`;
   state.generations.set(sourceKey, observedGeneration);
-  const valid: CashBackSourceReply = outcome === "RELEASED"
+  const valid: CashBackSourceReply<EventSport> = outcome === "RELEASED"
     ? { outcome: "RELEASED", request, fenceGeneration: reply.fenceGeneration, decisionTime: reply.observedAt }
     : { ...reply, observedGeneration };
   const sent = state.source.mock.calls.length;
@@ -867,9 +867,11 @@ it.each(["aggregate read", "CAS retry"])("does not resurrect exposure when dupli
   const beforePlacement = barrier();
   const beforeApproval = barrier();
   const afterPlacement = barrier();
-  const exists = BetArchive.exists.bind(BetArchive);
-  const archiveRead = jest.spyOn(BetArchive, "exists").mockImplementationOnce(filter => {
-    const query = exists(filter);
+  // Placement reads the immutable archive (including its placement
+  // fingerprint), not a boolean existence probe. Pause that actual read.
+  const findArchive = BetArchive.findOne.bind(BetArchive);
+  const archiveRead = jest.spyOn(BetArchive, "findOne").mockImplementationOnce(filter => {
+    const query = findArchive(filter);
     const execute = query.exec.bind(query);
     jest.spyOn(query, "exec").mockImplementationOnce(async () => {
       const value = await execute();

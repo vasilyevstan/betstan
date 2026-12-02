@@ -4,6 +4,28 @@ import { Event } from "../../model/Event";
 import { EventStatus, EventVisibility } from "@betstan/common";
 import NewEventPublisher from "../../event/publisher/NewEventPublisher";
 
+it("keeps a public tennis creation retry distinct from football and never accepts a football result for it", async () => {
+  const old = process.env.TENNIS_CREATION_ENABLED;
+  const input = { home: "Rowan", away: "Quinn", requestId: "court-request", sport: "TENNIS" };
+  try {
+    delete process.env.TENNIS_CREATION_ENABLED;
+    await request(app).post("/api/backoffice/new_event").send(input).expect(503);
+    process.env.TENNIS_CREATION_ENABLED = "true";
+    await request(app).post("/api/backoffice/new_event").send({ ...input, away: "rowan" }).expect(400);
+    const first = await request(app).post("/api/backoffice/new_event").send(input).expect(200);
+    const { eventId, tennisModel } = first.body.event;
+    expect(first.body.event.sport).toBe("TENNIS");
+    expect(NewEventPublisher.prototype.publishWithConfirm).toHaveBeenCalledWith({ data: expect.objectContaining({ id: eventId, sport: "TENNIS", tennisModel }) });
+    delete process.env.TENNIS_CREATION_ENABLED;
+    await request(app).post("/api/backoffice/new_event").send(input).expect(200);
+    await request(app).post("/api/backoffice/new_event").send({ ...input, sport: "FOOTBALL" }).expect(409);
+    await request(app).post("/api/backoffice/result").send({ eventId, homeResult: 2, awayResult: 1 }).expect(409);
+    expect(await Event.findOne({ eventId }).lean()).toMatchObject({ status: "NO_RESULT" });
+  } finally {
+    if (old === undefined) delete process.env.TENNIS_CREATION_ENABLED; else process.env.TENNIS_CREATION_ENABLED = old;
+  }
+});
+
 it("creates pre-match-only events with explicit cash-back settings and binds them to creation retries", async () => {
   const input = { home: "Home", away: "Away", requestId: "capability-event", liveEnabled: false, cashBackEnabled: false };
   const response = await request(app).post("/api/backoffice/new_event").send(input).expect(200);

@@ -38,6 +38,8 @@ spec:
               value: "amqp://gaming-rabbitmq-srv"
             - name: EXTENSIBLE_MARKETS_ENABLED
               value: "true"
+            - name: TENNIS_CREATION_ENABLED
+              value: "false"
             # Preserve image-only rollback compatibility with protected Backoffice releases.
             - name: AUTH_SERVICE_URL
               value: "http://gaming-auth-srv:3000"
