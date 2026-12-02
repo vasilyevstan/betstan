@@ -151,6 +151,10 @@ const loadProtectedAcceptanceHelpers = (assertion = expect) => {
         expect: assertion,
       };
       if (name === 'fs' || name === 'child_process') return {};
+      if (name === './tennis-live-acceptance') {
+        const forbidden = () => { throw new Error('Production tennis journeys must not run in cash-back helper tests'); };
+        return { startTennisJourney: forbidden, finishTennisJourney: forbidden };
+      }
       if (name === '../scripts/cash-back-acceptance-recovery-stan') {
         return {
           withStoppedResulting: () => {
