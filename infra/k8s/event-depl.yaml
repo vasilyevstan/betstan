@@ -51,7 +51,7 @@ spec:
             - name: EXTENSIBLE_MARKETS_ENABLED
               value: "true"
             - name: TENNIS_CREATION_ENABLED
-              value: "false"
+              value: "true"
             - name: RABBITMQ_URI
               value: "amqp://gaming-rabbitmq-srv"
             - name: EVENT_PUBLIC_SSE_MAX_CONNECTIONS

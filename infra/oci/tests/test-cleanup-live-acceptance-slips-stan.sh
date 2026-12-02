@@ -111,6 +111,12 @@ const documents = [{
     marketId: `${eventId}:winner`
   }]
 }];
+if (mode.startsWith("tennis")) {
+  const row = documents[0].rows[0];
+  row.sport = mode === "tennis-wrong-sport" ? "FOOTBALL" : "TENNIS";
+  const owner = mode === "tennis-wrong-run" ? "other" : suffix;
+  row.eventName = `E2E-${owner}-Ace - E2E-${owner}-Volley`;
+}
 
 const equal = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 const matches = (document, query) => {
@@ -181,7 +187,7 @@ try {
 } catch (error) {
   failed = true;
 }
-if (mode === "none" || mode === "bson-long") {
+if (mode === "none" || mode === "bson-long" || mode === "tennis") {
   if (failed || documents.length !== 0 || !printed.includes('"deletedActiveSlips":1')) {
     process.exit(1);
   }
@@ -193,7 +199,8 @@ if (mode === "none" || mode === "bson-long") {
 }
 EOF_NODE
 
-for mode in none placement row bson-long bson-long-placement bson-long-row bson-long-unsafe string-revision; do
+for mode in none placement row bson-long bson-long-placement bson-long-row bson-long-unsafe string-revision \
+  tennis tennis-wrong-run tennis-wrong-sport; do
   node "$work_dir/interleaving-test.js" \
     "$capture" "$mode" "$run_id" "$user_id" ||
     fail "atomic Mongo cleanup failed interleaving case: $mode"

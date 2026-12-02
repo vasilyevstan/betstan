@@ -603,13 +603,17 @@ grep -Fq '}, acceptanceEventIds);' "$acceptance_spec" ||
   fail "OCI live acceptance does not pass scoped event IDs into the browser context"
 awk '
   /await page\.goto\(/ { navigating = 1; scoped = 0 }
-  navigating && index($0, "theme=dark&acceptanceEventIds=${acceptanceEventIds}") { scoped = 1 }
+  navigating && index($0, "theme=dark&acceptanceEventIds=${acceptanceEventIds}") { scoped = "football" }
+  navigating && index($0, "theme=dark&acceptanceEventIds=${tennis.eventId}") { scoped = "tennis" }
   navigating && /\);$/ { board = scoped; navigating = 0 }
-  /await setAcceptanceVisibility\(publicContext.request, / { if (board) ready = 1; exit }
-  END { exit !ready }
+  /await setAcceptanceVisibility\(publicContext.request, \[tennis.eventId\]/ { if (board == "tennis") tennis = 1 }
+  /await setAcceptanceVisibility\(publicContext.request, fixtures.map/ { if (board == "football") football = 1 }
+  END { exit !(tennis && football) }
 ' "$acceptance_spec" ||
   fail "OCI live acceptance must navigate to the scoped board before publishing fixtures"
-grep -Fq "await setAcceptanceVisibility(publicContext.request, [...publishedFixtureIds], 'ONLINE')" "$acceptance_spec" &&
+grep -Fq "await setAcceptanceVisibility(publicContext.request, fixtures.map(fixture => fixture.eventId), 'ONLINE')" "$acceptance_spec" &&
+  grep -Fq 'publishedFixtureIds.add(tennis.eventId)' "$acceptance_spec" &&
+  grep -Fq "await setAcceptanceVisibility(publicContext.request, [tennis.eventId], 'ONLINE')" "$acceptance_spec" &&
   grep -Fq 'test.afterEach(async ({ request }) => {' "$acceptance_spec" &&
   grep -Fq "await setAcceptanceVisibility(request, eventIds, 'OFFLINE')" "$acceptance_spec" &&
   grep -Fq 'body.event?.eventId === eventId ? body.event.visibility : null' "$acceptance_spec" &&
@@ -1020,6 +1024,51 @@ migration_success_contract="$OCI_DIR/scripts/migration-success-contract.sh"
 
 # shellcheck source=../scripts/lib.sh
 source "$OCI_DIR/scripts/lib.sh"
+(
+  timeout() {
+    [[ "$1" == -k && "$2" == 2s && "$4" == kubectl ]] || return 1
+    [[ "$3:$5" == 20s:get || "$3:$5" == 40s:exec ]] || return 1
+    shift 3
+    "$@"
+  }
+  kubectl() {
+    if [[ "$1" == get ]]; then
+      jq -nc --arg event "$serving_event" --arg desk "$serving_desk" --argjson copies "$list_copies" '
+        {items: [["event",$event],["backoffice",$desk]] | map(. as [$s,$v] |
+          {metadata:{name:("gaming-"+$s+"-depl")},spec:{template:{spec:{containers:[
+            {name:("gaming-"+$s),env:[{name:"TENNIS_CREATION_ENABLED",value:$v}]}]}}}})}
+        | . as $list | range($copies) | $list'
+    else
+      [[ "$1" == exec && "$mongo_reply" != error ]] || return 1
+      printf '%s\n' "$mongo_reply"
+    fi
+  }
+  serving_event=false serving_desk=false mongo_reply=0:0 list_copies=1
+  oci_check_tennis_producer_cutover true fixture mongo | grep -Fxq \
+    'tennis_producer_cutover=READY scheduler_pending=0 backoffice_pending=0' ||
+    fail "a proven drained reader generation cannot enable tennis"
+  for mongo_reply in 1:0 0:1 error garbage; do
+    if (oci_check_tennis_producer_cutover true fixture mongo) >/dev/null 2>&1; then
+      fail "unproved publication drain accepted: $mongo_reply"
+    fi
+  done
+  mongo_reply=error
+  list_copies=2
+  if (oci_check_tennis_producer_cutover true fixture mongo) >/dev/null 2>&1; then
+    fail "multiple serving observations bypassed the tennis drain"
+  fi
+  list_copies=1
+  serving_event=true
+  if (oci_check_tennis_producer_cutover true fixture mongo) >/dev/null 2>&1; then
+    fail "mismatched serving producers accepted"
+  fi
+  serving_desk=true
+  oci_check_tennis_producer_cutover true fixture mongo ||
+    fail "an unchanged enabled generation reapplied the initial cutover"
+  kubectl() { exit 1; }
+  oci_check_tennis_producer_cutover false fixture mongo ||
+    fail "disabling tennis depended on a live read"
+)
 [[ "$(oci_normalize_list_json "")" == '{"data":[]}' ]] ||
   fail "empty OCI array response was not normalized"
 [[ "$(oci_normalize_list_json "" items)" == '{"data":{"items":[]}}' ]] ||
