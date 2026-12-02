@@ -7,6 +7,7 @@ import useLiveEvents from './useLiveEvents';
 import useNow from '../../hook/useNow';
 import {
   BET_KIND,
+  TENNIS_LIVE_MARKET_LABELS,
   buildFinishedMatchTimeline,
   buildLiveMarketButtonLabel,
   formatCountdownDuration,
@@ -47,10 +48,29 @@ const isEventVisibleToViewer = (event, visibleOfflineEventIds) => (
   event?.visibility !== 'OFFLINE' || visibleOfflineEventIds.has(event?.eventId)
 );
 
-// Historical entries were all football. Keep that key and retain at most one final per sport.
+const newestFinal = (previous, candidate) => {
+  if (!previous) return candidate;
+  const a = getFinishedRecency(previous), b = getFinishedRecency(candidate);
+  return b > a || (a === b && candidate.eventId >= previous.eventId) ? candidate : previous;
+};
+
+// Keep the existing per-sport storage keys readable across client upgrades and rollbacks.
 const RETAINED_FINISHED_EVENT_STORAGE_KEY = 'betstan.retainedFinishedEvent.v1';
 const sportOf = (event) => event.sport === undefined ? 'FOOTBALL' : event.sport;
 const retainedKey = (sport) => sport === 'FOOTBALL' ? RETAINED_FINISHED_EVENT_STORAGE_KEY : `${RETAINED_FINISHED_EVENT_STORAGE_KEY}.tennis`;
+
+const SportBadge = ({ event }) => {
+  const sport = sportOf(event);
+  if (sport !== 'FOOTBALL' && sport !== 'TENNIS') return null;
+  return <span className="event-card__badge event-card__badge--phase">{sport === 'TENNIS' ? 'Tennis' : 'Football'}</span>;
+};
+
+const TennisMarketGuide = ({ children }) => <>
+  <p className="mb-0 text-secondary">{children}</p>
+  <ul className="event-tennis-market-guide mb-0" aria-label="Tennis live market types">
+    {Object.values(TENNIS_LIVE_MARKET_LABELS).map(label => <li key={label}>{label}</li>)}
+  </ul>
+</>;
 
 const readPersistedRetainedFinishedEvent = (sport) => {
   try {
@@ -243,7 +263,8 @@ const LiveEventCard = ({ event, onSelectionPlaced, selectedSelectionKeys, uiVari
           <div>
             <div className="event-card__badges">
               <span className="event-card__badge event-card__badge--live">LIVE</span>
-              <span className="event-card__badge event-card__badge--phase">{tennis ? 'Tennis' : getPhaseLabel(event.live?.phase)}</span>
+              <SportBadge event={event} />
+              {!tennis && <span className="event-card__badge event-card__badge--phase">{getPhaseLabel(event.live?.phase)}</span>}
             </div>
             <h3 className="h5 card-title mb-1">{event.name}</h3>
             <p className="card-subtitle text-secondary mb-0">{tennis ? 'First serve' : 'Kickoff'} {formatEventTime(event.live?.kickoffAt ?? event.time)}</p>
@@ -289,10 +310,13 @@ const LiveEventCard = ({ event, onSelectionPlaced, selectedSelectionKeys, uiVari
       <div className="event-card__section event-card__live-markets">
         <div className="d-flex justify-content-between align-items-center gap-2 mb-2">
           <h4 className="event-card__section-title">Current markets</h4>
-          <small className="text-secondary">{liveMarkets.length} markets</small>
+          <small className="text-secondary">{tennis && !liveMarkets.length && event.live?.bettingStatus === 'SUSPENDED'
+            ? 'Prices paused' : `${liveMarkets.length} markets`}</small>
         </div>
         {liveMarkets.length === 0 ? (
-          <div className="event-card__empty text-secondary">Waiting for the next live quote…</div>
+          tennis && event.live?.bettingStatus === 'SUSPENDED'
+            ? <TennisMarketGuide>Betting pauses while points are played. New prices appear here in the next betting window.</TennisMarketGuide>
+            : <div className="event-card__empty text-secondary">Waiting for the next live quote…</div>
         ) : (
           <div className="event-market-grid event-market-grid--compact">
             {liveMarkets.map((market) => <LiveMarketCard
@@ -330,7 +354,8 @@ const CountdownEventCard = ({ event, now, onSelectionPlaced, selectedSelectionKe
         <div className="event-card__live-head">
           <div>
             <div className="event-card__badges">
-              <span className="event-card__badge event-card__badge--countdown">{tennis ? 'TENNIS · FIRST SERVE SOON' : 'KICKOFF SOON'}</span>
+              <span className="event-card__badge event-card__badge--countdown">{tennis ? 'FIRST SERVE SOON' : 'KICKOFF SOON'}</span>
+              <SportBadge event={event} />
             </div>
             <h3 className="h5 card-title mb-1">{event.name}</h3>
             <p className="card-subtitle text-secondary mb-0">Scheduled {start.toLowerCase()} {formatEventTime(event.live?.kickoffAt ?? event.time)}</p>
@@ -367,9 +392,9 @@ const CountdownEventCard = ({ event, now, onSelectionPlaced, selectedSelectionKe
         </div>
       ) : null}
 
-      {!tennis && <div className="event-card__section event-card__countdown-markets">
-        <h4 className="event-card__section-title">Pre-kickoff markets</h4>
-        {countdownMarkets.length === 0 ? (
+      <div className="event-card__section event-card__countdown-markets">
+        <h4 className="event-card__section-title">{tennis ? 'Live markets' : 'Pre-kickoff markets'}</h4>
+        {tennis ? <TennisMarketGuide>Live prices open at first serve. Until then, choose from the pre-match markets.</TennisMarketGuide> : countdownMarkets.length === 0 ? (
           <div className="event-card__empty text-secondary">Pre-kickoff markets opening soon…</div>
         ) : (
           <div className="event-market-grid event-market-grid--compact">
@@ -383,7 +408,7 @@ const CountdownEventCard = ({ event, now, onSelectionPlaced, selectedSelectionKe
             />)}
           </div>
         )}
-      </div>}
+      </div>
     </div>
   </article>;
 };
@@ -403,7 +428,8 @@ const RetainedFinishedEventCard = ({ event }) => {
         <div className="event-card__live-head">
           <div>
             <div className="event-card__badges">
-              <span className="event-card__badge event-card__badge--finished">{tennis ? 'TENNIS · FINAL' : 'FULL-TIME'}</span>
+              <span className="event-card__badge event-card__badge--finished">{tennis ? 'FINAL' : 'FULL-TIME'}</span>
+              <SportBadge event={event} />
             </div>
             <h3 className="h5 card-title mb-1">{event.name}</h3>
             <p className="card-subtitle text-secondary mb-0">
@@ -459,7 +485,7 @@ const PreMatchEventCard = ({ event, onSelectionPlaced, selectedSelectionKeys, ui
     <div className="event-card__prematch-header">
       <div className="event-card__badges mb-2">
         <span className="event-card__badge event-card__badge--prematch">PRE-MATCH</span>
-        {event.sport === 'TENNIS' && <span className="event-card__badge event-card__badge--phase">Tennis</span>}
+        <SportBadge event={event} />
       </div>
       <h3 className="h5 card-title mb-1">{event.name}</h3>
       <p className="card-subtitle mb-3 text-secondary">
@@ -491,6 +517,7 @@ const NextLiveEvent = ({ event, uiVariant }) => <aside
     <div>
       <div className="event-card__badges mb-2">
         <span className="event-card__badge event-card__badge--live">NEXT LIVE</span>
+        <SportBadge event={event} />
       </div>
       <h2 className="event-next-live__title" id="next-live-event-title">Next live event</h2>
       <h3 className="event-next-live__name">{event.name}</h3>
@@ -513,8 +540,9 @@ const EventSection = ({ children, title, uiVariant }) => <section className={`ev
   <div className="row g-3 justify-content-center">{children}</div>
 </section>;
 
-const useRetainedFinal = (sport, eventItems, now, visibleOfflineEventIds, isScopedAccessResolved) => {
-  const [retainedFinishedEvent, setRetainedFinishedEvent] = useState(() => readPersistedRetainedFinishedEvent(sport));
+const useRetainedFinal = (eventItems, hasActiveEvent, visibleOfflineEventIds, isScopedAccessResolved) => {
+  const [retainedFinishedEvent, setRetainedFinishedEvent] = useState(() =>
+    ['FOOTBALL', 'TENNIS'].map(readPersistedRetainedFinishedEvent).filter(Boolean).reduce(newestFinal, null));
   const visibleRetainedFinishedEvent = retainedFinishedEvent && (
     retainedFinishedEvent.visibility !== 'OFFLINE'
     || (
@@ -529,8 +557,10 @@ const useRetainedFinal = (sport, eventItems, now, visibleOfflineEventIds, isScop
     if (retainedFinishedEvent?.visibility === 'OFFLINE' && !isScopedAccessResolved) {
       return;
     }
-    persistRetainedFinishedEvent(sport, retainedFinishedEvent);
-  }, [isScopedAccessResolved, retainedFinishedEvent, sport]);
+    for (const sport of ['FOOTBALL', 'TENNIS']) {
+      persistRetainedFinishedEvent(sport, retainedFinishedEvent && sportOf(retainedFinishedEvent) === sport ? retainedFinishedEvent : null);
+    }
+  }, [isScopedAccessResolved, retainedFinishedEvent]);
 
   useEffect(() => {
     if (retainedFinishedEvent?.visibility === 'OFFLINE' && !isScopedAccessResolved) {
@@ -545,24 +575,14 @@ const useRetainedFinal = (sport, eventItems, now, visibleOfflineEventIds, isScop
       return;
     }
 
-    const ownEvents = eventItems.filter(event => sportOf(event) === sport);
-    const hasNewerActiveEvent = ownEvents.some((event) => (
-      isLiveEvent(event) || isInCountdownWindow(event, now)
-    ));
-
-    if (hasNewerActiveEvent) {
+    if (hasActiveEvent) {
       setRetainedFinishedEvent(null);
       return;
     }
 
-    const latestFinishedEvent = ownEvents
+    const latestFinishedEvent = eventItems
       .filter(isFinishedLiveEvent)
-      .reduce((mostRecent, candidate) => (
-        !mostRecent || getFinishedRecency(candidate) > getFinishedRecency(mostRecent)
-          || (getFinishedRecency(candidate) === getFinishedRecency(mostRecent) && candidate.eventId > mostRecent.eventId)
-          ? candidate
-          : mostRecent
-      ), null);
+      .reduce(newestFinal, retainedFinishedEvent);
 
     if (latestFinishedEvent) {
       setRetainedFinishedEvent(latestFinishedEvent);
@@ -570,12 +590,11 @@ const useRetainedFinal = (sport, eventItems, now, visibleOfflineEventIds, isScop
   }, [
     eventItems,
     isScopedAccessResolved,
-    now,
+    hasActiveEvent,
     retainedFinishedEvent,
-    sport,
     visibleOfflineEventIds,
   ]);
-  return visibleRetainedFinishedEvent;
+  return hasActiveEvent ? null : visibleRetainedFinishedEvent;
 };
 
 const alternateSports = (events) => {
@@ -598,10 +617,6 @@ const HandleEventList = ({
   const eventItems = useMemo(() => sortEvents(
     (events ?? []).filter((event) => isEventVisibleToViewer(event, visibleOfflineEventIds)),
   ), [events, visibleOfflineEventIds]);
-  const footballFinal = useRetainedFinal('FOOTBALL', eventItems, now, visibleOfflineEventIds, isScopedAccessResolved);
-  const tennisFinal = useRetainedFinal('TENNIS', eventItems, now, visibleOfflineEventIds, isScopedAccessResolved);
-  const finals = [footballFinal, tennisFinal].filter(Boolean);
-
   const liveEvents = eventItems.filter(isLiveEvent).sort(compareUpperLiveEvents);
   const countdownEvents = eventItems.filter((event) => (
     !isLiveEvent(event) && isInCountdownWindow(event, now)
@@ -612,9 +627,9 @@ const HandleEventList = ({
     && !countdownEvents.some((countdownEvent) => countdownEvent.eventId === event.eventId)
   ));
   const upperLiveEvents = [...liveEvents, ...countdownEvents];
+  const final = useRetainedFinal(eventItems, upperLiveEvents.length > 0, visibleOfflineEventIds, isScopedAccessResolved);
   const upperLiveCardClass = getEventCardClass(upperLiveEvents.length, true);
   const preMatchCardClass = getEventCardClass(preMatchEvents.length);
-  const finalCardClass = getEventCardClass(finals.length, true);
   // A countdown event is already occupying the upper live area with its own imminent kickoff, so the
   // "next live event" banner (which points at some other, later-scheduled event) must not also show
   // alongside it -- otherwise the truly-next event is both counting down above and mislabeled below.
@@ -632,7 +647,7 @@ const HandleEventList = ({
     </section>;
   }
 
-  if (eventItems.length === 0 && !finals.length) {
+  if (eventItems.length === 0 && !final) {
     return <section className={`event-stage event-stage--${uiVariant}`}>
       <EventStageHeader />
       <FeedStatus feedState={feedState} />
@@ -643,7 +658,7 @@ const HandleEventList = ({
   const content = <>
     <FeedStatus feedState={feedState} />
     {nextLiveEvent ? <NextLiveEvent event={nextLiveEvent} uiVariant={uiVariant} /> : null}
-    {upperLiveEvents.length > 0 ? <EventSection title="Live now" uiVariant={uiVariant}>
+    {upperLiveEvents.length > 0 ? <EventSection title={liveEvents.length ? 'Live now' : 'Starting soon'} uiVariant={uiVariant}>
       {upperLiveEvents.map((event) => {
         const UpperLiveEventCard = isLiveEvent(event) ? LiveEventCard : CountdownEventCard;
         return <div className={upperLiveCardClass} key={event.eventId}>
@@ -657,10 +672,8 @@ const HandleEventList = ({
         </div>;
       })}
     </EventSection> : null}
-    {finals.length > 0 ? <EventSection title="Recently finished" uiVariant={uiVariant}>
-      {finals.map(event => <div className={finalCardClass} key={event.eventId}>
-        <RetainedFinishedEventCard event={event} />
-      </div>)}
+    {final ? <EventSection title="Recently finished" uiVariant={uiVariant}>
+      <div className="col-12"><RetainedFinishedEventCard key={final.eventId} event={final} /></div>
     </EventSection> : null}
     {preMatchEvents.length > 0 ? <EventSection title="Pre-match" uiVariant={uiVariant}>
       {alternateSports(preMatchEvents).map((event) => <div className={preMatchCardClass} key={event.eventId}>

@@ -26,7 +26,7 @@ const HandleCS = ({ eventId, onSelectionPlaced, product, resulted, selectedSelec
 
   return <div className="product-block product-block--cs">
     <h4 className="fw-semibold mb-2 product-block__title">{product.name}</h4>
-    <div className="product-cs-grid">
+    <div className={product.type?.startsWith('TENNIS_') ? 'product-tennis-grid' : 'product-cs-grid'}>
       {(product.odds ?? []).map((option) => {
         const selectionKey = getPreMatchSelectionKey({ eventId, productId: product.id, oddsId: option.id });
         const isSelected = selectionKey ? selectedSelectionKeys?.has(selectionKey) : false;

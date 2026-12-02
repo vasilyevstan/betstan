@@ -150,8 +150,12 @@ describe('EventList', () => {
     render(<EventList uiVariant="v2" />);
     const shelf = within(screen.getByRole('region', { name: 'Pre-match' }));
     expect(shelf.getAllByRole('article').map(el => el.getAttribute('aria-label'))).toEqual(['F1', 'T1', 'F2', 'T2', 'T3']);
+    for (const name of ['F1', 'F2']) {
+      expect(within(shelf.getByRole('article', { name })).getByText('Football')).toBeVisible();
+    }
     expect(within(screen.getByRole('complementary', { name: 'Next live event' })).getByText('T1')).toBeInTheDocument();
     const card = within(shelf.getByRole('article', { name: 'T1' }));
+    expect(card.getByText('Tennis')).toBeVisible();
     expect(card.getByText('Who will win?')).toBeInTheDocument();
     expect(card.getByText('2–1')).toBeInTheDocument();
     expect(card.queryByText('Draw')).not.toBeInTheDocument();
@@ -168,7 +172,7 @@ describe('EventList', () => {
       })), incidentHistory: [{ type: 'TENNIS_POINT_WON', winner: 'AWAY', ending: { kind: 'RALLY_OUT', hitter: 'HOME' } }],
       tennisScore: { sets: [{ homeGames: 4, awayGames: 6 }], homeGames: 1, awayGames: 1, homePoints: 4, awayPoints: 3, server: 'AWAY', tiebreak: false } } };
     useLiveEvents.mockReturnValue({ events: [liveEvent, tennis], feedState: 'open', isLoading: false });
-    render(<EventList uiVariant="v2" />);
+    const { rerender } = render(<EventList uiVariant="v2" />);
     const card = within(screen.getByRole('article', { name: tennis.name }));
     expect(card.getAllByRole('button')).toHaveLength(8);
     expect(card.getByRole('table', { name: /Live tennis score/ })).toHaveTextContent('AD');
@@ -176,6 +180,13 @@ describe('EventList', () => {
     expect(card.getByText('First player hits out. Point to Second player.')).toBeInTheDocument();
     expect(card.queryByRole('progressbar')).not.toBeInTheDocument();
     expect(screen.getByRole('article', { name: liveEvent.name })).toBeInTheDocument();
+
+    useLiveEvents.mockReturnValue({ events: [{ ...tennis, live: { ...tennis.live, bettingStatus: 'SUSPENDED', currentMarkets: [] } }],
+      feedState: 'open', isLoading: false });
+    rerender(<EventList uiVariant="v2" />);
+    expect(card.getByText('Prices paused')).toBeVisible();
+    expect(card.getByRole('list', { name: 'Tennis live market types' })).toHaveTextContent('Next point winner');
+    expect(card.queryByRole('button')).not.toBeInTheDocument();
   });
 
   beforeEach(() => {
@@ -1016,7 +1027,7 @@ describe('EventList kickoff countdown', () => {
 
     render(<EventList selectedSelectionKeys={new Set()} uiVariant="v2" />);
 
-    expect(screen.getByRole('heading', { name: 'Live now' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Starting soon' })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Pre-match' })).toBeNull();
 
     const timer = screen.getByRole('timer');
@@ -1303,7 +1314,7 @@ describe('EventList kickoff countdown', () => {
 
     expect(() => render(<EventList selectedSelectionKeys={new Set()} uiVariant="v2" />)).not.toThrow();
 
-    expect(screen.getByRole('heading', { name: 'Live now' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Starting soon' })).toBeInTheDocument();
     expect(screen.getByText('Pre-kickoff markets opening soon…')).toBeInTheDocument();
   });
 
@@ -1412,7 +1423,7 @@ describe('EventList kickoff countdown', () => {
     expect(screen.getByText('FULL-TIME')).toBeInTheDocument();
   });
 
-  it('replaces the retained finished card once the next event enters its own T-10 countdown window', async () => {
+  it.each(['FOOTBALL', 'TENNIS'])('retires the previous final when the next %s countdown starts', async (sport) => {
     const finishedEvent = {
       eventId: 'finished-3',
       name: 'Finished Match Three',
@@ -1447,6 +1458,7 @@ describe('EventList kickoff countdown', () => {
     const incomingCountdownEvent = buildCountdownEvent({
       eventId: 'countdown-next',
       name: 'Next Countdown Match',
+      sport,
       time: nextKickoffIso,
     });
     useLiveEvents.mockReturnValue({
@@ -1464,9 +1476,25 @@ describe('EventList kickoff countdown', () => {
 
     expect(screen.queryByRole('article', { name: 'Finished Match Three' })).toBeNull();
     expect(screen.getByRole('article', { name: 'Next Countdown Match' })).toBeInTheDocument();
-    expect(screen.getByText('KICKOFF SOON')).toBeInTheDocument();
+    expect(screen.getByText(sport === 'TENNIS' ? 'FIRST SERVE SOON' : 'KICKOFF SOON')).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Recently finished' })).not.toBeInTheDocument();
+    if (sport === 'TENNIS') {
+      const guide = within(screen.getByRole('list', { name: 'Tennis live market types' }));
+      expect(guide.getAllByRole('listitem')).toHaveLength(8);
+      expect(guide.queryByRole('button')).not.toBeInTheDocument();
+    }
     // The retained card was replaced, so its persisted snapshot must not linger either.
     expect(window.sessionStorage.getItem(RETAINED_FINISHED_EVENT_STORAGE_KEY)).toBeNull();
+    const newFinal = { ...incomingCountdownEvent, live: { phase: 'FULL_TIME', occurredAt: nextKickoffIso,
+      kickoffAt: nextKickoffIso, currentMarkets: [], incidentHistory: [] } };
+    useLiveEvents.mockReturnValue({ events: [finishedEvent, newFinal], feedState: 'open', isLoading: false });
+    rerender(<EventList selectedSelectionKeys={new Set()} uiVariant="v2" />);
+    const recent = within(screen.getByRole('region', { name: 'Recently finished' }));
+    expect(recent.getAllByRole('article')).toHaveLength(1);
+    expect(recent.getByRole('article', { name: newFinal.name })).toBeVisible();
+    useLiveEvents.mockReturnValue({ events: [finishedEvent], feedState: 'open', isLoading: false });
+    rerender(<EventList selectedSelectionKeys={new Set()} uiVariant="v2" />);
+    expect(recent.queryByRole('article', { name: finishedEvent.name })).not.toBeInTheDocument();
   });
 
   it('rehydrates the retained finished card from sessionStorage after a refresh/reconnect remounts the component', async () => {
