@@ -438,6 +438,7 @@ run_deploy_segment() {
     GITHUB_RUN_ID=123456 \
     OUTPUT_DIR="$WORK_DIR/deploy-clock" \
     FAKE_CLOCK_FAIL="${FAKE_CLOCK_FAIL:-0}" \
+    FAKE_TENNIS_FAIL="${FAKE_TENNIS_FAIL:-0}" \
     bash -s -- "$ROOT_DIR" "$WORK_DIR/deploy-segment.sh" <<'SH'
 set -euo pipefail
 SCRIPT_DIR="$1/infra/oci/scripts"
@@ -468,13 +469,22 @@ oci_verify_cash_back_source_flags() {
   [[ "$1" == "$SOURCE_SHA" && "$3" == running ]]
   printf 'verify_cash_back_flags\n' >>"$KUBECTL_LOG"
 }
+oci_tennis_creation_source_flag() {
+  [[ "$1" == "$SOURCE_SHA" ]] || return 1
+  printf 'true\n'
+}
+oci_check_tennis_producer_cutover() {
+  [[ "$1" == true && "$2" == "$OCI_K8S_NAMESPACE" && -n "$3" ]] || return 1
+  printf 'verify_tennis_cutover\n' >>"$KUBECTL_LOG"
+  [[ "$FAKE_TENNIS_FAIL" == 0 ]]
+}
 source "$2"
 [[ "$mongo_upgrade_recovery_required" == "true" ]] ||
   oci_die "failure recovery was disarmed before deployment completion"
 SH
 }
 
-for mode in aligned retained upgrade bad-finalize bad-ingress; do
+for mode in aligned retained upgrade bad-finalize bad-ingress bad-tennis; do
   if [[ "$mode" == "upgrade" ]]; then
     write_state "$SOURCE_IMAGE" 7.0.21 7.0 7.0
   elif [[ "$mode" == "aligned" ]]; then
@@ -492,12 +502,16 @@ for mode in aligned retained upgrade bad-finalize bad-ingress; do
   fi
   # Run outside an if-condition's shell context so source keeps errexit enabled.
   set +e
-  run_deploy_segment >"$WORK_DIR/deploy-$mode.out" 2>&1
+  FAKE_TENNIS_FAIL="$([[ "$mode" == bad-tennis ]] && echo 1 || echo 0)" \
+    run_deploy_segment >"$WORK_DIR/deploy-$mode.out" 2>&1
   result=$?
   set -e
   if [[ "$mode" == bad-* ]]; then
     [[ "$result" != "0" ]] ||
       fail "$mode did not stop deployment: $(cat "$WORK_DIR/deploy-$mode.out") $(cat "$LOG")"
+    if [[ "$mode" == bad-tennis ]] && grep -Eq '^apply_documents Deployment:\^gaming-(event|backoffice)-depl' "$LOG"; then
+      fail "unverified tennis cutover reached a producer"
+    fi
     if grep -q '^apply_documents Ingress:' "$LOG"; then
       fail "$mode reached ingress apply"
     fi
@@ -517,6 +531,7 @@ resulting = next(i for i, row in enumerate(rows)
                  if row == "apply_documents Deployment:^gaming-resulting-depl$")
 assert clock < resulting, "Resulting starts before clock validation"
 assert rows.index("verify_cash_back_flags") > resulting
+assert rows.index("verify_tennis_cutover") < rows.index("apply_documents Deployment:^gaming-event-depl$")
 PY
     if [[ "$mode" == "aligned" ]] && grep -q '^scale ' "$LOG"; then
       fail "aligned deployment unnecessarily scaled workloads"

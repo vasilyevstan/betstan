@@ -1564,6 +1564,16 @@ sources and keep the compatible readers running. Once tennis fixtures, bets
 or receipts exist, an image-only downgrade to football-only readers is not a
 safe rollback; drain outstanding work and preserve archive access or forward-fix.
 
+On the off-to-on transition, the protected deploy checks the two serving
+declarations and reads both producers' durable publication markers before
+rolling either writer. Empty broker queues alone do not prove this drain.
+With creation enabled, activation uses its existing bettor and scoped fixture
+cleanup to place a correct-set-score bet and a live next-point bet. It compares
+the original point with the Gamecenter incident, the set score with the
+naturally simulated final, and both returns with My Bets. The football journey
+still runs. Existing football slots are not rewritten; the scheduled mix starts
+after the already-issued horizon.
+
 ### Risk Centre prerequisites
 
 The OCI overlay enables basic Risk Centre admission with

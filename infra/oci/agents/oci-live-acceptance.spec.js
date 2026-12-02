@@ -1,9 +1,10 @@
 const fs = require('fs');
 const path = require('path');
 const { createHash, randomUUID } = require('crypto');
-const { spawnSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 const { test, expect } = require('@playwright/test');
 const { withStoppedResulting } = require('../scripts/cash-back-acceptance-recovery-stan');
+const { startTennisJourney, finishTennisJourney } = require('./tennis-live-acceptance');
 
 const ROTATING_LIVE_MARKETS = [
   { marketType: 'NEXT_YELLOW_CARD', label: 'Next Yellow Card' },
@@ -742,6 +743,23 @@ test('production live matches, dual slips, and settlement stay coherent', async 
   ).toBeVisible();
   await publicPage.close();
 
+  const tennisMode = execFileSync('bash', ['-c',
+    'source ./infra/oci/scripts/lib.sh && oci_tennis_creation_source_flag "$1"',
+    'tennis-acceptance', requiredEnv('SOURCE_SHA')], { encoding: 'utf8' }).trim();
+  expect(['true', 'false']).toContain(tennisMode);
+  let tennisJourney;
+  if (tennisMode === 'true') {
+    const tennis = { sport: 'TENNIS', home: `E2E-${suffix}-Ace`, away: `E2E-${suffix}-Volley`,
+      kickoffDelaySeconds: 45, visibility: 'OFFLINE', requestId: randomUUID() };
+    await createFixture(tennis);
+    await page.goto(`/?ui=v2&theme=dark&acceptanceEventIds=${tennis.eventId}`, {
+      waitUntil: 'domcontentloaded',
+    });
+    publishedFixtureIds.add(tennis.eventId);
+    await setAcceptanceVisibility(publicContext.request, [tennis.eventId], 'ONLINE');
+    tennisJourney = await startTennisJourney(page, tennis);
+  }
+
   for (const fixture of fixtures.slice(0, 2)) {
     await createFixture(fixture);
   }
@@ -797,7 +815,7 @@ test('production live matches, dual slips, and settlement stay coherent', async 
   );
   // Exercise ordinary admission; administrator preview is not permission to bet offline.
   for (const fixture of fixtures) publishedFixtureIds.add(fixture.eventId);
-  await setAcceptanceVisibility(publicContext.request, [...publishedFixtureIds], 'ONLINE');
+  await setAcceptanceVisibility(publicContext.request, fixtures.map(fixture => fixture.eventId), 'ONLINE');
   await page.evaluate((eventIds) => {
     const snapshots = [];
     const source = new EventSource(
@@ -1567,6 +1585,7 @@ test('production live matches, dual slips, and settlement stay coherent', async 
   await expect(preMatchHistory).toContainText('WIN');
   if (cashBackMode === 'active') await expect(preMatchHistory).toContainText('PARTIAL CASH BACK');
 
+  const tennis = tennisJourney ? await finishTennisJourney(page, tennisJourney) : { mode: 'disabled' };
   await page.evaluate(() => window.__liveAcceptance.source.close());
   const browserErrors = await browserErrorAudit();
   fs.mkdirSync(path.dirname(evidenceFile), { recursive: true });
@@ -1611,6 +1630,7 @@ test('production live matches, dual slips, and settlement stay coherent', async 
     preMatchSlipId,
     preMatchBetStatus: 'WIN',
     cashBack: cashBackEvidence,
+    tennis,
     myBetsEventTime,
     pageErrors: pageErrors.length,
     consoleErrors: consoleErrors.length,

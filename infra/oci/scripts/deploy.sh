@@ -333,6 +333,9 @@ kubectl rollout status deployment/gaming-rabbitmq-depl \
   -n "$OCI_K8S_NAMESPACE" --timeout=10m
 
 # Roll out API dependencies before Client; Gamemaster remains the final producer.
+tennis_creation="$(oci_tennis_creation_source_flag "$SOURCE_SHA")" ||
+  oci_die "tennis producer declarations are unavailable"
+oci_check_tennis_producer_cutover "$tennis_creation" "$OCI_K8S_NAMESPACE" "$mongo_pod"
 services=(telemetry auth bet event moderation resulting slip backoffice client gamemaster)
 [[ "${services[$(( ${#services[@]} - 1 ))]}" == "gamemaster" ]] ||
   oci_die "gamemaster must rollout last"
