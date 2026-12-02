@@ -92,33 +92,12 @@ const acceptQuotes = () => axios.post.mockImplementation(async (url) => {
 });
 const outcome = (label) => `Select Match award ${label} in Home - Away at 2.00`;
 
-it('reviews one combined tennis price and uses the reviewed board revision when replacing a same-match pick', async () => {
-  const picks = [
-    { ...selection('winner', 'One'), marketName: 'Who will win?', outcomeKey: 'one' },
-    { ...selection('score', '2–0'), marketName: 'Correct score (sets)', outcomeKey: 'two-zero' },
-  ];
-  catalog = { ...catalog, event: { ...event, sport: 'TENNIS' }, markets: [], standardSelections: picks };
-  boards.PRE_MATCH = { status: 'DRAFT', boardRevision: 4, boardFingerprint: 'original', rows: [{ eventId: event.eventId }] };
-  axios.post.mockResolvedValueOnce({ data: { ...quote(), sport: 'TENNIS', odds: 2.4 } }).mockResolvedValueOnce({ data: { accepted: true } });
-  const placed = jest.fn();
-  renderCard({ onSelectionPlaced: placed });
-  fireEvent.click(await screen.findByText('Bet Builder'));
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Who will win?: One' }));
-  expect(screen.getByRole('button', { name: 'Get combined odds' })).toBeDisabled();
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Correct score (sets): 2–0' }));
-  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Get combined odds' })); });
-  expect(axios.post).toHaveBeenCalledTimes(1);
-  expect(axios.post).toHaveBeenCalledWith('/api/event/events/event-a/market-quotes', {
-    kind: 'BUILDER', requestId: expect.any(String),
-    selections: [{ origin: 'STANDARD', marketId: 'winner', outcomeKey: 'one', quoteRevision: 1 },
-      { origin: 'STANDARD', marketId: 'score', outcomeKey: 'two-zero', quoteRevision: 1 }],
-  });
-  expect(screen.getByText('2.40')).toBeInTheDocument();
-  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Replace with Bet Builder' })); });
-  expect(axios.post).toHaveBeenLastCalledWith('/api/slip/market-selection', {
-    quoteId: 'quote-a', expectedBoardRevision: 4, expectedBoardFingerprint: 'original', replaceEventSelections: true,
-  });
-  expect(placed).toHaveBeenCalledWith('PRE_MATCH');
+it('shows published tennis singles without an on-card Bet Builder even when modeled picks are available', async () => {
+  catalog.event = { ...event, sport: 'TENNIS' };
+  renderCard();
+  expect(await screen.findByRole('button', { name: outcome('Nominee A') })).toBeEnabled();
+  expect(screen.queryByText('Bet Builder')).not.toBeInTheDocument();
+  expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
 });
 
 it('shows published markets on the match card and adds an outcome to the slip in one click', async () => {

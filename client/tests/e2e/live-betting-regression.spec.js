@@ -426,7 +426,7 @@ const getPreMatchRowBaselines = (page) => page.evaluate(() => {
 
 const getCompactLiveGeometry = (page) => page.evaluate(() => {
   const liveHeading = Array.from(document.querySelectorAll('h2'))
-    .find((candidate) => candidate.textContent.trim() === 'Live now');
+    .find((candidate) => candidate.textContent.trim() === 'Starting soon');
   const preMatchHeading = Array.from(document.querySelectorAll('h2'))
     .find((candidate) => candidate.textContent.trim() === 'Pre-match');
   const liveCard = liveHeading?.closest('section')?.querySelector('article');
@@ -1507,7 +1507,7 @@ for (const uiVariant of UI_VARIANTS) {
 
         await expect.poll(() => getPreMatchColumnCount(page)).toBe(viewport.expectedColumns);
 
-        const liveSectionMetrics = await getSectionCardMetrics(page, 'Live now');
+        const liveSectionMetrics = await getSectionCardMetrics(page, 'Starting soon');
         expect(liveSectionMetrics).not.toBeNull();
         expect(liveSectionMetrics.widthRatio).toBeGreaterThan(0.95);
         expect(Math.abs(liveSectionMetrics.leftGap - liveSectionMetrics.rightGap)).toBeLessThan(2);
@@ -1637,6 +1637,56 @@ for (const uiVariant of UI_VARIANTS) {
     }
   }
 }
+
+test('tennis countdown fills its odds rows and shows the live market guide without offering a live price', async ({ page }) => {
+  const state = createLiveBettingMockState();
+  const time = new Date(Date.now() + 5 * 60000).toISOString();
+  const odds = labels => labels.map((name, i) => ({ id: `pick-${i}`, name, value: 2 }));
+  const event = { eventId: 'court-countdown', name: 'First player - Second player', home: 'First player', away: 'Second player',
+    time, status: 'NO_RESULT', sport: 'TENNIS', visibility: 'ONLINE',
+    products: [
+      { id: 'win', type: 'TENNIS_MATCH_WINNER', name: 'Who will win?', odds: odds(['First player', 'Second player']) },
+      { id: 'sets', type: 'TENNIS_CORRECT_SET_SCORE', name: 'Correct score (sets)', odds: odds(['2–0', '2–1', '1–2', '0–2']) },
+      { id: 'game', type: 'TENNIS_OPENING_GAME_WINNER', name: 'Opening game winner', odds: odds(['First player', 'Second player']) },
+    ], live: { phase: 'PRE_MATCH', kickoffAt: time, bettingStatus: 'CLOSED', currentMarkets: [] } };
+  state.events = [event];
+  const feed = await installFakeEventSource(page);
+  await installAppApiMocks(page, state);
+  for (const [width, height, theme] of [[1600, 1000, 'dark'], [768, 1000, 'light'], [390, 844, 'dark']]) {
+    await page.setViewportSize({ width, height });
+    await page.goto(`/?ui=v2&theme=${theme}`);
+    await feed.waitForSource();
+    await feed.openAll();
+    const card = page.getByRole('region', { name: 'Starting soon' }).getByRole('article', { name: event.name });
+    await expect(card.getByText('Tennis', { exact: true })).toBeVisible();
+    const guide = card.locator('.event-card__countdown-markets');
+    await expect(guide.getByText('Next point winner', { exact: true })).toBeVisible();
+    await expect(guide.getByRole('listitem')).toHaveCount(8);
+    await expect(guide.getByRole('button')).toHaveCount(0);
+    await expect(card.getByText('Bet Builder', { exact: true })).toHaveCount(0);
+    const layout = await card.evaluate(el => {
+      const rect = node => node.getBoundingClientRect();
+      const products = rect(el.querySelector('.event-card__countdown-products'));
+      const live = rect(el.querySelector('.event-card__countdown-markets'));
+      const grids = [...el.querySelectorAll('.product-tennis-grid')];
+      return {
+        fillsRows: grids.length === 3 && grids.every(grid => {
+          const buttons = [...grid.querySelectorAll('button')].map(rect);
+          return buttons.length >= 2 && buttons[0].top === buttons[1].top &&
+            Math.abs(buttons[1].right - rect(grid).right) <= 1 && buttons.every(b => b.height >= 44);
+        }),
+        beside: live.left >= products.right && Math.abs(live.top - products.top) <= 2,
+        below: live.top >= products.bottom,
+        timerGap: rect(el.querySelector('[role="timer"]')).top - rect(el.querySelector('.card-subtitle')).bottom,
+        fits: el.scrollWidth <= el.clientWidth + 1 && document.documentElement.scrollWidth <= window.innerWidth + 1,
+      };
+    });
+    expect(layout.fillsRows).toBe(true);
+    expect(layout.fits).toBe(true);
+    expect(width === 1600 ? layout.beside : layout.below).toBe(true);
+    if (width === 390) expect(layout.timerGap).toBeLessThan(24);
+  }
+});
 
 test('countdown product controls stay balanced through live-card layout transitions', async ({ page }) => {
   const state = buildResponsiveLayoutState();
@@ -1864,7 +1914,7 @@ test('two-card live and pre-match sections fill balanced rows and stack on mobil
   await liveFeed.waitForSource();
   await liveFeed.openAll();
 
-  for (const title of ['Live now', 'Pre-match']) {
+  for (const title of ['Starting soon', 'Pre-match']) {
     const cardMetrics = await page.evaluate((sectionTitle) => {
       const heading = Array.from(document.querySelectorAll('h2'))
         .find((candidate) => candidate.textContent.trim() === sectionTitle);
@@ -1888,7 +1938,7 @@ test('two-card live and pre-match sections fill balanced rows and stack on mobil
   }
 
   await page.setViewportSize({ width: 390, height: 844 });
-  for (const title of ['Live now', 'Pre-match']) {
+  for (const title of ['Starting soon', 'Pre-match']) {
     const cardMetrics = await page.evaluate((sectionTitle) => {
       const heading = Array.from(document.querySelectorAll('h2'))
         .find((candidate) => candidate.textContent.trim() === sectionTitle);

@@ -581,14 +581,18 @@ Match-state sections use level two, event identity uses level three, and market
 or event subsections continue the hierarchy without turning kickoff metadata
 into headings.
 
-Active-live and countdown cards share one **Live now** section. Active-live
+The upper section is **Starting soon** when it contains only countdowns and
+**Live now** when at least one match is in play. Active-live
 cards form the first group and countdown cards the second. Within each group,
 cards sort by the kickoff displayed by the card: `live.kickoffAt` when present,
 otherwise `event.time`. Valid kickoff values precede unavailable values, and
 `eventId` breaks equal or unavailable-time ties deterministically.
 
 One ordered array drives DOM, reading, keyboard, and visual order in every UI
-variant. The **Recently finished** and **Pre-match** sections are unchanged.
+variant. **Recently finished** retains only the latest final across both
+sports while no match is counting down or live. A new countdown or live
+match clears the previous card regardless of sport. This does not remove a
+match result or change My Bets.
 This is a client-only presentation rule with no data migration or
 service-contract impact; rollback restores the prior ordering without changing
 event or wager identity.
@@ -613,6 +617,10 @@ remaining time.
 
 ### Pre-match products
 
+- Football and tennis cards show their sport beside their match status.
+- Tennis offers two-player markets in two equal columns and correct set score
+  in a two-by-two grid. Published Backoffice markets remain available as
+  singles; neither sport has a player Bet Builder on its card.
 - 1X2 uses compact visible labels `1`, `X`, and `2`.
 - Full team/outcome identity remains in accessible names and the underlying
   selection data.
@@ -629,8 +637,12 @@ remaining time.
 ### Live markets
 
 Each market card exposes the name, status, quote metadata, selections, and
-prices. The live area renders at most six non-terminal products from the
-authoritative deterministic rotation. Open, suspended, stale, and unavailable
+prices. Football renders at most six non-terminal products from its
+authoritative rotation. Tennis shows its live market types during the
+first-serve countdown, without actionable odds. Once play starts, the card
+shows every current non-terminal tennis offer (up to eight). Between betting
+windows it explains the pause instead of displaying stale odds.
+Open, suspended, stale, and unavailable
 states remain visible rather than disappearing without explanation; settled
 and closed versions leave the actionable grid but remain in the server
 snapshot for audit and settlement replay. Sparse market groups use only
