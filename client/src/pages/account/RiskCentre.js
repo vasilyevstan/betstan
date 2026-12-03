@@ -310,7 +310,7 @@ function MarketsWorkspace({ snapshot, templates, switchesLoaded, unavailable, on
       <p className="market-help">Closing betting declines every new bet, pre-match and live. Bets received before closing finish normally.</p>
       <ul className="risk-switch-list"><PolicySwitch {...switchProps} target={globalTarget} /></ul>
     </section>
-    <p className="market-help risk-markets__help">A group pause includes new markets, Builders and accumulators. ON describes the policy switch, not event availability. Other rules still apply. Removing a block never unarchives a template.</p>
+    <p className="market-help risk-markets__help">Turning off an individual market hides it on event cards and blocks new bets on it. A group pause includes new markets, Builders and accumulators. Turning a market on does not override other rules, reopen an event or unarchive a template.</p>
     {!snapshot.builtinMarkets ? <p className="market-help risk-markets__help">Built-in market switches are unavailable in this deployment.</p> : null}
     {betKindSections.filter(section => section.key).map(({ key, title }) => <section className="risk-switch"
       key={key} aria-labelledby={`risk-market-group-${key}`}>
@@ -328,7 +328,7 @@ function MarketsWorkspace({ snapshot, templates, switchesLoaded, unavailable, on
       {['FOOTBALL', 'TENNIS'].map(sport => {
         const group = markets.filter(market => market.betKind === key && (market.sport || 'FOOTBALL') === sport);
         if (!group.length) return null;
-        return <React.Fragment key={sport}><h4 className="h6">{sport === 'TENNIS' ? 'Tennis' : 'Football'}</h4>
+        return <React.Fragment key={sport}><h4 className="h6 risk-markets__sport">{sport === 'TENNIS' ? 'Tennis' : 'Football'}</h4>
         <ul className="risk-switch-list">{group.map(market => {
         const detail = detailCounts.get(`${market.detail}:${market.name}`) > 1
           ? `${market.detail}: ${market.id}` : market.detail;

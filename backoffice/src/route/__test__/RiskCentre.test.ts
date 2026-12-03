@@ -37,6 +37,16 @@ it("forwards stable mutation bodies and encoded factory identities without auth"
   expect(JSON.parse(received)).toEqual(body);
   expect(upstream.mock.calls[0][0].url).toBe("/api/moderation/risk-centre/rules/default%3ADELAY_MS");
 });
+it("serves the no-store market visibility read without adding a write route", async () => {
+  const data = { revision: 14, hiddenMarketTypes: ["PRE_MATCH:CS"], hiddenTemplateIds: [] };
+  upstream.mockImplementation((_req: http.IncomingMessage, res: http.ServerResponse) => res.end(JSON.stringify(data)));
+  const path = "/api/backoffice/risk-centre/market-visibility";
+  const response = await request(app).get(path).expect(200).expect("Cache-Control", "no-store");
+  expect(response.body).toEqual(data);
+  expect(upstream.mock.calls[0][0].url).toBe("/api/moderation/risk-centre/market-visibility");
+  await request(app).post(path).send({}).expect(404);
+  expect(upstream).toHaveBeenCalledTimes(1);
+});
 it("forwards bounded event catalogue and stress paths only to the fixed risk authority", async () => {
   await request(app).get("/api/backoffice/risk-centre/events?after=event-a&limit=10").expect(200);
   await request(app).get("/api/backoffice/risk-centre/events/event%3Aa?stakeMinor=29").expect(200);

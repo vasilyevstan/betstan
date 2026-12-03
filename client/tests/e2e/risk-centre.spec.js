@@ -30,6 +30,8 @@ const createPolicy = () => {
       { id: 'PRE_MATCH:CS', name: 'Correct Score', betKind: 'PRE_MATCH' },
       { id: 'LIVE:NEXT_CORNER', name: 'Next corner (live)', betKind: 'LIVE' },
       { id: 'LIVE:SECOND_HALF_TIME_RESULT', name: 'Second half time result (live)', betKind: 'LIVE' },
+      { id: 'PRE_MATCH:TENNIS_MATCH_WINNER', name: 'Match winner', betKind: 'PRE_MATCH', sport: 'TENNIS' },
+      { id: 'LIVE:TENNIS_NEXT_OUT', name: 'Next out', betKind: 'LIVE', sport: 'TENNIS' },
     ],
     rules: catalogue.map(item => ({
       id: `default:${item.type}`, type: item.type, enabled: item.defaultEnabled,
@@ -80,9 +82,13 @@ async function installRiskApi(page, { uncertain = false, eventRisk = false } = {
   const reply = (route, data, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(data) });
   await page.route('**/api/backoffice/risk-centre**', async route => {
     const request = route.request();
-    const path = new URL(request.url()).pathname;
+    const path = decodeURIComponent(new URL(request.url()).pathname);
     if (request.method() === 'GET') {
       if (path === API) return reply(route, policy);
+      if (path === `${API}/market-visibility`) return reply(route, { revision: policy.revision,
+        hiddenMarketTypes: policy.rules.filter(rule => rule.enabled && rule.type === 'DENY').flatMap(rule => rule.scope.marketTypes || []),
+        hiddenTemplateIds: [],
+      });
       if (eventRisk && path.startsWith(`${API}/events`)) {
         eventReads.push(request.url());
         const query = new URL(request.url()).searchParams;
@@ -145,6 +151,42 @@ async function installRiskApi(page, { uncertain = false, eventRisk = false } = {
     { templateId: 'b'.repeat(32), archived: true, versions: [{ version: 1, definition: { name: 'Archived template' } }] },
   ] }));
   return { state, mutations, eventReads };
+}
+
+for (const width of [390, 1440]) {
+  test(`football Correct Score follows the saved Risk Centre switch on Events at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const { state } = await installRiskApi(page);
+    const match = { eventId: 'football', sport: 'FOOTBALL', name: 'Falcons - Owls', home: 'Falcons', away: 'Owls',
+      status: 'NO_RESULT', visibility: 'ONLINE', time: '2099-01-02T12:00:00.000Z' };
+    const score = { id: 'score', type: 'CS', name: 'Correct Score', odds: [{ id: 'one-zero', name: '1 - 0', value: 7.5 }] };
+    state.events = [{ ...match, products: [score, { id: 'winner', type: '1X2', name: '1X2',
+      odds: [{ id: 'home', name: 'Falcons', value: 1.6 }] }] },
+    { ...match, eventId: 'court', sport: 'TENNIS', name: 'Court match', products: [{
+      ...score, type: 'TENNIS_CORRECT_SET_SCORE', name: 'Correct score (sets)', odds: [{ id: 'two-one', name: '2–1', value: 4.1 }],
+    }] }];
+    const football = page.getByRole('article', { name: match.name });
+    const footballPick = football.getByRole('button', { name: 'Select Correct Score 1 - 0 at 7.5' });
+    await page.goto('/');
+    await expect(footballPick).toBeEnabled();
+    for (const turnOff of [true, false]) {
+      await page.goto('/backoffice/risk-centre');
+      await page.getByRole('tab', { name: 'Markets', exact: true }).click();
+      const action = verb => page.getByRole('button', { name: `Turn ${verb} Correct Score for all events`, exact: true });
+      await action(turnOff ? 'off' : 'on').click();
+      await expect(action(turnOff ? 'on' : 'off')).toBeEnabled();
+      await page.goto('/');
+      await expect(football.getByRole('heading', { name: '1X2', exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Select Correct score (sets) 2–1 at 4.1' })).toBeEnabled();
+      if (turnOff) {
+        await expect(football.getByRole('heading', { name: 'Correct Score', exact: true })).toHaveCount(0);
+        await expect(footballPick).toHaveCount(0);
+      } else {
+        await expect(footballPick).toBeEnabled();
+      }
+    }
+    expect(state.unhandledRequests).toEqual([]);
+  });
 }
 
 for (const theme of ['light', 'dark']) {
@@ -279,6 +321,14 @@ for (const theme of ['light', 'dark']) {
       const markets = page.getByRole('region', { name: 'Markets', exact: true });
       const pre = markets.getByRole('region', { name: 'Pre-match', exact: true });
       const live = markets.getByRole('region', { name: 'Live', exact: true });
+      for (const phase of [pre, live]) {
+        await expect(phase.getByRole('heading', { name: 'Football', exact: true })).toHaveCSS('border-top-width', '0px');
+        const tennis = phase.getByRole('heading', { name: 'Tennis', exact: true });
+        await expect(tennis).toHaveCSS('border-top-style', 'solid');
+        await expect(tennis).toHaveCSS('border-top-width', '1px');
+        expect(await tennis.evaluate(node => node.getBoundingClientRect().top
+          - node.previousElementSibling.getBoundingClientRect().bottom)).toBeGreaterThanOrEqual(12);
+      }
       const groupBox = await pre.boundingBox();
       const liveBox = await live.boundingBox();
       const gap = viewport.width < 760 ? liveBox.y - (groupBox.y + groupBox.height)

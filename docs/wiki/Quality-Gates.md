@@ -438,6 +438,25 @@ Metadata changes never grant origin or production approval.
 
 ### Quality-transition recovery and legacy compatibility
 
+**If the publisher never starts:** GitHub [blocks `pull_request_target` by
+default on public repositories](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target).
+A run marked `startup_failure` with zero jobs has no job log or approval
+to act on. Open the **Annotations** on the run itself; a green
+`production-build` does not replace the missing transition.
+
+The BetStan publisher needs an **active repository Actions event policy**
+matching only `.github/workflows/branch-policy.yml`, restricted to the
+repository owner and its three declared events: `pull_request_target`,
+`workflow_run` and `workflow_dispatch`. Inspect the stored conditions and
+rules under **Settings → Actions → Policies**, or read
+`GET /repos/vasilyevstan/betstan/actions/policies?has_parents=true`.
+Verify that the publisher still checks out only the protected default
+branch before restoring this policy. Do not enable privileged PR events
+for other workflow paths or actors, edit branch protection, or manufacture
+a status. Once the scoped policy is in effect, a real new head on the open
+PR (or reopening the unchanged owned PR) must produce a new publisher run,
+its own first-attempt quality evidence and the exact merge-snapshot statuses.
+
 A trusted policy publisher can leave a pending or bound transition before
 its run fails. A genuine, strictly later `synchronize` or `reopened` event may
 establish a fresh transition. Metadata-only `edited` events may refresh branch

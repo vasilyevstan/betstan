@@ -157,6 +157,31 @@ const publicRevision = (record: any) => ({
   requestId: record.requestId, revision: record.revision, defaultsVersion: record.defaultsVersion,
   rules: record.rules, occurredAt: record.occurredAt,
 });
+export async function getMarketVisibility() {
+  if (!riskEnabled()) return { revision: 0, hiddenMarketTypes: [], hiddenTemplateIds: [] };
+  // The Events page needs only whole-market switches, not the admission lock or accounting readiness.
+  const state = await RiskState.findById("active").select("revision defaultsVersion schemaVersion rules")
+    .maxTimeMS(2000).lean<{ revision: number; defaultsVersion: number; schemaVersion: number; rules: unknown[] }>();
+  if (state?.schemaVersion !== 1 || state.defaultsVersion !== 1 || !Number.isSafeInteger(state.revision)
+    || state.revision < 1 || !Array.isArray(state.rules)) throw new RiskError("POLICY_UNAVAILABLE", "Market availability is unavailable", 503);
+  let rules: Rule[];
+  try {
+    rules = state.rules.map(parseRule);
+    validatePolicy(rules);
+  } catch (error) {
+    if (!(error instanceof RiskError)) throw error;
+    throw new RiskError("POLICY_UNAVAILABLE", "Market availability is unavailable", 503);
+  }
+  const types = new Set<string>(), templates = new Set<string>();
+  for (const { type, enabled, scope } of rules) {
+    if (!enabled || type !== "DENY") continue;
+    for (const id of scope.marketTypes ?? []) types.add(id);
+    if (scope.templateIds && scope.betKind !== "LIVE" && Object.keys(scope).every(k => k === "templateIds" || k === "betKind")) {
+      for (const id of scope.templateIds) templates.add(id);
+    }
+  }
+  return { revision: state.revision, hiddenMarketTypes: [...types].sort(), hiddenTemplateIds: [...templates].sort() };
+}
 export async function getPolicy() {
   if (!riskEnabled()) {
     const stored = await RiskState.findById("active").lean() as any;

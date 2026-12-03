@@ -850,9 +850,36 @@ test('production live matches, dual slips, and settlement stay coherent', async 
 
   const futureArticle = page.getByRole('article', { name: futureFixture.name });
   await expect(futureArticle.getByText('1X2', { exact: true })).toBeVisible();
-  await expect(
-    futureArticle.getByText('Correct Score', { exact: true }),
-  ).toBeVisible();
+  // Use the saved admission policy as the oracle, not the browser's visibility projection.
+  const policyResponse = await publicContext.request.get('/api/backoffice/risk-centre');
+  expect(policyResponse.status()).toBe(200);
+  const policy = await policyResponse.json();
+  expect(policy.readiness.transactions).toBe('READY');
+  expect(policy.revision).toBeGreaterThan(0);
+  expect(policy.builtinMarkets).toContainEqual(expect.objectContaining({ id: 'PRE_MATCH:CS', sport: 'FOOTBALL' }));
+  expect(Array.isArray(policy.rules)).toBe(true);
+  const blocked = policy.rules.some(rule => rule.enabled === true && rule.type === 'DENY'
+    && rule.scope.marketTypes?.includes('PRE_MATCH:CS'));
+  const eventsResponse = await publicContext.request.get('/api/event');
+  expect(eventsResponse.status()).toBe(200);
+  const offered = (await eventsResponse.json()).find(event => event.eventId === futureFixture.eventId);
+  expect(offered).toMatchObject({ name: futureFixture.name, visibility: 'ONLINE' });
+  expect(offered.sport ?? 'FOOTBALL').toBe('FOOTBALL');
+  const score = offered.products.find(product => product.type === 'CS');
+  expect(score).toMatchObject({ name: 'Correct Score' });
+  expect(Array.isArray(score.odds)).toBe(true);
+  expect(score.odds.length).toBeGreaterThan(0);
+  const scoreBlock = futureArticle.locator('.product-block--cs');
+  if (blocked) {
+    await expect(futureArticle.locator('.event-card__product-deck').filter({
+      has: page.getByRole('button', { name: /^Select 1X2 .* at / }).and(page.locator('button:enabled')),
+      hasNot: page.locator('.product-block--cs'),
+    })).toBeVisible();
+  } else {
+    await expect(scoreBlock.getByRole('heading', { name: 'Correct Score', exact: true })).toBeVisible();
+    await expect(scoreBlock.getByRole('button')).toHaveCount(score.odds.length);
+    await expect(scoreBlock.getByRole('button').first()).toBeEnabled();
+  }
   await futureArticle.getByRole('button', { name: /^Select 1X2 .* at / }).first().click();
 
   const preMatchBoard = board(page, 'PRE_MATCH');
