@@ -120,6 +120,25 @@ it('shows published markets on the match card and adds an outcome to the slip in
   ]);
 });
 
+it('hides only the switched-off template and discards its pending replacement even after reopening', async () => {
+  const other = { ...configuration, marketId: 'market-b', template: { ...template, id: 'template-b' } };
+  catalog.markets.push({ configuration: other, preview: { odds: { a: 3, b: 3 } } });
+  boards.PRE_MATCH = { status: 'DRAFT', boardRevision: 4, boardFingerprint: 'reviewed-board',
+    rows: [{ eventId: 'event-a', productName: '1X2' }] };
+  const card = hidden => <ProductCustomMarkets eventId="event-a" eventName="Home - Away" hiddenTemplateIds={hidden} />;
+  const { rerender } = render(card([]));
+  fireEvent.click(await screen.findByRole('button', { name: outcome('Nominee A') }));
+  expect(await screen.findByRole('group', { name: 'Replace selection from this match' })).toBeVisible();
+  rerender(card(['template-a']));
+  expect(screen.queryByRole('button', { name: outcome('Nominee A') })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /Nominee A in Home - Away at 3.00/ })).toBeEnabled();
+  expect(screen.queryByRole('group', { name: 'Replace selection from this match' })).not.toBeInTheDocument();
+  rerender(card([]));
+  expect(screen.getByRole('button', { name: outcome('Nominee A') })).toBeEnabled();
+  expect(screen.queryByRole('group', { name: 'Replace selection from this match' })).not.toBeInTheDocument();
+  expect(axios.post).not.toHaveBeenCalled();
+});
+
 it('asks before replacing another selection from the same match and refreshes its own selection silently', async () => {
   acceptQuotes();
   boards.PRE_MATCH = { status: 'DRAFT', boardRevision: 4, boardFingerprint: 'reviewed-board',

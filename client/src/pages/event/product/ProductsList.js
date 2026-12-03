@@ -7,6 +7,8 @@ const HandleProducts = ({
   away,
   eventId,
   eventName,
+  hiddenMarketTypes = [],
+  hiddenTemplateIds,
   home,
   onSelectionPlaced,
   products,
@@ -16,6 +18,7 @@ const HandleProducts = ({
   uiVariant,
 }) => (
   <>{(products ?? []).map((product) => {
+    if (hiddenMarketTypes.includes(`PRE_MATCH:${product.type}`)) return null;
     if (sport === 'FOOTBALL' && product.type === '1X2') {
       return <Product1X2
         away={away}
@@ -49,6 +52,7 @@ const HandleProducts = ({
   <ProductCustomMarkets
     eventId={eventId}
     eventName={eventName}
+    hiddenTemplateIds={hiddenTemplateIds}
     onSelectionPlaced={onSelectionPlaced}
     resulted={resulted}
     selectedSelectionKeys={selectedSelectionKeys}

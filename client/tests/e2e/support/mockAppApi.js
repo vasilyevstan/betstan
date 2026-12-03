@@ -829,6 +829,11 @@ const installAppApiMocks = async (page, state) => {
       return;
     }
 
+    if (key === 'GET /api/backoffice/risk-centre/market-visibility') {
+      await fulfillJson(route, { revision: 1, hiddenMarketTypes: [], hiddenTemplateIds: [] });
+      return;
+    }
+
     // Match cards ask for Backoffice-published markets; the shared fixture has none.
     if (method === 'GET' && /^\/api\/event\/events\/[^/]+\/markets$/.test(pathname)) {
       await fulfillJson(route, { enabled: false, markets: [] });

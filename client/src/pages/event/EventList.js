@@ -4,6 +4,7 @@ import { format } from 'date-fns';
 import ProductsList from './product/ProductsList';
 import TennisScoreboard from './TennisScoreboard';
 import useLiveEvents from './useLiveEvents';
+import useMarketVisibility from './useMarketVisibility';
 import useNow from '../../hook/useNow';
 import {
   BET_KIND,
@@ -65,12 +66,17 @@ const SportBadge = ({ event }) => {
   return <span className="event-card__badge event-card__badge--phase">{sport === 'TENNIS' ? 'Tennis' : 'Football'}</span>;
 };
 
-const TennisMarketGuide = ({ children }) => <>
-  <p className="mb-0 text-secondary">{children}</p>
-  <ul className="event-tennis-market-guide mb-0" aria-label="Tennis live market types">
-    {Object.values(TENNIS_LIVE_MARKET_LABELS).map(label => <li key={label}>{label}</li>)}
-  </ul>
-</>;
+const liveTypeVisible = (visibility, type) => visibility && !visibility.hiddenMarketTypes.includes(`LIVE:${type}`);
+const TennisMarketGuide = ({ children, visibility }) => {
+  const entries = Object.entries(TENNIS_LIVE_MARKET_LABELS).filter(([type]) => liveTypeVisible(visibility, type));
+  if (!entries.length) return <p className="mb-0 text-secondary">No live markets available.</p>;
+  return <>
+    <p className="mb-0 text-secondary">{children}</p>
+    <ul className="event-tennis-market-guide mb-0" aria-label="Tennis live market types">
+      {entries.map(([type, label]) => <li key={type}>{label}</li>)}
+    </ul>
+  </>;
+};
 
 const readPersistedRetainedFinishedEvent = (sport) => {
   try {
@@ -241,7 +247,7 @@ const LiveMarketCard = ({ event, market, onSelectionPlaced, selectedSelectionKey
   </div>;
 };
 
-const LiveEventCard = ({ event, onSelectionPlaced, selectedSelectionKeys, uiVariant }) => {
+const LiveEventCard = ({ event, marketVisibility, onSelectionPlaced, selectedSelectionKeys, uiVariant }) => {
   const tennis = event.sport === 'TENNIS';
   const incidents = (event.live?.incidentHistory ?? [])
     .map((incident) => formatIncident(incident, event))
@@ -251,8 +257,9 @@ const LiveEventCard = ({ event, onSelectionPlaced, selectedSelectionKeys, uiVari
   // Terminal (SETTLED/CLOSED) markets are done and no longer worth a card; SUSPENDED, stale/
   // expired, missing-expiry, and unknown statuses stay visible (disabled, with an explanatory
   // label) exactly as before.
-  const liveMarkets = (event.live?.currentMarkets ?? [])
-    .filter((market) => !isTerminalMarketStatus(market?.status))
+  const currentMarkets = (event.live?.currentMarkets ?? []).filter(market => !isTerminalMarketStatus(market?.status));
+  const liveMarkets = currentMarkets
+    .filter((market) => liveTypeVisible(marketVisibility, market.marketType))
     .slice(0, tennis ? undefined : 6);
   const progressValue = getMatchProgressValue(event.live);
 
@@ -307,7 +314,7 @@ const LiveEventCard = ({ event, onSelectionPlaced, selectedSelectionKeys, uiVari
         </div>
       </div>
 
-      <div className="event-card__section event-card__live-markets">
+      {marketVisibility && <div className="event-card__section event-card__live-markets">
         <div className="d-flex justify-content-between align-items-center gap-2 mb-2">
           <h4 className="event-card__section-title">Current markets</h4>
           <small className="text-secondary">{tennis && !liveMarkets.length && event.live?.bettingStatus === 'SUSPENDED'
@@ -315,8 +322,8 @@ const LiveEventCard = ({ event, onSelectionPlaced, selectedSelectionKeys, uiVari
         </div>
         {liveMarkets.length === 0 ? (
           tennis && event.live?.bettingStatus === 'SUSPENDED'
-            ? <TennisMarketGuide>Betting pauses while points are played. New prices appear here in the next betting window.</TennisMarketGuide>
-            : <div className="event-card__empty text-secondary">Waiting for the next live quote…</div>
+            ? <TennisMarketGuide visibility={marketVisibility}>Betting pauses while points are played. New prices appear here in the next betting window.</TennisMarketGuide>
+            : <div className="event-card__empty text-secondary">{currentMarkets.length ? 'No live markets available.' : 'Waiting for the next live quote…'}</div>
         ) : (
           <div className="event-market-grid event-market-grid--compact">
             {liveMarkets.map((market) => <LiveMarketCard
@@ -329,12 +336,12 @@ const LiveEventCard = ({ event, onSelectionPlaced, selectedSelectionKeys, uiVari
             />)}
           </div>
         )}
-      </div>
+      </div>}
     </div>
   </article>;
 };
 
-const CountdownEventCard = ({ event, now, onSelectionPlaced, selectedSelectionKeys, uiVariant }) => {
+const CountdownEventCard = ({ event, marketVisibility, now, onSelectionPlaced, selectedSelectionKeys, uiVariant }) => {
   const tennis = event.sport === 'TENNIS';
   const start = tennis ? 'First serve' : 'Kickoff';
   const kickoffTime = getScheduledKickoffTime(event);
@@ -343,9 +350,9 @@ const CountdownEventCard = ({ event, now, onSelectionPlaced, selectedSelectionKe
     ? `${start} time unavailable`
     : (remainingMs > 0 ? formatCountdownDuration(remainingMs) : `${start} imminent`);
   const isUrgentCountdown = remainingMs !== null && remainingMs <= 60_000;
-  const countdownMarkets = (event.live?.currentMarkets ?? [])
-    .filter((market) => isCountdownMarketType(market?.marketType))
-    .filter((market) => !isTerminalMarketStatus(market?.status));
+  const currentMarkets = (event.live?.currentMarkets ?? [])
+    .filter((market) => isCountdownMarketType(market?.marketType) && !isTerminalMarketStatus(market?.status));
+  const countdownMarkets = currentMarkets.filter((market) => liveTypeVisible(marketVisibility, market.marketType));
   const preMatchProducts = event.products ?? [];
 
   return <article className="card event-card event-card--live event-card--countdown h-100" aria-label={event.name}>
@@ -371,7 +378,7 @@ const CountdownEventCard = ({ event, now, onSelectionPlaced, selectedSelectionKe
         </div>
       </div>
 
-      {preMatchProducts.length > 0 ? (
+      {marketVisibility && preMatchProducts.length > 0 ? (
         <div className="event-card__section event-card__countdown-products">
           <h4 className="event-card__section-title">Pre-match markets</h4>
           {/* Same ProductsList/click path as PreMatchEventCard: pre-match boards accept selections
@@ -381,6 +388,8 @@ const CountdownEventCard = ({ event, now, onSelectionPlaced, selectedSelectionKe
             away={event.away}
             eventId={event.eventId}
             eventName={event.name}
+            hiddenMarketTypes={marketVisibility.hiddenMarketTypes}
+            hiddenTemplateIds={marketVisibility.hiddenTemplateIds}
             home={event.home}
             onSelectionPlaced={onSelectionPlaced}
             products={preMatchProducts}
@@ -392,10 +401,10 @@ const CountdownEventCard = ({ event, now, onSelectionPlaced, selectedSelectionKe
         </div>
       ) : null}
 
-      <div className="event-card__section event-card__countdown-markets">
+      {marketVisibility && <div className="event-card__section event-card__countdown-markets">
         <h4 className="event-card__section-title">{tennis ? 'Live markets' : 'Pre-kickoff markets'}</h4>
-        {tennis ? <TennisMarketGuide>Live prices open at first serve. Until then, choose from the pre-match markets.</TennisMarketGuide> : countdownMarkets.length === 0 ? (
-          <div className="event-card__empty text-secondary">Pre-kickoff markets opening soon…</div>
+        {tennis ? <TennisMarketGuide visibility={marketVisibility}>Live prices open at first serve.</TennisMarketGuide> : countdownMarkets.length === 0 ? (
+          <div className="event-card__empty text-secondary">{currentMarkets.length ? 'No pre-kickoff markets available.' : 'Pre-kickoff markets opening soon…'}</div>
         ) : (
           <div className="event-market-grid event-market-grid--compact">
             {countdownMarkets.map((market) => <LiveMarketCard
@@ -408,7 +417,7 @@ const CountdownEventCard = ({ event, now, onSelectionPlaced, selectedSelectionKe
             />)}
           </div>
         )}
-      </div>
+      </div>}
     </div>
   </article>;
 };
@@ -480,7 +489,7 @@ const RetainedFinishedEventCard = ({ event }) => {
   </article>;
 };
 
-const PreMatchEventCard = ({ event, onSelectionPlaced, selectedSelectionKeys, uiVariant }) => <article className="card event-card h-100" aria-label={event.name}>
+const PreMatchEventCard = ({ event, marketVisibility, onSelectionPlaced, selectedSelectionKeys, uiVariant }) => <article className="card event-card h-100" aria-label={event.name}>
   <div className="card-body event-card__prematch-body">
     <div className="event-card__prematch-header">
       <div className="event-card__badges mb-2">
@@ -492,11 +501,13 @@ const PreMatchEventCard = ({ event, onSelectionPlaced, selectedSelectionKeys, ui
         {event.sport === 'TENNIS' ? 'First serve' : 'Kickoff'} <time dateTime={event.time}>{formatEventTime(event.time)}</time>
       </p>
     </div>
-    <div className="event-card__product-deck">
+    {marketVisibility && <div className="event-card__product-deck">
       <ProductsList
         away={event.away}
         eventId={event.eventId}
         eventName={event.name}
+        hiddenMarketTypes={marketVisibility.hiddenMarketTypes}
+        hiddenTemplateIds={marketVisibility.hiddenTemplateIds}
         home={event.home}
         onSelectionPlaced={onSelectionPlaced}
         products={event.products ?? []}
@@ -505,7 +516,7 @@ const PreMatchEventCard = ({ event, onSelectionPlaced, selectedSelectionKeys, ui
         selectedSelectionKeys={selectedSelectionKeys}
         uiVariant={uiVariant}
       />
-    </div>
+    </div>}
   </div>
 </article>;
 
@@ -526,8 +537,8 @@ const NextLiveEvent = ({ event, uiVariant }) => <aside
       <span className="text-secondary">{event.sport === 'TENNIS' ? 'Scheduled first serve' : 'Scheduled kickoff'}</span>
       <time dateTime={event.time}>{formatEventTime(event.time)}</time>
       <small className="text-secondary">
-        {event.sport === 'TENNIS' ? 'Pre-match markets are open now. In-play markets follow at first serve.'
-          : 'Pre-match markets are open now. Pre-kickoff live markets open in the final countdown; in-play markets follow at kickoff.'}
+        {event.sport === 'TENNIS' ? 'In-play markets follow at first serve.'
+          : 'Pre-kickoff live markets open in the final countdown; in-play markets follow at kickoff.'}
       </small>
     </div>
   </div>
@@ -613,6 +624,7 @@ const HandleEventList = ({
   onScopedAccessFailure, isScopedAccessResolved = true,
 }) => {
   const { events, feedState, isLoading } = useLiveEvents(visibleOfflineEventIds, onScopedAccessFailure);
+  const marketVisibility = useMarketVisibility();
   const now = useNow(1000);
   const eventItems = useMemo(() => sortEvents(
     (events ?? []).filter((event) => isEventVisibleToViewer(event, visibleOfflineEventIds)),
@@ -657,6 +669,8 @@ const HandleEventList = ({
 
   const content = <>
     <FeedStatus feedState={feedState} />
+    {!marketVisibility && <p className="event-card__empty text-secondary" role="status">{marketVisibility === null
+      ? 'Market availability could not be loaded. Retrying…' : 'Loading market availability…'}</p>}
     {nextLiveEvent ? <NextLiveEvent event={nextLiveEvent} uiVariant={uiVariant} /> : null}
     {upperLiveEvents.length > 0 ? <EventSection title={liveEvents.length ? 'Live now' : 'Starting soon'} uiVariant={uiVariant}>
       {upperLiveEvents.map((event) => {
@@ -664,6 +678,7 @@ const HandleEventList = ({
         return <div className={upperLiveCardClass} key={event.eventId}>
           <UpperLiveEventCard
             event={event}
+            marketVisibility={marketVisibility}
             now={now}
             onSelectionPlaced={onSelectionPlaced}
             selectedSelectionKeys={selectedSelectionKeys}
@@ -679,6 +694,7 @@ const HandleEventList = ({
       {alternateSports(preMatchEvents).map((event) => <div className={preMatchCardClass} key={event.eventId}>
         <PreMatchEventCard
           event={event}
+          marketVisibility={marketVisibility}
           onSelectionPlaced={onSelectionPlaced}
           selectedSelectionKeys={selectedSelectionKeys}
           uiVariant={uiVariant}

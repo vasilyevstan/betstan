@@ -41,6 +41,7 @@ Every PR carries public-safe `session:<slug>` and `feature:<slug>` labels via `p
 - CLI-created, CLI-owned work is auto-approved via canonical helpers (`COPILOT_CLI_AUTO_APPROVE=true`, `copilot-cli-dispatch-stan.sh`, `copilot-cli-run-approval-stan.sh`) without a separate personal prompt, only after the helpers verify ownership, exact refs, checks and production inventory.
 - Only Copilot CLI may add `copilot-cli-managed`, only to its own PR; the label proves nothing. Never adopt human-origin work or another owner's operation.
 - Ambiguous dispatch or approval uses the helpers' resume or reconcile paths; never redispatch, replay or hand-edit authority records.
+- For a zero-job `branch-policy` startup failure, follow [publisher recovery](docs/wiki/Quality-Gates.md#quality-transition-recovery-and-legacy-compatibility). Keep branch protection unchanged.
 
 ## Verification
 

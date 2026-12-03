@@ -18,7 +18,7 @@ const isOpenCatalog = (catalog) => Boolean(catalog?.enabled && catalog.event?.vi
 
 // Published Backoffice markets, shown on the match card like 1X2 and Correct Score.
 const ProductCustomMarkets = ({
-  eventId, eventName, onSelectionPlaced, resulted, selectedSelectionKeys, uiVariant,
+  eventId, eventName, hiddenTemplateIds, onSelectionPlaced, resulted, selectedSelectionKeys, uiVariant,
 }) => {
   const [markets, setMarkets] = useState([]);
   const [layouts, setLayouts] = useState({});
@@ -68,6 +68,8 @@ const ProductCustomMarkets = ({
   }, [eventId, path, resulted]);
 
   useEffect(() => { if (replacement) replaceButton.current?.focus(); }, [replacement]);
+  const replacementHidden = Boolean(replacement && hiddenTemplateIds?.includes(replacement.configuration.template.id));
+  useEffect(() => { if (replacementHidden) setReplacement(null); }, [replacementHidden]);
 
   const choose = async (configuration, outcome, confirmedReplace = false) => {
     if (acting.current) return;
@@ -109,10 +111,11 @@ const ProductCustomMarkets = ({
     }
   };
 
-  if (!markets.length) return error ? <p className="selection-feedback" role="alert">{error}</p> : null;
+  const visibleMarkets = markets.filter(({ configuration }) => !hiddenTemplateIds?.includes(configuration.template.id));
+  if (!visibleMarkets.length) return error ? <p className="selection-feedback" role="alert">{error}</p> : null;
   const buttonClass = `btn w-100 product-button product-button--${uiVariant ?? 'v1'} product-button--labelled`;
   return <>
-    {markets.map(({ configuration, preview }) => {
+    {visibleMarkets.map(({ configuration, preview }) => {
       const { definition } = configuration.template;
       const title = marketTitle(definition, configuration.parameters);
       const suspended = configuration.availability !== 'OPEN';
@@ -140,7 +143,7 @@ const ProductCustomMarkets = ({
       </div>;
     })}
     {layoutNotice ? <p className="selection-feedback" role="status">{layoutNotice}</p> : null}
-    {replacement ? <div className="custom-market-replace" role="group" aria-label="Replace selection from this match">
+    {replacement && !replacementHidden ? <div className="custom-market-replace" role="group" aria-label="Replace selection from this match">
       <p>This match already has a selection in your slip. Extra markets can't be combined with it.</p>
       <div className="custom-market-replace__actions">
         <button ref={replaceButton} type="button" className={`btn btn-sm product-button product-button--${uiVariant ?? 'v1'}`}
