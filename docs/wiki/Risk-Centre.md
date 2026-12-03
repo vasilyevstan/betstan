@@ -246,7 +246,8 @@ change returns a conflict and shows the current value.
 
 In **Markets**, **Pre-match** lists native football and tennis products and
 saved templates from both libraries, including archived templates. **Live**
-lists predefined markets grouped by sport. A football Correct Score switch
+lists predefined markets grouped by sport. Both lists show a divider between
+the football and tennis sections. A football Correct Score switch
 does not block a tennis correct-set-score bet. Same-name templates remain distinct from built-ins. Registered
 types are not a promise that every simulation engine or event offers them.
 Turning an individual market off hides its heading, prices and selection

@@ -30,6 +30,8 @@ const createPolicy = () => {
       { id: 'PRE_MATCH:CS', name: 'Correct Score', betKind: 'PRE_MATCH' },
       { id: 'LIVE:NEXT_CORNER', name: 'Next corner (live)', betKind: 'LIVE' },
       { id: 'LIVE:SECOND_HALF_TIME_RESULT', name: 'Second half time result (live)', betKind: 'LIVE' },
+      { id: 'PRE_MATCH:TENNIS_MATCH_WINNER', name: 'Match winner', betKind: 'PRE_MATCH', sport: 'TENNIS' },
+      { id: 'LIVE:TENNIS_NEXT_OUT', name: 'Next out', betKind: 'LIVE', sport: 'TENNIS' },
     ],
     rules: catalogue.map(item => ({
       id: `default:${item.type}`, type: item.type, enabled: item.defaultEnabled,
@@ -319,6 +321,14 @@ for (const theme of ['light', 'dark']) {
       const markets = page.getByRole('region', { name: 'Markets', exact: true });
       const pre = markets.getByRole('region', { name: 'Pre-match', exact: true });
       const live = markets.getByRole('region', { name: 'Live', exact: true });
+      for (const phase of [pre, live]) {
+        await expect(phase.getByRole('heading', { name: 'Football', exact: true })).toHaveCSS('border-top-width', '0px');
+        const tennis = phase.getByRole('heading', { name: 'Tennis', exact: true });
+        await expect(tennis).toHaveCSS('border-top-style', 'solid');
+        await expect(tennis).toHaveCSS('border-top-width', '1px');
+        expect(await tennis.evaluate(node => node.getBoundingClientRect().top
+          - node.previousElementSibling.getBoundingClientRect().bottom)).toBeGreaterThanOrEqual(12);
+      }
       const groupBox = await pre.boundingBox();
       const liveBox = await live.boundingBox();
       const gap = viewport.width < 760 ? liveBox.y - (groupBox.y + groupBox.height)

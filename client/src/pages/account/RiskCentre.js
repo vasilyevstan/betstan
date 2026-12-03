@@ -328,7 +328,7 @@ function MarketsWorkspace({ snapshot, templates, switchesLoaded, unavailable, on
       {['FOOTBALL', 'TENNIS'].map(sport => {
         const group = markets.filter(market => market.betKind === key && (market.sport || 'FOOTBALL') === sport);
         if (!group.length) return null;
-        return <React.Fragment key={sport}><h4 className="h6">{sport === 'TENNIS' ? 'Tennis' : 'Football'}</h4>
+        return <React.Fragment key={sport}><h4 className="h6 risk-markets__sport">{sport === 'TENNIS' ? 'Tennis' : 'Football'}</h4>
         <ul className="risk-switch-list">{group.map(market => {
         const detail = detailCounts.get(`${market.detail}:${market.name}`) > 1
           ? `${market.detail}: ${market.id}` : market.detail;

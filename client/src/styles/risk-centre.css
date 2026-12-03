@@ -239,6 +239,11 @@
 .risk-markets__help {
   margin: 0;
 }
+.risk-markets__sport ~ .risk-markets__sport {
+  margin-block-start: 1rem;
+  padding-block-start: 0.75rem;
+  border-block-start: 1px solid var(--border-control);
+}
 @media (max-width: 36rem) {
   .risk-switch-list--group li {
     grid-template-columns: minmax(0, 1fr) auto;
