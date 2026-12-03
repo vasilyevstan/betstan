@@ -69,6 +69,33 @@ it("serves immediate anonymous CAS saves, exact operation replay, history and en
   expect(JSON.stringify(history)).not.toContain("userId");
 });
 
+it("projects only enabled whole-market blocks without taking the admission lock", async () => {
+  const path = "/api/moderation/risk-centre/market-visibility";
+  const deny = (id: string, scope: Record<string, unknown>, enabled = true) => parseRule({ id, type: "DENY", scope, enabled, parameters: {} });
+  const rules = [...defaults(),
+    deny("scores", { marketTypes: ["PRE_MATCH:CS", "LIVE:TENNIS_NEXT_OUT"] }),
+    deny("winner", { marketTypes: ["PRE_MATCH:1X2"] }, false),
+    deny("template", { templateIds: ["custom-score"] }),
+    deny("pre", { betKind: "PRE_MATCH", templateIds: ["custom-total"] }),
+    deny("specific", { eventIds: ["one-event"], templateIds: ["not-global"] }),
+    deny("structure", { structure: "BUILDER", templateIds: ["not-all-structures"] }),
+    deny("live", { betKind: "LIVE", templateIds: ["not-prematch"] }),
+    deny("pause", { betKind: "LIVE" }), deny("global", {}),
+  ];
+  await RiskState.updateOne({ _id: "active" }, { $set: { revision: 14, rules } });
+  const readLock = () => RiskState.findById("active").select("serial lockTime").lean();
+  const before = await readLock();
+  expect(await request("GET", path)).toEqual({ status: 200, data: {
+    revision: 14, hiddenMarketTypes: ["LIVE:TENNIS_NEXT_OUT", "PRE_MATCH:CS"], hiddenTemplateIds: ["custom-score", "custom-total"],
+  } });
+  expect(await readLock()).toEqual(before);
+  expect((await request("GET", `${path}?eventId=one-event`)).status).toBe(400);
+  await RiskState.updateOne({ _id: "active" }, { $set: { rules: [{ id: "invalid" }] } });
+  expect(await request("GET", path)).toMatchObject({ status: 503, data: { code: "POLICY_UNAVAILABLE" } });
+  delete process.env.RISK_CENTRE_ENABLED;
+  expect(await request("GET", path)).toEqual({ status: 200, data: { revision: 0, hiddenMarketTypes: [], hiddenTemplateIds: [] } });
+});
+
 it("checks current visibility and exact ordinary selection IDs/prices over bounded Event HTTP", async () => {
   const source = http.createServer((_req, res) => {
     res.setHeader("Content-Type", "application/json");

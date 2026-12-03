@@ -11,6 +11,7 @@ import {
 import axios from 'axios';
 import EventList, { RETAINED_FINISHED_EVENT_STORAGE_KEY } from './EventList';
 import useLiveEvents from './useLiveEvents';
+import useMarketVisibility from './useMarketVisibility';
 import {
   BET_KIND,
   COUNTDOWN_LIVE_MARKET_TYPE,
@@ -25,6 +26,9 @@ jest.mock('axios', () => ({
 }));
 
 jest.mock('./useLiveEvents', () => jest.fn());
+jest.mock('./useMarketVisibility', () => jest.fn());
+const openMarkets = { revision: 13, hiddenMarketTypes: [], hiddenTemplateIds: [] };
+beforeEach(() => { useMarketVisibility.mockReturnValue(openMarkets); });
 
 const createDeferred = () => {
   let resolve;
@@ -136,6 +140,40 @@ const buildPlacementRaceEvent = () => ({
 });
 
 describe('EventList', () => {
+  it('hides switched-off football prices on scheduled and countdown cards without hiding fixtures or tennis', () => {
+    const footballScore = { id: 'cs', type: 'CS', name: 'Correct Score', odds: [{ id: 'one-zero', name: '1 - 0', value: 7.5 }] };
+    const football = { ...preMatchEvent, time: new Date(Date.now() + 3600000).toISOString(), products: [...preMatchEvent.products, footballScore] };
+    const countdown = { ...football, eventId: 'imminent', name: 'Imminent match', sport: 'FOOTBALL', time: new Date(Date.now() + 60000).toISOString() };
+    const tennis = { ...football, sport: 'TENNIS', eventId: 'court', name: 'Court match',
+      products: [{ ...footballScore, id: 'sets', type: 'TENNIS_CORRECT_SET_SCORE', name: 'Correct score (sets)' }] };
+    useLiveEvents.mockReturnValue({ events: [football, countdown, tennis, liveEvent], feedState: 'open', isLoading: false });
+    useMarketVisibility.mockReturnValue(undefined);
+    const { rerender } = render(<EventList uiVariant="v2" />);
+    expect(screen.getByText('Loading market availability…')).toBeVisible();
+    expect(screen.getAllByRole('article')).toHaveLength(4);
+    expect(screen.queryAllByRole('button')).toHaveLength(0);
+    useMarketVisibility.mockReturnValue({ ...openMarkets, revision: 14, hiddenMarketTypes: ['PRE_MATCH:CS', 'LIVE:NEXT_RED_CARD'] });
+    rerender(<EventList uiVariant="v2" />);
+    for (const name of [football.name, countdown.name]) {
+      const card = within(screen.getByRole('article', { name }));
+      expect(card.queryByRole('heading', { name: 'Correct Score' })).not.toBeInTheDocument();
+      expect(card.queryByRole('button', { name: /^Select Correct Score / })).not.toBeInTheDocument();
+      expect(card.getAllByRole('button', { name: /^Select 1X2 / })[0]).toBeEnabled();
+    }
+    expect(screen.getByRole('button', { name: /^Select Correct score \(sets\)/ })).toBeEnabled();
+    const liveCard = screen.getByRole('article', { name: liveEvent.name });
+    expect(liveCard.querySelector('[data-market-type="NEXT_RED_CARD"]')).toBeNull();
+    expect(liveCard.querySelector('[data-market-type="NEXT_GOAL_KICK"]')).toBeVisible();
+    useMarketVisibility.mockReturnValue(null);
+    rerender(<EventList uiVariant="v2" />);
+    expect(screen.getByText('Market availability could not be loaded. Retrying…')).toBeVisible();
+    expect(screen.getByRole('progressbar', { name: 'Match progress' })).toBeVisible();
+    expect(screen.queryAllByRole('button')).toHaveLength(0);
+    useMarketVisibility.mockReturnValue({ ...openMarkets, revision: 15 });
+    rerender(<EventList uiVariant="v2" />);
+    expect(screen.getAllByRole('button', { name: 'Select Correct Score 1 - 0 at 7.5' })).toHaveLength(2);
+  });
+
   it('alternates only the pre-match shelf, keeps real start times and routes tennis picks through the normal Slip', async () => {
     const make = (id, sport, hours, products = []) => ({ ...preMatchEvent, eventId: id, name: id, sport, products,
       time: new Date(Date.now() + hours * 3600000).toISOString() });
@@ -187,6 +225,10 @@ describe('EventList', () => {
     expect(card.getByText('Prices paused')).toBeVisible();
     expect(card.getByRole('list', { name: 'Tennis live market types' })).toHaveTextContent('Next point winner');
     expect(card.queryByRole('button')).not.toBeInTheDocument();
+    useMarketVisibility.mockReturnValue({ ...openMarkets, hiddenMarketTypes: ['LIVE:TENNIS_NEXT_POINT_WINNER'] });
+    rerender(<EventList uiVariant="v2" />);
+    expect(card.getByRole('list', { name: 'Tennis live market types' })).not.toHaveTextContent('Next point winner');
+    expect(card.getByRole('list', { name: 'Tennis live market types' })).toHaveTextContent('Match winner');
   });
 
   beforeEach(() => {
@@ -638,7 +680,7 @@ describe('EventList', () => {
         nextEvent.time,
       );
       expect(nextLiveCard).toHaveTextContent(
-        'Pre-match markets are open now. Pre-kickoff live markets open in the final countdown; '
+        'Pre-kickoff live markets open in the final countdown; '
           + 'in-play markets follow at kickoff.',
       );
     },

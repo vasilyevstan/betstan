@@ -249,8 +249,12 @@ saved templates from both libraries, including archived templates. **Live**
 lists predefined markets grouped by sport. A football Correct Score switch
 does not block a tennis correct-set-score bet. Same-name templates remain distinct from built-ins. Registered
 types are not a promise that every simulation engine or event offers them.
-Turning a market off saves an enabled **Block bets** rule, so new bets on it
-are declined as **Declined: Block bets** while the market stays visible.
+Turning an individual market off hides its heading, prices and selection
+buttons on public event cards, including during countdown. New bets on it
+are declined as **Declined: Block bets**. An open Events page refreshes
+the switches every 15 seconds and when it regains focus. Existing tickets
+remain visible in My Bets. Group pauses and narrower rules, such as a
+restriction on one choice, are admission controls, not whole-market visibility switches.
 The restriction also covers selections inside Builders and accumulators.
 Turning on removes only that market's managed rule; other blocks and event
 availability still apply. It never unarchives a template. A changed managed

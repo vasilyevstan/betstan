@@ -627,6 +627,11 @@ remaining time.
 - Correct Score retains stable numeric scoreline order.
 - Both product headings share the same centered treatment.
 - Odds IDs and selection IDs remain unchanged by presentation.
+- An individual market turned off in Risk Centre is omitted from fixture
+  and countdown cards. Football Correct Score, tennis Correct score (sets)
+  and same-name templates have separate switches. If the switches cannot
+  be loaded, fixtures and scores remain visible, with one retry notice in
+  place of the betting controls.
 - A selected option exposes pressed semantics and a visible checkmark as well
   as its semantic keyline; selection never depends on color alone.
 - A failed add-to-slip request produces fixed, sanitized feedback beside the
@@ -642,7 +647,9 @@ authoritative rotation. Tennis shows its live market types during the
 first-serve countdown, without actionable odds. Once play starts, the card
 shows every current non-terminal tennis offer (up to eight). Between betting
 windows it explains the pause instead of displaying stale odds.
-Open, suspended, stale, and unavailable
+An individual live market turned off in Risk Centre is omitted from both
+the betting grid and the tennis countdown or pause guide. For markets not
+turned off, open, suspended, stale, and unavailable source
 states remain visible rather than disappearing without explanation; settled
 and closed versions leave the actionable grid but remain in the server
 snapshot for audit and settlement replay. Sparse market groups use only

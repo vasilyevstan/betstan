@@ -1,5 +1,5 @@
 import { IncomingMessage, ServerResponse } from "http";
-import { getHistory, getOperation, getPolicy, mutatePolicy, Mutation } from "./Store";
+import { getHistory, getMarketVisibility, getOperation, getPolicy, mutatePolicy, Mutation } from "./Store";
 import { RiskError } from "./Policy";
 import { getEventRisk, listEventRisk } from "./EventRisk";
 
@@ -30,6 +30,10 @@ export async function handleRiskHttp(request: IncomingMessage, response: ServerR
     catch { throw new RiskError("INVALID_PATH", "Invalid path encoding"); }
     if (!url.pathname.startsWith(base)) throw new RiskError("NOT_FOUND", "Route not found", 404);
     if (request.method === "GET" && path === "") { send(200, await getPolicy()); return; }
+    if (request.method === "GET" && path === "/market-visibility") {
+      if (url.search) throw new RiskError("INVALID_QUERY", "Market visibility takes no parameters");
+      send(200, await getMarketVisibility()); return;
+    }
     if (request.method === "GET" && path === "/history") {
       if ([...url.searchParams.keys()].some(k => !["beforeRevision", "limit"].includes(k))
         || url.searchParams.getAll("limit").length > 1 || url.searchParams.getAll("beforeRevision").length > 1) throw new RiskError("INVALID_QUERY", "Unsupported history query");
