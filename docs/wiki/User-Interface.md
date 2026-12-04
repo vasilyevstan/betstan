@@ -721,6 +721,9 @@ request.
 
 ## Backoffice event controls
 
+The Market designer header pairs its title with a **Back to Backoffice**
+action, preserving the current layout and theme.
+
 The `/backoffice` center panel uses full-width event cards within the shared
 Match Desk shell. Anonymous, ordinary, legacy roleless, and administrator
 visitors retain the same catalog and controls in all three layouts and both
@@ -755,10 +758,11 @@ Backoffice container width, identity and controls stack in reading order;
 the score and action rows each keep their two equal columns. Controls retain
 at least 44-pixel touch targets, visible labels and focus treatment. There
 are no nested panels, dividers or repeated task headings: badges give the
-state and action names give the target. **Save final result** requires both
-scores as whole numbers from `0` to `99`. Recorded scores remain visible but
-disabled, as does result submission: final results cannot be changed once
-recorded.
+state and action names give the target. Football **Save final result** requires
+both scores as whole numbers from `0` to `99`. For tennis, choose the score
+of each set directly; there is no separate review step or score notation to
+type. A deciding set and tiebreak points appear only when needed. Once a
+final result is recorded, it remains visible and cannot be changed.
 
 **Final result: Not recorded / Recorded and locked** and **Visibility: Online / Offline**
 are independent, human-readable states, not inferred live-match phases.

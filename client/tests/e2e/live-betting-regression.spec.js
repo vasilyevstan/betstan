@@ -1258,6 +1258,45 @@ test('Backoffice distinguishes loading, empty and load failure on the routed sur
   await expect(main.getByRole('button', { name: 'Create', exact: true })).toBeEnabled();
 });
 
+for (const [width, theme] of [[390, 'dark'], [1440, 'light']]) {
+  test(`tennis score entry without review at ${width}px`, async ({ page }, testInfo) => {
+    const state = createPopulatedBackofficeState();
+    const court = { ...state.backofficeEvents[0], sport: 'TENNIS', home: 'Fran Reed', away: 'Alex Lin', name: 'Fran Reed - Alex Lin' };
+    state.backofficeEvents = [court];
+    await installAppApiMocks(page, state);
+    await page.route(`**/api/event/events/${court.eventId}/markets`, route => route.fulfill({
+      json: { event: { ...court, resultRevision: 12, completedSets: [{ homeGames: 6, awayGames: 3 }] } },
+    }));
+    let saved;
+    await page.route('**/api/backoffice/result', route => {
+      saved = route.request().postDataJSON();
+      return route.fulfill({ status: 202, json: { resultRequest: { ...saved, disposition: 'PENDING' } } });
+    });
+    await page.setViewportSize({ width, height: 900 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.goto(`/backoffice?theme=${theme}`);
+    const card = page.getByRole('article', { name: court.name });
+    const second = card.getByLabel('Set 2', { exact: true });
+    await card.getByLabel('Set 1', { exact: true }).focus();
+    await expect(card.getByLabel('Set 1 (recorded)')).toHaveText('6-3');
+    await expect(second).toBeFocused();
+    await second.selectOption('6-7');
+    const points = card.getByLabel('Fran Reed’s tiebreak points for set 2');
+    await points.fill('6');
+    expect(await points.evaluate(input => input.getBoundingClientRect().top - input.labels[0].getBoundingClientRect().bottom))
+      .toBeGreaterThanOrEqual(4);
+    await card.getByLabel('Set 3', { exact: true }).selectOption('7-5');
+    await expect(card.getByRole('button', { name: 'Save final result' })).toBeEnabled();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+    await card.screenshot({ path: testInfo.outputPath('tennis-score-entry.png') });
+    await card.getByRole('button', { name: 'Save final result' }).click();
+    await expect(card.getByText('Waiting for Gamecenter.')).toBeVisible();
+    expect(saved).toMatchObject({ eventId: court.eventId, expectedRevision: 12,
+      sets: [{ homeGames: 6, awayGames: 3 }, { homeGames: 6, awayGames: 7, tiebreak: { homePoints: 6, awayPoints: 8 } },
+        { homeGames: 7, awayGames: 5 }] });
+  });
+}
+
 // Representative existing-variant coverage, not a Cartesian screenshot matrix.
 for (const scenario of [
   { width: 1440, height: 1000, ui: 'v1', theme: 'dark' },
