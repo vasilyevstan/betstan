@@ -1022,6 +1022,22 @@ describe('sections, history and all-events switches', () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
+  it('shows the saved author as text and Unknown for anonymous and legacy revisions, not the current viewer', async () => {
+    const revision = (number, author) => ({
+      revision: number, defaultsVersion: 1, occurredAt: '2026-11-14T21:00:00.000Z', rules: [rule], ...author,
+    });
+    const name = '<script>Renée</script>';
+    routes({ [`${API}/history`]: { items: [
+      revision(3, { changedBy: name }), revision(2, { changedBy: null }), revision(1, {}),
+    ] } });
+    mount(); await openTab('History');
+    const list = await screen.findByRole('list', { name: 'Recent policy revisions' });
+    expect(within(list).getByText('Revision 3').closest('summary')).toHaveTextContent(`Changed by ${name}`);
+    for (const number of [2, 1]) expect(within(list).getByText(`Revision ${number}`).closest('summary')).toHaveTextContent('Changed by Unknown');
+    expect(list.querySelector('script')).toBeNull();
+    expect(axios.request).not.toHaveBeenCalled();
+  });
+
   it('ignores a delayed history response after leaving and reopening the tab', async () => {
     let finish;
     const read = jest.fn().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))

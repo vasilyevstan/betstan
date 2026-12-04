@@ -17,7 +17,71 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   delete process.env.MODERATION_SERVICE_URL;
+  delete process.env.AUTH_SERVICE_URL;
   await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+});
+
+async function withAuth(handler: http.RequestListener, action: () => Promise<void>) {
+  const auth = http.createServer(handler);
+  await new Promise<void>(resolve => auth.listen(0, "127.0.0.1", resolve));
+  process.env.AUTH_SERVICE_URL = `http://127.0.0.1:${(auth.address() as AddressInfo).port}`;
+  try { await action(); }
+  finally { await new Promise<void>(resolve => auth.close(() => resolve())); }
+}
+
+it("attributes every mutation only to the Auth-verified session and never forwards credentials or caller identity", async () => {
+  const actor = { id: "0123456789abcdef01234567", displayName: "Renée Example" };
+  const verify = jest.fn<ReturnType<http.RequestListener>, Parameters<http.RequestListener>>((req, res) => {
+    expect(req.url).toBe("/api/auth/currentuser");
+    expect(req.headers.cookie).toBe("session=test-session");
+    expect(req.headers["x-risk-actor"]).toBeUndefined();
+    res.end(JSON.stringify({ currentUser: { ...actor, email: "private@example.test", role: "USER" } }));
+  });
+  await withAuth(verify, async () => {
+    await request(app).get("/api/backoffice/risk-centre/history").set("Cookie", "session=test-session").expect(200);
+    expect(verify).not.toHaveBeenCalled();
+    const calls = [
+      request(app).post("/api/backoffice/risk-centre/rules"),
+      request(app).put("/api/backoffice/risk-centre/rules/custom"),
+      request(app).delete("/api/backoffice/risk-centre/rules/custom"),
+      request(app).post("/api/backoffice/risk-centre/reset"),
+    ];
+    for (const call of calls) await call.set("Cookie", "session=test-session")
+      .set("X-Risk-Actor", Buffer.from(JSON.stringify({ ...actor, displayName: "Forged" })).toString("base64"))
+      .send({ expectedRevision: 1, requestId: "test" }).expect(200);
+    expect(verify).toHaveBeenCalledTimes(4);
+    for (const [req] of upstream.mock.calls.slice(1)) {
+      expect(JSON.parse(Buffer.from(req.headers["x-risk-actor"], "base64").toString())).toEqual(actor);
+      expect(req.headers.cookie).toBeUndefined();
+      expect(JSON.stringify(req.headers)).not.toContain("private@example.test");
+    }
+  });
+});
+
+it("keeps anonymous and Auth-confirmed invalid sessions writable without accepting an actor header", async () => {
+  const verify = jest.fn<ReturnType<http.RequestListener>, Parameters<http.RequestListener>>((_req, res) =>
+    res.end(JSON.stringify({ currentUser: null })));
+  await withAuth(verify, async () => {
+    await request(app).post("/api/backoffice/risk-centre/reset").set("X-Risk-Actor", "forged").send({}).expect(200);
+    expect(verify).not.toHaveBeenCalled();
+    await request(app).post("/api/backoffice/risk-centre/reset").set("Cookie", "session=invalid")
+      .set("X-Risk-Actor", "forged").send({}).expect(200);
+    expect(verify).toHaveBeenCalledTimes(1);
+    for (const [req] of upstream.mock.calls) expect(req.headers["x-risk-actor"]).toBeUndefined();
+  });
+});
+
+it.each([
+  [503, {}],
+  [302, { currentUser: null }],
+  [200, {}],
+  [200, { currentUser: { id: "bad", displayName: "Not verified" } }],
+])("refuses a session-bearing save when Auth cannot verify it (%s)", async (status, data) => {
+  await withAuth((_req, res) => { res.statusCode = status; res.end(JSON.stringify(data)); }, async () => {
+    const result = await request(app).post("/api/backoffice/risk-centre/reset").set("Cookie", "session=test-session").send({}).expect(503);
+    expect(result.body.code).toBe("ATTRIBUTION_UNAVAILABLE");
+    expect(upstream).not.toHaveBeenCalled();
+  });
 });
 
 it("provides anonymous no-store management via the fixed moderation listener", async () => {

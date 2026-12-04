@@ -90,9 +90,15 @@ server-verified against current Auth state.
 Risk Centre intentionally shares this public-write model for global
 simulation rules. It is not regulated gambling administration or a
 role-protected production risk desk. Anonymous changes have bounded
-validation, expected-revision conflicts and stable operation receipts, but no
-claimed authenticated attribution. Public responses do not expose player
-records. Correctness safeguards and deployment capabilities are read-only;
+validation, expected-revision conflicts and stable operation receipts. History
+shows **Unknown** for anonymous and older revisions. For new signed-in changes,
+Backoffice verifies the session with Auth and sends only the account identity and
+display name to Moderation's internal listener. The public history exposes only
+the captured display name, not the account ID, session or other player records.
+Caller-supplied identity headers cannot choose the author. A failed session lookup
+blocks the save rather than silently discarding attribution; a confirmed invalid
+session remains anonymous. Attribution grants no editing privilege and display
+names are not verified real-world identities. Correctness safeguards and deployment capabilities are read-only;
 the editor cannot enable unsupported wallets, identity checks or settlement
 products. The same public model covers the Risk Centre switches that close
 all betting and stop customer registration or sign-in. Auth enforces the
