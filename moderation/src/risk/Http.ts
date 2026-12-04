@@ -1,5 +1,5 @@
 import { IncomingMessage, ServerResponse } from "http";
-import { getHistory, getMarketVisibility, getOperation, getPolicy, mutatePolicy, Mutation } from "./Store";
+import { getHistory, getMarketVisibility, getOperation, getPolicy, mutatePolicy, Mutation, RevisionActor } from "./Store";
 import { RiskError } from "./Policy";
 import { getEventRisk, listEventRisk } from "./EventRisk";
 
@@ -14,6 +14,22 @@ async function body(request: IncomingMessage): Promise<unknown> {
   }
   try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); }
   catch { throw new RiskError("INVALID_JSON", "Malformed JSON"); }
+}
+function revisionActor(request: IncomingMessage): RevisionActor | undefined {
+  const header = request.headers["x-risk-actor"];
+  if (header === undefined) return undefined;
+  if (typeof header !== "string" || header.length > 4096) throw new RiskError("INVALID_ACTOR", "Invalid revision attribution");
+  let actor: unknown;
+  try { actor = JSON.parse(Buffer.from(header, "base64").toString("utf8")); }
+  catch { throw new RiskError("INVALID_ACTOR", "Invalid revision attribution"); }
+  if (!actor || typeof actor !== "object" || Array.isArray(actor)
+    || Object.keys(actor).some(key => !["id", "displayName"].includes(key))
+    || !("id" in actor) || typeof actor.id !== "string" || !/^[a-f0-9]{24}$/i.test(actor.id)
+    || !("displayName" in actor) || typeof actor.displayName !== "string" || !actor.displayName.trim()
+    || Array.from(actor.displayName).length > 254 || /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(actor.displayName)) {
+    throw new RiskError("INVALID_ACTOR", "Invalid revision attribution");
+  }
+  return { id: actor.id, displayName: actor.displayName };
 }
 export async function handleRiskHttp(request: IncomingMessage, response: ServerResponse): Promise<void> {
   response.setHeader("Cache-Control", "no-store");
@@ -66,7 +82,7 @@ export async function handleRiskHttp(request: IncomingMessage, response: ServerR
     if (request.method === "DELETE" && rule) action = "DELETE";
     if (!action) throw new RiskError("NOT_FOUND", "Route not found", 404);
     if (url.search) throw new RiskError("INVALID_QUERY", "Mutations do not accept query parameters");
-    send(200, await mutatePolicy(action, await body(request), rule?.[1]));
+    send(200, await mutatePolicy(action, await body(request), rule?.[1], revisionActor(request)));
   } catch (error) {
     if (error instanceof RiskError) send(error.status, { message: error.message, code: error.code });
     else send(503, { message: "Risk authority is unavailable", code: "RISK_UNAVAILABLE" });

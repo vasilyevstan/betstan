@@ -238,7 +238,7 @@ function RevisionHistory({ catalogue, templateNames }) {
   }, [attempt]);
   return <section className="risk-support" aria-labelledby="risk-history-title">
     <h2 className="h5" id="risk-history-title">Revision history</h2>
-    <p className="market-help">Anonymous changes are unattributed. No customer records or exposure details are shown.</p>
+    <p className="market-help">Names are recorded at the time of the change. Anonymous and older revisions show Unknown.</p>
     {result.status === 'loading' && <p role="status">Loading recent revisions…</p>}
     {result.status === 'error' && <>
       <p role="alert">Revision history could not be loaded.</p>
@@ -253,7 +253,8 @@ function RevisionHistory({ catalogue, templateNames }) {
         return <li key={item.revision}><details open={index === 0}>
           <summary className="risk-history__summary"><span className="risk-history__line">
             <span className="risk-history__when"><strong>Revision {item.revision}</strong>
-              <time dateTime={item.occurredAt}>{formatTime(item.occurredAt)}</time></span>
+              <time dateTime={item.occurredAt}>{formatTime(item.occurredAt)}</time>
+              <span className="risk-history__author">Changed by <bdi>{typeof item.changedBy === 'string' && item.changedBy.trim() ? item.changedBy : 'Unknown'}</bdi></span></span>
             <span className="risk-history__tally">{changes?.length ? Object.keys(changeMarks).map(kind => {
               const count = changes.filter(change => change.kind === kind).length;
               return count ? <ChangeLabel key={kind} kind={kind} count={count} /> : null;

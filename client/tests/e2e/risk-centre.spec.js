@@ -218,12 +218,13 @@ test('opening History reveals a keyboard-accessible revision timeline without a 
   const stake = createPolicy().rules[0];
   const market = { id: 'market:PRE_MATCH:CS', type: 'DENY', enabled: true, parameters: {}, scope: { marketTypes: ['PRE_MATCH:CS'] } };
   const revision = (number, rules) => ({ revision: number, defaultsVersion: 1, occurredAt: `2026-11-14T0${number}:15:00.000Z`, rules });
+  const author = 'Renée-' + 'long-display-name-'.repeat(13);
   let reads = 0;
   await page.route('**/api/backoffice/risk-centre/history', route => {
     reads++;
     return route.fulfill({ json: { items: [
-      revision(4, [{ ...stake, parameters: { limit: 5000 }, scope: { eventIds: ['long-event-identifier-'.repeat(4)] } }, market]),
-      revision(3, [stake]), revision(2, [stake, market]),
+      { ...revision(4, [{ ...stake, parameters: { limit: 5000 }, scope: { eventIds: ['long-event-identifier-'.repeat(4)] } }, market]), changedBy: author },
+      { ...revision(3, [stake]), changedBy: null }, revision(2, [stake, market]),
     ] } });
   });
   for (const [width, theme] of [[1440, 'light'], [320, 'dark']]) {
@@ -238,6 +239,9 @@ test('opening History reveals a keyboard-accessible revision timeline without a 
     const timeline = page.getByRole('list', { name: 'Recent policy revisions' });
     const newest = timeline.locator('summary').first();
     await expect(newest).toContainText('Revision 4');
+    await expect(newest).toContainText(`Changed by ${author}`);
+    await expect(timeline.locator('summary').filter({ hasText: 'Revision 3' })).toContainText('Changed by Unknown');
+    await expect(timeline.locator('summary').filter({ hasText: 'Revision 2' })).toContainText('Changed by Unknown');
     await expect(newest).toContainText('1 added');
     await expect(newest).toContainText('1 edited');
     await expect(timeline.locator('summary').filter({ hasText: 'Revision 3' })).toContainText('Market block removed: Correct Score');
@@ -263,7 +267,7 @@ test('opening History reveals a keyboard-accessible revision timeline without a 
     expect(reads).toBe(before + 1);
     expect(await timeline.evaluate(el => {
       const bounds = el.getBoundingClientRect();
-      return [...el.querySelectorAll('summary, dd')].filter(n => n.getClientRects().length).every(n => {
+      return [...el.querySelectorAll('summary, dd, .risk-history__author')].filter(n => n.getClientRects().length).every(n => {
         const r = n.getBoundingClientRect();
         return r.left >= bounds.left - 1 && r.right <= bounds.right + 1 && n.scrollWidth <= n.clientWidth + 1
           && (n.tagName !== 'SUMMARY' || r.height >= 44);

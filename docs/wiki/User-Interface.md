@@ -133,7 +133,9 @@ Live lists registered live types. Turning on a market never unarchives a
 template or overrides another block. **Accounts & cash back** controls new
 registrations, customer sign-in and cash back. Opening **History** loads the
 revision timeline, with the latest changes expanded. Each entry labels rules
-added, edited or removed; edited values show the before and after. Slip and My Bets name recognized rule types
+added, edited or removed; edited values show the before and after. **Changed by**
+shows the account display name recorded at save time, or **Unknown** for anonymous
+and older revisions. Slip and My Bets name recognized rule types
 recorded on a declined bet; older records keep their generic reason. A
 whole-ticket decline is shown once on the slip; a selection-specific reason
 stays on its row.

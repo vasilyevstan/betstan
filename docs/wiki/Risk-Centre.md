@@ -10,9 +10,11 @@ Moderation; it does not own another copy of the policy database.
 
 This is a nominal Stanbucks simulation. Anonymous visitors can view and
 change global rules, just as they can use the existing Backoffice controls.
-Rule history does not claim authenticated attribution. Betting itself still
+New rule revisions record the signed-in account's display name, verified by Auth
+at save time; anonymous and historical revisions show **Unknown**. Display names
+identify accounts, not verified people, and may match another account's name. Betting itself still
 requires the authenticated owner, and public policy responses do not expose
-player records or identifiers.
+player records or identifiers beyond the revision author's display name.
 
 The transaction-dependent gateway requires the exact deployment capability
 `RISK_CENTRE_ENABLED=true` and transaction-capable MongoDB. An unavailable
@@ -201,6 +203,13 @@ to compare status, value or scope before and after the edit, or open **Full
 policy** to inspect its complete rule set. If the preceding revision is outside
 the returned history, no change count is inferred. A failed read offers a retry;
 it is never displayed as an empty history.
+
+Each entry shows **Changed by** with the display name captured when it was saved.
+Renaming an account or retrying the original operation does not rewrite an old
+revision's author. Legacy revisions cannot be attributed retroactively. A session
+that Auth confirms is invalid is anonymous; if Auth cannot check a supplied
+session, the save fails explicitly rather than recording a signed-in change as
+Unknown. No sign-in or administrator role is required to edit rules.
 
 ## Markets and account switches
 

@@ -11,7 +11,7 @@ export const RiskState = document("RiskState", {
 });
 export const RiskHistory = document("RiskHistory", {
   revision: { type: Number, unique: true }, defaultsVersion: Number, rules: Schema.Types.Mixed,
-  occurredAt: String, requestId: String,
+  occurredAt: String, requestId: String, changedBy: String, actorId: String,
 });
 export const RiskOperation = document("RiskOperation", { fingerprint: String, result: Schema.Types.Mixed });
 export const RiskPosition = document("RiskPosition", {
@@ -156,6 +156,7 @@ export async function readiness(ready = true, session?: ClientSession, now = new
 const publicRevision = (record: any) => ({
   requestId: record.requestId, revision: record.revision, defaultsVersion: record.defaultsVersion,
   rules: record.rules, occurredAt: record.occurredAt,
+  changedBy: record.changedBy ?? null,
 });
 export async function getMarketVisibility() {
   if (!riskEnabled()) return { revision: 0, hiddenMarketTypes: [], hiddenTemplateIds: [] };
@@ -194,6 +195,7 @@ export async function getPolicy() {
   return transaction(async (session, policy, clock) => ({ ...policy, catalogue: catalogue(), builtinMarkets, readiness: await readiness(true, session, clock) }));
 }
 export type Mutation = "CREATE" | "UPDATE" | "DELETE" | "RESET";
+export type RevisionActor = { id: string; displayName: string };
 const operationsInFlight = new Map<string, { hash: string; work: Promise<any> }>();
 async function coalescedOperation(id: string, hash: string, action: () => Promise<any>) {
   const existing = operationsInFlight.get(id);
@@ -205,7 +207,7 @@ async function coalescedOperation(id: string, hash: string, action: () => Promis
   operationsInFlight.set(id, { hash, work });
   try { return await work; } finally { operationsInFlight.delete(id); }
 }
-export async function mutatePolicy(action: Mutation, value: unknown, pathId?: string) {
+export async function mutatePolicy(action: Mutation, value: unknown, pathId?: string, actor?: RevisionActor) {
   if (!riskEnabled()) throw new RiskError("RISK_DISABLED", "Risk Centre activation requires transaction-capable storage", 503);
   const body = object(value, ["expectedRevision", "requestId", ...(action === "CREATE" || action === "UPDATE" ? ["rule"] : []), ...(action === "RESET" ? ["ruleId"] : [])]);
   const requestId = key(body.requestId);
@@ -255,9 +257,10 @@ export async function mutatePolicy(action: Mutation, value: unknown, pathId?: st
         && await RiskPosition.exists({ reserved: true, moneyReady: { $ne: true } }).session(session))) {
       throw new RiskError("ACCOUNTING_NOT_READY", "Complete authoritative accounting history is required before enabling this control", 503);
     }
-    const result = { requestId, revision: policy.revision + 1, defaultsVersion: 1, rules, occurredAt: clock.toISOString() };
+    const result = { requestId, revision: policy.revision + 1, defaultsVersion: 1, rules, occurredAt: clock.toISOString(),
+      changedBy: actor?.displayName ?? null };
     await RiskState.updateOne({ _id: "active", revision: policy.revision }, { $set: { revision: result.revision, rules } }, { session });
-    await RiskHistory.create([{ _id: String(result.revision), ...result, __v: 0 }], { session });
+    await RiskHistory.create([{ _id: String(result.revision), ...result, ...(actor ? { actorId: actor.id } : {}), __v: 0 }], { session });
     await RiskOperation.create([{ _id: requestId, fingerprint: hash, result, __v: 0 }], { session });
     return result;
     } catch (error) {
