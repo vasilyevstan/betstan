@@ -1277,14 +1277,30 @@ for (const [width, theme] of [[390, 'dark'], [1440, 'light']]) {
     await page.goto(`/backoffice?theme=${theme}`);
     const card = page.getByRole('article', { name: court.name });
     const second = card.getByLabel('Set 2', { exact: true });
+    const save = card.getByRole('button', { name: 'Save final result' });
+    const [set1, set2, action] = await Promise.all([card.getByLabel('Set 1', { exact: true }).boundingBox(),
+      second.boundingBox(), save.boundingBox()]);
+    expect(Math.abs(set1.width - set2.width)).toBeLessThanOrEqual(1);
+    if (width === 1440) {
+      expect(action.x).toBeGreaterThanOrEqual(set2.x + set2.width);
+      expect(Math.abs(action.y - set2.y)).toBeLessThanOrEqual(1);
+    } else {
+      expect(action.y).toBeGreaterThanOrEqual(set2.y + set2.height);
+      expect(Math.abs(action.x + action.width - set2.x - set2.width)).toBeLessThanOrEqual(1);
+    }
+    await card.screenshot({ path: testInfo.outputPath('tennis-score-initial.png') });
     await card.getByLabel('Set 1', { exact: true }).focus();
     await expect(card.getByLabel('Set 1 (recorded)')).toHaveText('6-3');
     await expect(second).toBeFocused();
     await second.selectOption('6-7');
     const points = card.getByLabel('Fran Reed’s tiebreak points for set 2');
     await points.fill('6');
-    expect(await points.evaluate(input => input.getBoundingClientRect().top - input.labels[0].getBoundingClientRect().bottom))
-      .toBeGreaterThanOrEqual(4);
+    await expect(points).toBeFocused();
+    expect(await points.evaluate(input => {
+      const style = getComputedStyle(input);
+      return input.getBoundingClientRect().top - input.labels[0].getBoundingClientRect().bottom
+        - parseFloat(style.outlineWidth) - parseFloat(style.outlineOffset);
+    })).toBeGreaterThanOrEqual(2);
     await card.getByLabel('Set 3', { exact: true }).selectOption('7-5');
     await expect(card.getByRole('button', { name: 'Save final result' })).toBeEnabled();
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
@@ -1677,7 +1693,7 @@ for (const uiVariant of UI_VARIANTS) {
   }
 }
 
-test('tennis countdown fills its odds rows and shows the live market guide without offering a live price', async ({ page }) => {
+test('mixed pre-match cards share a width and tennis countdown fills its odds rows without offering a live price', async ({ page }, testInfo) => {
   const state = createLiveBettingMockState();
   const time = new Date(Date.now() + 5 * 60000).toISOString();
   const odds = labels => labels.map((name, i) => ({ id: `pick-${i}`, name, value: 2 }));
@@ -1688,7 +1704,9 @@ test('tennis countdown fills its odds rows and shows the live market guide witho
       { id: 'sets', type: 'TENNIS_CORRECT_SET_SCORE', name: 'Correct score (sets)', odds: odds(['2–0', '2–1', '1–2', '0–2']) },
       { id: 'game', type: 'TENNIS_OPENING_GAME_WINNER', name: 'Opening game winner', odds: odds(['First player', 'Second player']) },
     ], live: { phase: 'PRE_MATCH', kickoffAt: time, bettingStatus: 'CLOSED', currentMarkets: [] } };
-  state.events = [event];
+  const football = state.events.find(item => item.eventId === 'prematch-1');
+  const scheduled = { ...event, eventId: 'court-scheduled', time: football.time, live: undefined };
+  state.events = [event, football, scheduled];
   const feed = await installFakeEventSource(page);
   await installAppApiMocks(page, state);
   for (const [width, height, theme] of [[1600, 1000, 'dark'], [768, 1000, 'light'], [390, 844, 'dark']]) {
@@ -1696,6 +1714,20 @@ test('tennis countdown fills its odds rows and shows the live market guide witho
     await page.goto(`/?ui=v2&theme=${theme}`);
     await feed.waitForSource();
     await feed.openAll();
+    const shelf = page.getByRole('region', { name: 'Pre-match', exact: true });
+    const footballCard = shelf.getByRole('article', { name: football.name });
+    const tennisCard = shelf.getByRole('article', { name: scheduled.name });
+    await expect(tennisCard.getByRole('button')).toHaveCount(8);
+    await expect(footballCard.getByRole('button')).toHaveCount(3);
+    const [footballBox, tennisBox] = await Promise.all([footballCard.boundingBox(), tennisCard.boundingBox()]);
+    expect(Math.abs(footballBox.width - tennisBox.width)).toBeLessThanOrEqual(1);
+    const tennisRows = await tennisCard.locator('.product-tennis-grid').evaluateAll(grids => grids.map(grid => {
+      const buttons = [...grid.querySelectorAll('button')].map(button => button.getBoundingClientRect());
+      return buttons.every((box, i) => box.height >= 44 && (i % 2 === 0 ||
+        (box.top === buttons[i - 1].top && Math.abs(box.right - grid.getBoundingClientRect().right) <= 1)));
+    }));
+    expect(tennisRows).toEqual([true, true, true]);
+    if (width === 1600) await shelf.screenshot({ path: testInfo.outputPath('mixed-pre-match.png') });
     const card = page.getByRole('region', { name: 'Starting soon' }).getByRole('article', { name: event.name });
     await expect(card.getByText('Tennis', { exact: true })).toBeVisible();
     const guide = card.locator('.event-card__countdown-markets');
@@ -1724,6 +1756,50 @@ test('tennis countdown fills its odds rows and shows the live market guide witho
     expect(layout.fits).toBe(true);
     expect(width === 1600 ? layout.beside : layout.below).toBe(true);
     if (width === 390) expect(layout.timerGap).toBeLessThan(24);
+  }
+});
+
+test('paired live cards contain long tennis names and group only the remaining set scores', async ({ page }, testInfo) => {
+  const state = createLiveBettingMockState();
+  const football = state.events.find(event => event.live);
+  const home = 'MontgomerySutherland';
+  const away = 'Alex Lin';
+  const name = `${home} - ${away}`;
+  const feed = await installFakeEventSource(page);
+  await installAppApiMocks(page, state);
+  for (const [width, completed, rows] of [[390, 2, [2]], [768, 2, [2]], [1440, 0, [2, 2]], [390, 1, [3]], [320, 2, [2]]]) {
+    const labels = [['2–0', '2–1', '1–2', '0–2'], ['2–0', '2–1', '1–2'], ['2–1', '1–2']][completed];
+    const sets = [{ homeGames: 6, awayGames: 4 }, { homeGames: 6, awayGames: 7, tiebreak: { homePoints: 5, awayPoints: 7 } }].slice(0, completed);
+    state.events = [football, { ...football, eventId: 'live-court', sport: 'TENNIS', home, away, name,
+      live: { ...football.live, phase: 'TENNIS_PLAY', incidentHistory: [], tennisScore: {
+        sets, homeGames: 1, awayGames: 1, homePoints: 0, awayPoints: 0, tiebreak: false, server: 'HOME',
+      }, currentMarkets: [{ ...football.live.currentMarkets[0], marketType: 'TENNIS_CORRECT_SET_SCORE', marketId: 'court-sets',
+        selections: labels.map(label => ({ selectionId: label, side: 'NONE', label, odds: 2.45 })) }] } }];
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(`/?theme=${width === 390 ? 'dark' : 'light'}`);
+    await feed.waitForSource();
+    await feed.openAll();
+    const card = page.getByRole('article', { name, exact: true });
+    const table = card.getByRole('table', { name: `Live tennis score for ${name}` });
+    await expect(table.getByRole('rowheader', { name: `${home} Serving` })).toBeVisible();
+    const [frame, score, peer] = await Promise.all([card.boundingBox(), table.boundingBox(),
+      page.getByRole('article', { name: football.name, exact: true }).boundingBox()]);
+    expect(Math.abs(frame.width - peer.width)).toBeLessThanOrEqual(1);
+    expect(score.x + score.width, `scoreboard right edge at ${width}px`).toBeLessThanOrEqual(frame.x + frame.width);
+    expect(await hasDocumentHorizontalOverflow(page)).toBe(false);
+    if (width <= 768) {
+      const subtitle = await card.locator('.card-subtitle').boundingBox();
+      expect(score.y - subtitle.y - subtitle.height).toBeLessThan(24);
+    }
+    const buttons = card.locator('[data-market-type="TENNIS_CORRECT_SET_SCORE"] button');
+    await expect(buttons).toHaveCount(labels.length);
+    const sizes = await buttons.evaluateAll(nodes => nodes.map(node => {
+      const { top, width, height } = node.getBoundingClientRect();
+      return { top, width, height };
+    }));
+    expect(sizes.every(box => box.width >= 44 && box.height >= 44)).toBe(true);
+    expect([...new Set(sizes.map(box => box.top))].map(y => sizes.filter(box => box.top === y).length)).toEqual(rows);
+    if (width === 390 && completed === 2) await card.screenshot({ path: testInfo.outputPath('live-tennis-decider.png') });
   }
 });
 

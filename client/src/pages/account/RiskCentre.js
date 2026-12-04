@@ -804,7 +804,7 @@ export default function RiskCentre({ eventAnalysis = false }) {
         : 'Manage betting rules and availability. Policy changes apply to new bets, not bets already waiting.'}</p>
       {eventAnalysis && eventId ? <p className="market-help">Conservative loss bounds, not a probability forecast.</p> : null}
       <p className="market-help">This simulation's rules are public: anyone can edit them. When rules overlap, the stricter limit applies.</p>
-      <div className="market-form-actions">
+      <div className="market-form-actions align-items-center">
         <button type="button" className={action} disabled={loading || busy || accessBusy || cashBackBusy} onClick={() => { reload(); if (!eventAnalysis) loadSwitches(); }}>
           {eventAnalysis ? 'Refresh policy' : 'Refresh rules'}
         </button>
@@ -818,7 +818,7 @@ export default function RiskCentre({ eventAnalysis = false }) {
       className={`market-notice market-notice--${error ? 'danger' : 'positive'}`}>
       <p>{error || message}</p>
     </div> : null}
-    {operation ? <div className="market-form-actions" aria-label="Uncertain save recovery">
+    {operation ? <div className="market-form-actions align-items-center" aria-label="Uncertain save recovery">
       <button type="button" className={action} disabled={busy} onClick={checkOperation}>Check save result</button>
       <button type="button" className={action} disabled={busy} onClick={() => execute(operationRef.current)}>Retry same save</button>
       {busy ? <span role="status">Saving or checking the same operation…</span> : null}

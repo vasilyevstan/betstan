@@ -410,12 +410,14 @@ const HandleBackoffice = ({ onChanged, refreshToken }) => {
         <h1 className="h3 mb-1">Backoffice</h1>
         <p className="mb-0">Manage event creation, visibility, and final results.</p>
       </div>
-      <a className="btn backoffice-control backoffice-action backoffice-header__action"
-        href={`/backoffice/markets${window.location.search}`}>Market designer</a>
-      <a className="btn backoffice-control backoffice-action backoffice-header__action"
-        href={`/backoffice/events/analysis${window.location.search}`}>Black swan analysis</a>
-      <a className="btn backoffice-control backoffice-action backoffice-header__action"
-        href={`/backoffice/risk-centre${window.location.search}`}>Risk Centre</a>
+      <nav className="backoffice-header__actions" aria-label="Backoffice tools">
+        <a className="btn backoffice-control backoffice-action"
+          href={`/backoffice/markets${window.location.search}`}>Market designer</a>
+        <a className="btn backoffice-control backoffice-action"
+          href={`/backoffice/events/analysis${window.location.search}`}>Black swan analysis</a>
+        <a className="btn backoffice-control backoffice-action"
+          href={`/backoffice/risk-centre${window.location.search}`}>Risk Centre</a>
+      </nav>
     </header>
     <div className="card backoffice-create">
       <div className="card-body">

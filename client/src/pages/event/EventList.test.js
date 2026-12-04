@@ -643,6 +643,20 @@ describe('EventList', () => {
     ).toBeInTheDocument();
   });
 
+  it.each([['FOOTBALL', 'TENNIS'], ['TENNIS', 'FOOTBALL']])('never promotes a pre-match-only %s fixture to Next live', (sport, otherSport) => {
+    const first = { ...preMatchEvent, sport, liveEnabled: false, time: new Date(Date.now() + 3600000).toISOString() };
+    const next = { ...preMatchEvent, eventId: 'live-later', name: 'Later live match', sport: otherSport,
+      time: new Date(Date.now() + 7200000).toISOString() };
+    const feed = { events: [first, next], feedState: 'open', isLoading: false };
+    useLiveEvents.mockReturnValue(feed);
+    const { rerender } = render(<EventList uiVariant="v2" />);
+    expect(screen.getByRole('complementary', { name: 'Next live event' })).toHaveTextContent(next.name);
+    useLiveEvents.mockReturnValue({ ...feed, events: [first, { ...next, liveEnabled: false }] });
+    rerender(<EventList uiVariant="v2" />);
+    expect(screen.queryByRole('complementary', { name: 'Next live event' })).not.toBeInTheDocument();
+    expect(within(screen.getByRole('region', { name: 'Pre-match' })).getAllByRole('article')).toHaveLength(2);
+  });
+
   it.each(['v1', 'v2', 'v3'])(
     'shows the earliest scheduled live event when no match is live in %s',
     (uiVariant) => {

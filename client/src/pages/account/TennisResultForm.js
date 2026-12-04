@@ -156,12 +156,12 @@ export default function TennisResultForm({ event, createRequestId, disabled }) {
             </>}
           </>}
         </div>)}
+        {error && revision === null ? <button className={button} type="button" disabled={disabled || busy} onClick={loadScore}>Reload score</button>
+          : <button className={`${button} backoffice-action--primary`} type="submit"
+            disabled={disabled || busy || !canSave}>
+            {busy ? 'Saving...' : attempt.current ? 'Retry save' : 'Save final result'}
+          </button>}
       </div>
-      {error && revision === null ? <button className={button} type="button" disabled={disabled || busy} onClick={loadScore}>Reload score</button>
-        : <button className={`${button} backoffice-action--primary mt-2`} type="submit"
-          disabled={disabled || busy || !canSave}>
-          {busy ? 'Saving...' : attempt.current ? 'Retry save' : 'Save final result'}
-        </button>}
     </form>}
   </section>;
 }

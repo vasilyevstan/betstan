@@ -1844,6 +1844,23 @@ body {
   border-bottom: 1px solid var(--border-subtle);
 }
 
+.backoffice-header__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  max-width: 100%;
+}
+
+.backoffice-header__actions > a {
+  flex: 1 1 auto;
+}
+
+@container (max-width: 26rem) {
+  .backoffice-header__actions > a {
+    flex-basis: 5.5rem;
+  }
+}
+
 .backoffice-header p,
 .backoffice-empty,
 .backoffice-help,
@@ -2075,12 +2092,22 @@ body {
 }
 
 .backoffice-tennis-sets {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 5.5rem), 1fr));
-  align-items: start;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
   gap: 0.5rem;
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
+}
+
+.backoffice-tennis-sets > .backoffice-field {
+  flex: 1 1 5.5rem;
+  gap: 0.5rem;
+}
+
+.backoffice-tennis-sets > .backoffice-action {
+  flex: 1 1 9rem;
+  align-self: flex-end;
 }
 
 @container (min-width: 42rem) {
@@ -3215,6 +3242,15 @@ body {
   padding-inline-start: 1.2rem;
 }
 
+.event-tennis-scoreboard th[scope='row'] {
+  overflow-wrap: anywhere;
+}
+
+.event-tennis-scoreboard :is(th, td):not(:first-child) {
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
 .event-card__live-overview,
 .event-card__prematch-body {
   display: grid;
@@ -3411,6 +3447,7 @@ body {
 
 .event-card--active-live .event-card__live-body {
   gap: 0.75rem;
+  align-content: start;
 }
 
 .event-market-card {
@@ -3498,6 +3535,19 @@ body {
 
 .event-market-buttons--score {
   grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.event-market-buttons--score > :only-child {
+  grid-column: 1 / -1;
+}
+
+.event-market-buttons--score:has(> :nth-child(3):last-child) {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.event-market-buttons--score > button {
+  flex: 1 1 4.5rem;
 }
 
 .event-market-button {
@@ -4109,7 +4159,7 @@ body {
     flex-direction: column;
   }
 
-  .event-card--countdown .event-card__live-head > :first-child {
+  .event-card__live-head > :first-child {
     flex-basis: auto;
   }
 

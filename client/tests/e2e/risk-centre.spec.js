@@ -189,6 +189,30 @@ for (const width of [390, 1440]) {
   });
 }
 
+test('policy revision aligns with its actions and wraps below them when space runs out', async ({ page }, testInfo) => {
+  await installRiskApi(page, { eventRisk: true });
+  for (const [path, refresh] of [['risk-centre', 'Refresh rules'], ['events/analysis', 'Refresh policy']]) {
+    await page.goto(`/backoffice/${path}`);
+    const header = page.locator('header').filter({ has: page.getByRole('button', { name: refresh }) });
+    const action = header.getByRole('button', { name: refresh });
+    const revision = header.getByText(/^Active revision/);
+    await expect(revision).toBeVisible();
+    for (const width of [1440, 768, 320]) {
+      await page.setViewportSize({ width, height: 900 });
+      const [button, text] = await Promise.all([action.boundingBox(), revision.boundingBox()]);
+      if (width === 320) {
+        expect(text.y).toBeGreaterThanOrEqual(button.y + button.height);
+        expect(Math.abs(text.x - button.x)).toBeLessThanOrEqual(1);
+      } else {
+        expect(Math.abs(text.y + text.height / 2 - button.y - button.height / 2), `${path} at ${width}px`)
+          .toBeLessThanOrEqual(1);
+      }
+      expect(text.x + text.width).toBeLessThanOrEqual(width);
+      if (width !== 768) await header.screenshot({ path: testInfo.outputPath(`${refresh}-${width}.png`) });
+    }
+  }
+});
+
 for (const theme of ['light', 'dark']) {
   for (const viewport of [{ width: 1600, height: 1000 }, { width: 390, height: 844 }]) {
     test(`Backoffice event stress, choice switches and pagination in ${theme} at ${viewport.width}px`, async ({ page }, testInfo) => {
@@ -329,11 +353,13 @@ for (const theme of ['light', 'dark']) {
         expect(await tennis.evaluate(node => node.getBoundingClientRect().top
           - node.previousElementSibling.getBoundingClientRect().bottom)).toBeGreaterThanOrEqual(12);
       }
-      const groupBox = await pre.boundingBox();
-      const liveBox = await live.boundingBox();
-      const gap = viewport.width < 760 ? liveBox.y - (groupBox.y + groupBox.height)
-        : liveBox.x - (groupBox.x + groupBox.width);
-      expect(gap).toBeGreaterThanOrEqual(0);
+      for (const width of viewport.width === 1600 ? [1024, 1600] : [viewport.width]) {
+        await page.setViewportSize({ ...viewport, width });
+        const [groupBox, liveBox] = await Promise.all([pre.boundingBox(), live.boundingBox()]);
+        const gap = width < 1200 ? liveBox.y - (groupBox.y + groupBox.height)
+          : liveBox.x - (groupBox.x + groupBox.width);
+        expect(gap, `market panels at ${width}px`).toBeGreaterThanOrEqual(0);
+      }
       const bounds = await markets.locator('button').evaluateAll(nodes => nodes.map(node => {
         const box = node.getBoundingClientRect();
         return box.width >= 43.5 && box.height >= 43.5 && box.right <= window.innerWidth + 1;

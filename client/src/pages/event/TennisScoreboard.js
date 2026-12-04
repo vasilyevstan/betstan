@@ -10,7 +10,7 @@ export default function TennisScoreboard({ event }) {
   const score = event.live?.tennisScore;
   if (!Array.isArray(score?.sets)) return <p className="text-secondary">Tennis score unavailable</p>;
   const finished = event.live.phase === 'FULL_TIME';
-  return <table className="table table-sm mb-0 align-middle">
+  return <table className="table table-sm mb-0 align-middle event-tennis-scoreboard">
     <caption className="visually-hidden">{finished ? 'Final tennis score' : 'Live tennis score'} for {event.name}</caption>
     <thead><tr>
       <th scope="col">Player</th>
