@@ -318,7 +318,7 @@ const LiveEventCard = ({ event, marketVisibility, onSelectionPlaced, selectedSel
         <div className="d-flex justify-content-between align-items-center gap-2 mb-2">
           <h4 className="event-card__section-title">Current markets</h4>
           <small className="text-secondary">{tennis && !liveMarkets.length && event.live?.bettingStatus === 'SUSPENDED'
-            ? 'Prices paused' : `${liveMarkets.length} markets`}</small>
+            ? 'Prices paused' : `${liveMarkets.length} market${liveMarkets.length === 1 ? '' : 's'}`}</small>
         </div>
         {liveMarkets.length === 0 ? (
           tennis && event.live?.bettingStatus === 'SUSPENDED'

@@ -1781,6 +1781,7 @@ test('paired live cards contain long tennis names and group only the remaining s
     await feed.openAll();
     const card = page.getByRole('article', { name, exact: true });
     const table = card.getByRole('table', { name: `Live tennis score for ${name}` });
+    await expect(card.getByText('1 market', { exact: true })).toBeVisible();
     await expect(table.getByRole('rowheader', { name: `${home} Serving` })).toBeVisible();
     const [frame, score, peer] = await Promise.all([card.boundingBox(), table.boundingBox(),
       page.getByRole('article', { name: football.name, exact: true }).boundingBox()]);
