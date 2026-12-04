@@ -2074,6 +2074,15 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.backoffice-tennis-sets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 5.5rem), 1fr));
+  align-items: start;
+  gap: 0.5rem;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
 @container (min-width: 42rem) {
   .backoffice-create__form > .btn {
     justify-self: end;

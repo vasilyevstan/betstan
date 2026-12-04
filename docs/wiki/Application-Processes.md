@@ -252,9 +252,14 @@ count. **Deuce** grades the first 40–40 in the specified ordinary game; there
 is no deuce market in a tiebreak. An unresolved occurrence that never takes
 place is void, not a losing pick.
 
-To enter a tennis result, review the confirmed score and submit completed sets,
-including tiebreak points for a 7–6 set. The form shows pending, accepted,
-stale or rejected separately from the recorded final. Gamecenter cannot accept
+Simulated tennis matches record their own results. For a manual finish, choose
+each set score on the Backoffice card and select **Save final result**.
+The card loads confirmed sets as you start editing and keeps them read-only.
+If a recorded set differs from your draft, re-enter the remaining sets.
+Set three appears only after split sets. For 7–6 or 6–7, enter the losing
+player's tiebreak points; the winner's points follow from the win-by-two rule.
+The form shows pending, accepted, stale or rejected separately from the
+recorded final. Gamecenter cannot accept
 a result before the start or one that contradicts confirmed play. With a
 manual finish, markets grade on what the final and confirmed play establish;
 unproved point, game or opening-game outcomes are void. My Bets keeps the

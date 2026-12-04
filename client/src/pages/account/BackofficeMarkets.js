@@ -701,14 +701,10 @@ const DesignerWorkspace = ({ sport, onSport }) => {
   const banner = loadError ? { tone: 'danger', text: library ? `Couldn't refresh templates. ${loadError}` : `Couldn't load templates. ${loadError}` }
     : library && !library.enabled ? { tone: 'warning', text: 'Market authoring is off. You can view templates but not change them.' } : null;
   return <section className="markets-page backoffice-markets" aria-labelledby="market-designer-title">
-    <nav className="market-breadcrumb" aria-label="Breadcrumb">
-      <ol>
-        <li><a href={`/backoffice${window.location.search}`}>Backoffice</a></li>
-        <li aria-current="page">Market designer</li>
-      </ol>
-    </nav>
-    <header className="market-page-heading">
+    <header className="backoffice-header market-page-heading">
       <h1 className="h3" id="market-designer-title">Market designer</h1>
+      <a className="btn backoffice-control backoffice-action backoffice-header__action"
+        href={`/backoffice${window.location.search}`}>Back to Backoffice</a>
     </header>
     {banner ? <div className={`market-notice market-notice--${banner.tone}`} role={banner.tone === 'danger' ? 'alert' : 'status'}>
       <p>{banner.text}</p>

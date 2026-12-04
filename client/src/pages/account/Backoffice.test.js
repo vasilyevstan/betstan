@@ -96,32 +96,128 @@ describe('public Backoffice access', () => {
       expect.objectContaining({ sport: 'TENNIS', home: 'Quinn', away: 'Rowan', requestId: expect.any(String) })));
   });
 
-  it('submits ordered sets against the reviewed tennis revision; pending and stale requests never appear as final', async () => {
+  it('loads the edited tennis match without a review click and keeps recorded sets locked after a stale request', async () => {
     const court = { ...event, sport: 'TENNIS' };
+    const first = { homeGames: 4, awayGames: 6 };
+    const second = { homeGames: 7, awayGames: 6, tiebreak: { homePoints: 7, awayPoints: 5 } };
     axios.get.mockResolvedValueOnce({ data: [court] })
-      .mockResolvedValueOnce({ data: { event: { ...court, resultRevision: 16, completedSets: [{ homeGames: 4, awayGames: 6 }] } } });
+      .mockResolvedValueOnce({ data: { event: { ...court, resultRevision: 16, completedSets: [first] } } });
     axios.post.mockImplementation(async (_url, data) => ({ status: 202, data: { resultRequest: { ...data, disposition: 'PENDING' } } }));
     renderBackoffice();
-    fireEvent.click(await screen.findByRole('button', { name: 'Review and enter result' }));
-    const input = await screen.findByLabelText('Final sets · Home first');
-    expect(input).toHaveValue('4-6');
-    expect(screen.queryByLabelText('Home score')).not.toBeInTheDocument();
-    fireEvent.change(input, { target: { value: '4-6, 7-6, 6-3' } });
-    fireEvent.click(screen.getByText('Submit result request'));
-    expect(await screen.findByRole('alert')).toHaveTextContent('tiebreak points');
-    expect(axios.post).not.toHaveBeenCalled();
-    fireEvent.change(input, { target: { value: '4-6, 7-6 (7-5), 6-3' } });
-    fireEvent.click(screen.getByText('Submit result request'));
+    const set2 = await screen.findByRole('combobox', { name: 'Set 2' });
+    expect(axios.get.mock.calls).toEqual([['/api/backoffice']]);
+    fireEvent.focus(set2);
+    expect(await screen.findByLabelText('Set 1 (recorded)')).toHaveTextContent('4-6');
+    expect(screen.queryByRole('combobox', { name: 'Set 1' })).toBeNull();
+    expect(screen.queryByLabelText('Set 3')).toBeNull();
+    fireEvent.change(set2, { target: { value: '7-6' } });
+    fireEvent.change(screen.getByLabelText('Set 3'), { target: { value: '6-3' } });
+    const save = screen.getByRole('button', { name: 'Save final result' });
+    expect(save).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Away’s tiebreak points for set 2'), { target: { value: '5' } });
+    fireEvent.click(save);
     expect(await screen.findByText('Waiting for Gamecenter.')).toBeVisible();
     const [url, payload] = axios.post.mock.calls[0];
     expect(url).toBe('/api/backoffice/result');
     expect(payload).toEqual({ sport: 'TENNIS', eventId: court.eventId, requestId: expect.any(String), expectedRevision: 16,
-      sets: [{ homeGames: 4, awayGames: 6 }, { homeGames: 7, awayGames: 6, tiebreak: { homePoints: 7, awayPoints: 5 } }, { homeGames: 6, awayGames: 3 }] });
-    axios.get.mockResolvedValueOnce({ data: { resultRequest: { ...payload, disposition: 'STALE' } } });
-    fireEvent.click(screen.getByRole('button', { name: 'Check result request' }));
+      sets: [first, second, { homeGames: 6, awayGames: 3 }] });
+    axios.get.mockResolvedValueOnce({ data: { resultRequest: { ...payload, disposition: 'STALE' } } })
+      .mockResolvedValueOnce({ data: { event: { ...court, resultRevision: 17, completedSets: [first, second] } } });
+    fireEvent.click(screen.getByRole('button', { name: 'Check status' }));
     expect(await screen.findByText(/The match advanced/)).toBeVisible();
     expect(within(screen.getByRole('article', { name: court.name })).getByText('Not recorded')).toBeVisible();
-    expect(screen.getByRole('button', { name: 'Review and enter result' })).toBeVisible();
+    expect(await screen.findByLabelText('Set 2 (recorded)')).toHaveTextContent('7-6 (7-5)');
+    expect(axios.post).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Save final result' }));
+    await waitFor(() => expect(axios.post).toHaveBeenCalledTimes(2));
+    expect(axios.post.mock.calls[1][1]).toMatchObject({ expectedRevision: 17, sets: payload.sets });
+    expect(axios.post.mock.calls[1][1].requestId).not.toBe(payload.requestId);
+  });
+
+  it('drops an unneeded deciding set and retries an uncertain straight-sets save with the identical request', async () => {
+    const court = { ...event, sport: 'TENNIS' };
+    axios.get.mockResolvedValueOnce({ data: [court] })
+      .mockResolvedValueOnce({ data: { event: { ...court, resultRevision: 0, completedSets: [] } } });
+    axios.post.mockRejectedValueOnce(new Error('Connection interrupted'))
+      .mockImplementationOnce(async (_url, data) => ({ data: { resultRequest: { ...data, disposition: 'ACCEPTED' } } }));
+    renderBackoffice();
+    fireEvent.change(await screen.findByLabelText('Set 1'), { target: { value: '0-6' } });
+    fireEvent.change(screen.getByLabelText('Set 2'), { target: { value: '6-1' } });
+    fireEvent.change(screen.getByLabelText('Set 3'), { target: { value: '6-3' } });
+    fireEvent.change(screen.getByLabelText('Set 2'), { target: { value: '6-7' } });
+    expect(screen.queryByLabelText('Set 3')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Home’s tiebreak points for set 2'), { target: { value: '8' } });
+    const save = screen.getByRole('button', { name: 'Save final result' });
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.click(save);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Connection interrupted');
+    expect(screen.getByLabelText('Set 1')).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry save' }));
+    expect(await screen.findByText('Gamecenter accepted this score.')).toBeVisible();
+    expect(axios.post.mock.calls[0]).toEqual(axios.post.mock.calls[1]);
+    expect(axios.post.mock.calls[0][1].sets).toEqual([{ homeGames: 0, awayGames: 6 },
+      { homeGames: 6, awayGames: 7, tiebreak: { homePoints: 8, awayPoints: 10 } }]);
+  });
+
+  it('does not save against a missing or wrong tennis snapshot and keeps the entered scores on reload', async () => {
+    const court = { ...event, sport: 'TENNIS' };
+    axios.get.mockResolvedValueOnce({ data: [court] })
+      .mockResolvedValueOnce({ data: { event: { ...court, eventId: 'other', resultRevision: 8, completedSets: [] } } })
+      .mockResolvedValueOnce({ data: { event: { ...court, resultRevision: 9, completedSets: [] } } });
+    renderBackoffice();
+    fireEvent.change(await screen.findByLabelText('Set 1'), { target: { value: '6-1' } });
+    fireEvent.change(screen.getByLabelText('Set 2'), { target: { value: '6-2' } });
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load the current score');
+    expect(axios.post).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Reload score' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save final result' })).toBeEnabled());
+    expect(screen.getByLabelText('Set 1')).toHaveValue('6-1');
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  it('requires fresh input when a delayed recorded set would reverse the drafted match winner', async () => {
+    const court = { ...event, sport: 'TENNIS' };
+    const read = deferred();
+    axios.get.mockResolvedValueOnce({ data: [court] }).mockReturnValueOnce(read.promise);
+    renderBackoffice();
+    fireEvent.change(await screen.findByLabelText('Set 1'), { target: { value: '6-4' } });
+    fireEvent.change(screen.getByLabelText('Set 2'), { target: { value: '4-6' } });
+    fireEvent.change(screen.getByLabelText('Set 3'), { target: { value: '6-2' } });
+    const save = screen.getByRole('button', { name: 'Save final result' });
+    expect(save).toBeDisabled();
+    await act(async () => read.resolve({ data: { event: { ...court, resultRevision: 7, completedSets: [{ homeGames: 4, awayGames: 6 }] } } }));
+    expect(screen.getByLabelText('Set 1 (recorded)')).toHaveTextContent('4-6');
+    expect(screen.getByLabelText('Set 2')).toHaveValue('');
+    expect(screen.queryByLabelText('Set 3')).toBeNull();
+    expect(save).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Set 2'), { target: { value: '6-4' } });
+    expect(screen.getByLabelText('Set 3')).toHaveValue('');
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  it('keeps confirmed sets locked after a conflict and refuses a regressing or illegal scoreboard on reload', async () => {
+    const court = { ...event, sport: 'TENNIS' };
+    const first = { homeGames: 7, awayGames: 6, tiebreak: { homePoints: 7, awayPoints: 4 } };
+    const snapshot = (resultRevision, completedSets) => ({ data: { event: { ...court, resultRevision, completedSets } } });
+    axios.get.mockResolvedValueOnce({ data: [court] }).mockResolvedValueOnce(snapshot(5, [first]))
+      .mockResolvedValueOnce(snapshot(4, [])).mockResolvedValueOnce(snapshot(6, [first, { homeGames: 3, awayGames: 4 }]))
+      .mockResolvedValueOnce(snapshot(7, [first]));
+    axios.post.mockRejectedValueOnce({ response: { status: 409, data: { message: 'Fixture changed.' } } });
+    renderBackoffice();
+    fireEvent.focus(await screen.findByLabelText('Set 2'));
+    await screen.findByLabelText('Set 1 (recorded)');
+    fireEvent.change(screen.getByLabelText('Set 2'), { target: { value: '6-1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save final result' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Fixture changed.');
+    for (let i = 0; i < 3; i++) {
+      expect(screen.queryByRole('combobox', { name: 'Set 1' })).toBeNull();
+      expect(screen.getByLabelText('Set 1 (recorded)')).toHaveTextContent('7-6 (7-4)');
+      fireEvent.click(await screen.findByRole('button', { name: 'Reload score' }));
+      if (i < 2) await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Could not load the current score'));
+    }
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save final result' })).toBeEnabled());
+    expect(screen.getByLabelText('Set 2')).toHaveValue('6-1');
+    expect(axios.post).toHaveBeenCalledTimes(1);
   });
 
   it.each([
