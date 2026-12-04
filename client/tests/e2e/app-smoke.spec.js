@@ -73,6 +73,10 @@ test('approved blue header and compact Backoffice controls retain representative
       await expect(page.getByLabel('Event mode', { exact: true })).toHaveValue('live');
       await expect(page.getByLabel('Cash back', { exact: true })).toHaveValue('on');
       await expect(page.getByRole('button', { name: /Allow cash back/ }).first()).toBeVisible();
+      const tools = await page.locator('.backoffice-header a').evaluateAll(links =>
+        links.map(link => link.getBoundingClientRect().top));
+      expect(tools).toHaveLength(3);
+      expect(Math.max(...tools) - Math.min(...tools), `Backoffice destinations at ${viewport.width}px`).toBeLessThanOrEqual(1);
       const header = page.getByRole('navigation', { name: 'Primary navigation' });
       await expect(header.getByRole('group', { name: 'Layout' })).toHaveCount(0);
       const toggle = header.getByRole('button', { name: 'Toggle navigation' });

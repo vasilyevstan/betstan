@@ -171,7 +171,7 @@ const LiveMarketCard = ({ event, market, onSelectionPlaced, selectedSelectionKey
   const isSelectable = isLiveMarketSelectable(event, market);
   const quoteValidLabel = formatQuoteValidity(market?.quoteValidUntil);
   const marketAvailability = getMarketAvailabilityLabel(event, market);
-  const isLegacyScoreMarket = market?.marketType === 'SECOND_HALF_SCORE';
+  const isScoreMarket = market?.marketType === 'SECOND_HALF_SCORE' || market?.marketType === 'TENNIS_CORRECT_SET_SCORE';
   const [placementError, setPlacementError] = useState('');
   const placementAttemptSequence = useRef(0);
 
@@ -214,7 +214,7 @@ const LiveMarketCard = ({ event, market, onSelectionPlaced, selectedSelectionKey
         </div>
         <span className={`event-market-status event-market-status--${isSelectable ? 'open' : 'inactive'}`}>{marketAvailability}</span>
       </div>
-      <div className={`event-market-buttons${isLegacyScoreMarket ? ' event-market-buttons--score' : ''}`}>
+      <div className={`event-market-buttons${isScoreMarket ? ' event-market-buttons--score' : ''}`}>
         {(market.selections ?? []).map((selection) => {
           const selectionKey = getLiveSelectionKey({
             eventId: event.eventId,
@@ -318,7 +318,7 @@ const LiveEventCard = ({ event, marketVisibility, onSelectionPlaced, selectedSel
         <div className="d-flex justify-content-between align-items-center gap-2 mb-2">
           <h4 className="event-card__section-title">Current markets</h4>
           <small className="text-secondary">{tennis && !liveMarkets.length && event.live?.bettingStatus === 'SUSPENDED'
-            ? 'Prices paused' : `${liveMarkets.length} markets`}</small>
+            ? 'Prices paused' : `${liveMarkets.length} market${liveMarkets.length === 1 ? '' : 's'}`}</small>
         </div>
         {liveMarkets.length === 0 ? (
           tennis && event.live?.bettingStatus === 'SUSPENDED'
@@ -647,7 +647,8 @@ const HandleEventList = ({
   // alongside it -- otherwise the truly-next event is both counting down above and mislabeled below.
   const nextLiveEvent = upperLiveEvents.length === 0
     ? preMatchEvents.find((event) => (
-      event.status !== 'RESULTED'
+      event.liveEnabled !== false
+      && event.status !== 'RESULTED'
       && event.live?.phase !== 'FULL_TIME'
     ))
     : null;

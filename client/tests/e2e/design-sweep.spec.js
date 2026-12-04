@@ -8,7 +8,7 @@ const viewports = { desktop: { width: 1440, height: 900 }, phone: { width: 390, 
 
 for (const [name, viewport] of Object.entries(viewports)) {
   for (const theme of ['dark', 'light']) {
-    test(`design sweep ${name} ${theme}`, async ({ page }) => {
+    test(`design sweep ${name} ${theme}`, async ({ page }, testInfo) => {
       test.setTimeout(120 * 1000);
       await page.setViewportSize(viewport);
       await installAppApiMocks(page, createLiveBettingMockState());
@@ -48,6 +48,7 @@ for (const [name, viewport] of Object.entries(viewports)) {
         expect(evidence.brandUnderline, `${where} wordmark underline`).toBe(false);
         expect(evidence.stretchedBadges, `${where} stretched slip badges`).toBe(0);
         expect(evidence.hourlyArrangements.length, `${where} uniform hourly chips`).toBeLessThanOrEqual(1);
+        await page.screenshot({ path: testInfo.outputPath(`${route.slice(1) || 'events'}.png`) });
       }
     });
   }
