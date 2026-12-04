@@ -213,6 +213,66 @@ test('policy revision aligns with its actions and wraps below them when space ru
   }
 });
 
+test('opening History reveals a keyboard-accessible revision timeline without a second click', async ({ page }, testInfo) => {
+  await installRiskApi(page);
+  const stake = createPolicy().rules[0];
+  const market = { id: 'market:PRE_MATCH:CS', type: 'DENY', enabled: true, parameters: {}, scope: { marketTypes: ['PRE_MATCH:CS'] } };
+  const revision = (number, rules) => ({ revision: number, defaultsVersion: 1, occurredAt: `2026-11-14T0${number}:15:00.000Z`, rules });
+  let reads = 0;
+  await page.route('**/api/backoffice/risk-centre/history', route => {
+    reads++;
+    return route.fulfill({ json: { items: [
+      revision(4, [{ ...stake, parameters: { limit: 5000 }, scope: { eventIds: ['long-event-identifier-'.repeat(4)] } }, market]),
+      revision(3, [stake]), revision(2, [stake, market]),
+    ] } });
+  });
+  for (const [width, theme] of [[1440, 'light'], [320, 'dark']]) {
+    const before = reads;
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(`/backoffice/risk-centre?theme=${theme}`);
+    const tab = page.getByRole('tab', { name: 'History', exact: true });
+    await expect(tab).toBeVisible();
+    expect(reads).toBe(before);
+    if (width === 320) await page.evaluate(() => { document.documentElement.style.fontSize = '125%'; });
+    await tab.click();
+    const timeline = page.getByRole('list', { name: 'Recent policy revisions' });
+    const newest = timeline.locator('summary').first();
+    await expect(newest).toContainText('Revision 4');
+    await expect(newest).toContainText('1 added');
+    await expect(newest).toContainText('1 edited');
+    await expect(timeline.locator('summary').filter({ hasText: 'Revision 3' })).toContainText('Market block removed: Correct Score');
+    const changes = timeline.getByRole('list', { name: 'Rule changes' }).first();
+    await expect(changes).toContainText('Market Correct Score turned off for all events');
+    await expect(changes).toContainText('After: 50 Stanbucks');
+    const [beforeValue, afterValue] = await changes.locator('dd').first().locator('.risk-history__value')
+      .evaluateAll(values => values.map(value => value.getBoundingClientRect().toJSON()));
+    if (width === 320) {
+      expect(afterValue.y).toBeGreaterThanOrEqual(beforeValue.bottom);
+      expect(afterValue.x).toBe(beforeValue.x);
+      expect(await changes.locator('.risk-history__value small').evaluateAll(labels => labels.every(label =>
+        label.getBoundingClientRect().height <= parseFloat(getComputedStyle(label).lineHeight) + 1))).toBe(true);
+    } else {
+      expect(afterValue.x).toBeGreaterThan(beforeValue.right);
+    }
+    await newest.focus();
+    await newest.press('Space');
+    await expect(changes).toBeHidden();
+    await newest.press('Enter');
+    await expect(changes).toBeVisible();
+    await expect(newest).toBeFocused();
+    expect(reads).toBe(before + 1);
+    expect(await timeline.evaluate(el => {
+      const bounds = el.getBoundingClientRect();
+      return [...el.querySelectorAll('summary, dd')].filter(n => n.getClientRects().length).every(n => {
+        const r = n.getBoundingClientRect();
+        return r.left >= bounds.left - 1 && r.right <= bounds.right + 1 && n.scrollWidth <= n.clientWidth + 1
+          && (n.tagName !== 'SUMMARY' || r.height >= 44);
+      }) && document.documentElement.scrollWidth <= innerWidth + 1;
+    })).toBe(true);
+    await timeline.screenshot({ path: testInfo.outputPath(`history-${theme}-${width}.png`) });
+  }
+});
+
 for (const theme of ['light', 'dark']) {
   for (const viewport of [{ width: 1600, height: 1000 }, { width: 390, height: 844 }]) {
     test(`Backoffice event stress, choice switches and pagination in ${theme} at ${viewport.width}px`, async ({ page }, testInfo) => {

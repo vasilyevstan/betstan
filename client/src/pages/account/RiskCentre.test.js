@@ -766,6 +766,7 @@ describe('sections, history and all-events switches', () => {
   });
 
   it('keeps keyboard navigation, rule input and its original revision across workspaces', async () => {
+    routes({ [`${API}/history`]: { items: [] } });
     mount(); await selectRule(); editLimit('2100');
     const tabs = screen.getAllByRole('tab');
     expect(tabs.map(tab => tab.textContent)).toEqual(['Rules', 'Markets', 'Accounts & cash back', 'History']);
@@ -779,10 +780,11 @@ describe('sections, history and all-events switches', () => {
     await waitFor(() => expect(screen.getByText(/Live betting paused.*Revision 2 saved/).closest('[role="status"]')).toHaveFocus());
     tabs[1].focus();
     expect(tabs[1]).toHaveFocus();
+    expect(axios.get.mock.calls.some(([url]) => url === `${API}/history`)).toBe(false);
     fireEvent.keyDown(tabs[1], { key: 'End' });
     expect(tabs[3]).toHaveFocus();
-    expect(screen.getByRole('button', { name: 'Load recent revisions' })).toBeVisible();
-    expect(axios.get.mock.calls.some(([url]) => url === `${API}/history`)).toBe(false);
+    expect(await screen.findByText('No revisions recorded yet.')).toBeVisible();
+    expect(axios.get.mock.calls.filter(([url]) => url === `${API}/history`)).toHaveLength(1);
     fireEvent.keyDown(tabs[3], { key: 'Home' });
     expect(tabs[0]).toHaveFocus();
     expect(screen.getByLabelText('Limit (Stanbucks)')).toHaveValue(21);
@@ -981,23 +983,57 @@ describe('sections, history and all-events switches', () => {
     expect(screen.getByRole('note', { name: 'Other rules that also apply' })).toHaveTextContent('the stricter limit wins');
   });
 
-  it('expands each revision to show exactly what changed', async () => {
+  it('opens the newest revision, categorizes actual changes and never compares across a gap', async () => {
     const at = '2026-11-14T21:00:00.000Z';
     const revision = (number, rules) => ({ revision: number, defaultsVersion: 1, occurredAt: at, rules });
     routes({ [`${API}/history`]: { items: [
-      revision(3, [{ ...rule, enabled: true, parameters: { limit: 5000 } },
+      revision(2, [rule]),
+      revision(5, [{ ...rule, enabled: true, parameters: { limit: 5000 } },
         { id: 'rule:live', type: 'MAX_STAKE', enabled: false, scope: { betKind: 'LIVE' }, parameters: { limit: 100 } }]),
-      revision(2, [{ ...rule, enabled: true }]),
+      revision(1, [rule]), revision(4, [rule, deny('betting:all', {})]),
     ] } });
     mount(); await openTab('History');
-    fireEvent.click(await screen.findByRole('button', { name: 'Load recent revisions' }));
-    const latest = (await screen.findByText('Revision 3')).closest('details');
-    expect(latest.querySelector('summary')).toHaveTextContent(/^Revision 3 · .*2026.* · 2 changes$/);
-    expect(latest.querySelector('summary')).toHaveTextContent('· 2 changes');
-    expect(latest).toHaveTextContent('Maximum stake (All events): 100 Stanbucks → 50 Stanbucks');
-    expect(latest).toHaveTextContent('Added Maximum stake (Live): Off · 1 Stanbucks');
-    expect(latest).toHaveTextContent('All 2 rules in this revision');
-    expect(screen.getByText('Revision 2').closest('summary')).toHaveTextContent('Changes not loaded');
+    const list = await screen.findByRole('list', { name: 'Recent policy revisions' });
+    const latest = within(list).getByText('Revision 5').closest('details');
+    expect(list.firstElementChild).toContainElement(latest);
+    expect(latest).toHaveAttribute('open');
+    for (const kind of ['1 added', '1 edited', '1 removed']) expect(latest.querySelector('summary')).toHaveTextContent(kind);
+    const changes = within(latest).getByRole('list', { name: 'Rule changes' });
+    expect(within(changes).getByText('Value').parentElement).toHaveTextContent(/Before: 100 Stanbucks.*After: 50 Stanbucks/);
+    expect(within(changes).getByText('Status').parentElement).toHaveTextContent(/Before: Off.*After: On/);
+    expect(within(changes).getByText('Maximum stake (Live)').parentElement).toHaveTextContent('Off · 1 Stanbucks');
+    expect(changes).toHaveTextContent('All-events betting block removed');
+    expect(within(latest).getByText('Full policy (2 rules)').closest('details')).not.toHaveAttribute('open');
+    expect(within(list).getByText('Revision 4').closest('summary')).toHaveTextContent('Previous revision unavailable');
+    expect(within(list).getByText('Revision 2').closest('summary')).toHaveTextContent('No rule changes');
+    expect(within(list).getByText('Revision 1').closest('summary')).toHaveTextContent('Factory defaults');
+    expect(axios.request).not.toHaveBeenCalled();
+  });
+
+  it('offers retry only after a failed history read and distinguishes an empty successful response', async () => {
+    const read = jest.fn().mockRejectedValueOnce(new Error('Unavailable')).mockResolvedValueOnce({ data: { items: [] } });
+    axios.get.mockImplementation(url => url === `${API}/history` ? read() : Promise.resolve({ data: snapshot() }));
+    mount(); await openTab('History');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Revision history could not be loaded');
+    expect(screen.queryByText('No revisions recorded yet.')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry history' }));
+    expect(await screen.findByText('No revisions recorded yet.')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Retry history' })).not.toBeInTheDocument();
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores a delayed history response after leaving and reopening the tab', async () => {
+    let finish;
+    const read = jest.fn().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce({ data: { items: [{ ...snapshot(7), occurredAt: '2026-11-14T21:00:00.000Z' }] } });
+    axios.get.mockImplementation((url, options) => url === `${API}/history` ? read(options.signal) : Promise.resolve({ data: snapshot() }));
+    mount(); await openTab('History');
+    expect(await screen.findByText('Loading recent revisions…')).toBeVisible();
+    await openTab('Rules'); await openTab('History');
+    expect(await screen.findByText('Revision 7')).toBeVisible();
+    await act(async () => finish({ data: { items: [] } }));
+    expect(read.mock.calls[0][0].aborted).toBe(true);
+    expect(screen.getByText('Revision 7')).toBeVisible();
   });
 
   it('turns a custom market off and back on for all events through a block rule', async () => {
@@ -1160,8 +1196,8 @@ describe('sections, history and all-events switches', () => {
 
   it('describes betting switches in revision history', () => {
     const closed = { id: 'betting:all', type: 'DENY', enabled: true, scope: {}, parameters: {} };
-    expect(describeChanges({ rules: [rule] }, { rules: [rule, closed] }, [], new Map())).toEqual(['Betting closed for all events']);
-    expect(describeChanges({ rules: [rule, closed] }, { rules: [rule] }, [], new Map())).toEqual(['All-events betting block removed']);
+    expect(describeChanges({ rules: [rule] }, { rules: [rule, closed] }, [], new Map())).toMatchObject([{ kind: 'Added', title: 'Betting closed for all events' }]);
+    expect(describeChanges({ rules: [rule, closed] }, { rules: [rule] }, [], new Map())).toMatchObject([{ kind: 'Removed', title: 'All-events betting block removed' }]);
   });
 
   it('stops and allows customer sign-in and registration with the expected current value', async () => {
