@@ -174,6 +174,11 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
     await page.goto(`/backoffice?theme=${theme}`);
     await page.getByRole('link', { name: 'Market designer', exact: true }).click();
     await expect(page.getByRole('heading', { level: 1, name: 'Market designer' })).toBeVisible();
+    const back = page.getByRole('link', { name: 'Back to Backoffice', exact: true });
+    await expect(back).toHaveAttribute('href', `/backoffice?theme=${theme}`);
+    expect((await back.boundingBox()).height).toBeGreaterThanOrEqual(44);
+    await expect(back).toHaveCSS('text-decoration-line', 'none');
+    await expect(page.getByRole('navigation', { name: 'Breadcrumb' })).toHaveCount(0);
     await page.getByRole('button', { name: 'New template' }).click();
     await page.getByLabel('Start from').selectOption('totals');
     await expect(page.getByRole('group', { name: 'New template' })).toBeVisible();
