@@ -10,12 +10,13 @@ export default function TennisScoreboard({ event }) {
   const score = event.live?.tennisScore;
   if (!Array.isArray(score?.sets)) return <p className="text-secondary">Tennis score unavailable</p>;
   const finished = event.live.phase === 'FULL_TIME';
-  return <table className="table table-sm mb-0 align-middle">
+  return <table className="table table-sm mb-0 align-middle event-tennis-scoreboard">
     <caption className="visually-hidden">{finished ? 'Final tennis score' : 'Live tennis score'} for {event.name}</caption>
     <thead><tr>
       <th scope="col">Player</th>
       {score.sets.map((_, i) => <th scope="col" key={i}>S{i + 1}</th>)}
-      {!finished && <><th scope="col">Games</th><th scope="col">{score.tiebreak ? 'Tiebreak' : 'Points'}</th></>}
+      {!finished && [['Games', 'G'], score.tiebreak ? ['Tiebreak', 'TB'] : ['Points', 'Pts']].map(([label, short]) =>
+        <th key={label} scope="col" aria-label={label}><span>{label}</span><abbr title={label}>{short}</abbr></th>)}
     </tr></thead>
     <tbody>{['home', 'away'].map((side) => {
       const other = side === 'home' ? 'away' : 'home';

@@ -617,7 +617,9 @@ remaining time.
 
 ### Pre-match products
 
-- Football and tennis cards show their sport beside their match status.
+- Football and tennis cards on the same shelf use the same card width and show
+  their sport beside their match status. **Next live event** skips pre-match-only
+  fixtures; those fixtures stay on the pre-match shelf.
 - Tennis offers two-player markets in two equal columns and correct set score
   in a two-by-two grid. Published Backoffice markets remain available as
   singles; neither sport has a player Bet Builder on its card.
@@ -642,7 +644,12 @@ remaining time.
 ### Live markets
 
 Each market card exposes the name, status, quote metadata, selections, and
-prices. Football renders at most six non-terminal products from its
+prices. Long tennis player names wrap within the scoreboard, keeping the set,
+game and point columns visible. Narrow scoreboards use **G**, **Pts** or **TB**
+for games, points or tiebreak; the column names remain available to screen
+readers. Live correct set score pairs four outcomes,
+fits three on one row when there is room, and shows only scores still offered.
+Football renders at most six non-terminal products from its
 authoritative rotation. Tennis shows its live market types during the
 first-serve countdown, without actionable odds. Once play starts, the card
 shows every current non-terminal tennis offer (up to eight). Between betting
@@ -722,7 +729,11 @@ request.
 ## Backoffice event controls
 
 The Market designer header pairs its title with a **Back to Backoffice**
-action, preserving the current layout and theme.
+action, preserving the current layout and theme. The Backoffice header groups
+**Market designer**, **Black swan analysis** and **Risk Centre** together, even
+when the group moves below the heading. In Risk Centre and analysis, the policy
+revision is centered beside the refresh action, or starts below the actions on
+a narrow screen.
 
 The `/backoffice` center panel uses full-width event cards within the shared
 Match Desk shell. Anonymous, ordinary, legacy roleless, and administrator
@@ -761,8 +772,10 @@ are no nested panels, dividers or repeated task headings: badges give the
 state and action names give the target. Football **Save final result** requires
 both scores as whole numbers from `0` to `99`. For tennis, choose the score
 of each set directly; there is no separate review step or score notation to
-type. A deciding set and tiebreak points appear only when needed. Once a
-final result is recorded, it remains visible and cannot be changed.
+type. The Save button sits beside the set pickers when there is room; when it
+needs its own row, it fills the score form. A deciding set and tiebreak points
+appear only when needed. Once a final result is recorded, it remains visible
+and cannot be changed.
 
 **Final result: Not recorded / Recorded and locked** and **Visibility: Online / Offline**
 are independent, human-readable states, not inferred live-match phases.
