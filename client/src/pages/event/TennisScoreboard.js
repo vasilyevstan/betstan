@@ -15,7 +15,8 @@ export default function TennisScoreboard({ event }) {
     <thead><tr>
       <th scope="col">Player</th>
       {score.sets.map((_, i) => <th scope="col" key={i}>S{i + 1}</th>)}
-      {!finished && <><th scope="col">Games</th><th scope="col">{score.tiebreak ? 'Tiebreak' : 'Points'}</th></>}
+      {!finished && [['Games', 'G'], score.tiebreak ? ['Tiebreak', 'TB'] : ['Points', 'Pts']].map(([label, short]) =>
+        <th key={label} scope="col" aria-label={label}><span>{label}</span><abbr title={label}>{short}</abbr></th>)}
     </tr></thead>
     <tbody>{['home', 'away'].map((side) => {
       const other = side === 'home' ? 'away' : 'home';

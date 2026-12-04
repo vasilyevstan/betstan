@@ -1772,7 +1772,8 @@ test('paired live cards contain long tennis names and group only the remaining s
     const sets = [{ homeGames: 6, awayGames: 4 }, { homeGames: 6, awayGames: 7, tiebreak: { homePoints: 5, awayPoints: 7 } }].slice(0, completed);
     state.events = [football, { ...football, eventId: 'live-court', sport: 'TENNIS', home, away, name,
       live: { ...football.live, phase: 'TENNIS_PLAY', incidentHistory: [], tennisScore: {
-        sets, homeGames: 1, awayGames: 1, homePoints: 0, awayPoints: 0, tiebreak: false, server: 'HOME',
+        sets, homeGames: width === 320 ? 6 : 1, awayGames: width === 320 ? 6 : 1,
+        homePoints: width === 320 ? 11 : 0, awayPoints: width === 320 ? 10 : 0, tiebreak: width === 320, server: 'HOME',
       }, currentMarkets: [{ ...football.live.currentMarkets[0], marketType: 'TENNIS_CORRECT_SET_SCORE', marketId: 'court-sets',
         selections: labels.map(label => ({ selectionId: label, side: 'NONE', label, odds: 2.45 })) }] } }];
     await page.setViewportSize({ width, height: 900 });
@@ -1801,6 +1802,18 @@ test('paired live cards contain long tennis names and group only the remaining s
     expect(sizes.every(box => box.width >= 44 && box.height >= 44)).toBe(true);
     expect([...new Set(sizes.map(box => box.top))].map(y => sizes.filter(box => box.top === y).length)).toEqual(rows);
     if (width === 390 && completed === 2) await card.screenshot({ path: testInfo.outputPath('live-tennis-decider.png') });
+    if (width === 320) {
+      await page.evaluate(() => { document.documentElement.style.fontSize = '125%'; });
+      const [enlarged, article] = await Promise.all([table.boundingBox(), card.boundingBox()]);
+      expect(enlarged.x + enlarged.width, 'large text at 320px').toBeLessThanOrEqual(article.x + article.width);
+      await expect(table.getByRole('columnheader', { name: 'Tiebreak' }).getByText('TB', { exact: true })).toBeVisible();
+      expect(await table.locator('thead th').evaluateAll(cells => cells.every(cell => {
+        const range = document.createRange();
+        range.selectNodeContents(cell.querySelector('abbr') || cell);
+        return new Set([...range.getClientRects()].map(box => box.top)).size === 1;
+      }))).toBe(true);
+      await table.screenshot({ path: testInfo.outputPath('live-tennis-large-text.png') });
+    }
   }
 });
 

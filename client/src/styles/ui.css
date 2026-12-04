@@ -3242,13 +3242,40 @@ body {
   padding-inline-start: 1.2rem;
 }
 
+.event-card__live-head:has(.event-tennis-scoreboard) {
+  container: tennis-head / inline-size;
+}
+
 .event-tennis-scoreboard th[scope='row'] {
   overflow-wrap: anywhere;
+}
+
+.event-tennis-scoreboard abbr {
+  display: none;
+}
+
+@container tennis-head (max-width: 16rem) {
+  .event-tennis-scoreboard {
+    font-size: 0.875rem;
+  }
+
+  .event-tennis-scoreboard.table-sm > :not(caption) > tr > * {
+    padding-inline: 0.2rem;
+  }
+
+  .event-tennis-scoreboard thead th > span {
+    display: none;
+  }
+
+  .event-tennis-scoreboard abbr {
+    display: inline;
+  }
 }
 
 .event-tennis-scoreboard :is(th, td):not(:first-child) {
   text-align: center;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .event-card__live-overview,

@@ -645,7 +645,9 @@ remaining time.
 
 Each market card exposes the name, status, quote metadata, selections, and
 prices. Long tennis player names wrap within the scoreboard, keeping the set,
-game and point columns visible. Live correct set score pairs four outcomes,
+game and point columns visible. Narrow scoreboards use **G**, **Pts** or **TB**
+for games, points or tiebreak; the column names remain available to screen
+readers. Live correct set score pairs four outcomes,
 fits three on one row when there is room, and shows only scores still offered.
 Football renders at most six non-terminal products from its
 authoritative rotation. Tennis shows its live market types during the
