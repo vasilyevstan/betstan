@@ -194,10 +194,13 @@ rule without a factory counterpart is removed instead. Neither operation
 clears usage, exposure, accounting history or a pending bet's pinned policy.
 Software upgrades do not silently replace existing active defaults.
 
-**Revision history** lists recent revisions newest first. Expanding a
-revision shows what it changed compared with the previous one: rules added or
-removed, turned on or off, changed values (`old → new`) and changed scope. The
-complete rule set of that revision stays available under a nested disclosure.
+Opening **History** reads up to 20 recent policy revisions without changing any
+rules. The timeline runs newest first, with the newest revision expanded. Its
+markers and labels distinguish rules added, edited or removed. Expand a revision
+to compare status, value or scope before and after the edit, or open **Full
+policy** to inspect its complete rule set. If the preceding revision is outside
+the returned history, no change count is inferred. A failed read offers a retry;
+it is never displayed as an empty history.
 
 ## Markets and account switches
 

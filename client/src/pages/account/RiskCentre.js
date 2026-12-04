@@ -184,35 +184,100 @@ export const describeChanges = (before, after, catalogue, templateNames) => {
   after.rules.forEach(rule => {
     const old = previous.get(rule.id);
     const entry = catalogue.find(item => item.type === rule.type);
-    if (!old && rule.id === BETTING_RULE_ID && closesBetting(rule)) {
-      changes.push('Betting closed for all events');
-      return;
-    }
     if (!old) {
-      changes.push(marketSwitch(rule) && rule.enabled
-        ? `Market ${marketNames(rule, templateNames)} turned off for all events`
-        : `Added ${ruleTitle(rule, catalogue, templateNames)}: ${describeRule(rule, catalogue)}`);
+      const effect = rule.id === BETTING_RULE_ID && closesBetting(rule) ? 'Betting closed for all events'
+        : marketSwitch(rule) && rule.enabled ? `Market ${marketNames(rule, templateNames)} turned off for all events` : null;
+      changes.push({ id: rule.id, kind: 'Added', title: effect || ruleTitle(rule, catalogue, templateNames),
+        detail: effect ? null : describeRule(rule, catalogue) });
       return;
     }
-    const parts = [];
-    if (old.enabled !== rule.enabled) parts.push(`turned ${onOff(rule.enabled).toLowerCase()}`);
-    const [oldValue, newValue] = [describeParameters(old.parameters, entry), describeParameters(rule.parameters, entry)];
-    if (oldValue !== newValue) parts.push(`${oldValue} → ${newValue}`);
-    const [oldScope, newScope] = [scopeSummary(old.scope, templateNames), scopeSummary(rule.scope, templateNames)];
-    if (oldScope !== newScope) parts.push(`applies to ${oldScope} → ${newScope}`);
-    if (parts.length) changes.push(`${ruleTitle(old, catalogue, templateNames)}: ${parts.join('; ')}`);
+    const fields = [
+      ['Status', onOff(old.enabled), onOff(rule.enabled)],
+      ['Value', describeParameters(old.parameters, catalogue.find(item => item.type === old.type)), describeParameters(rule.parameters, entry)],
+      ['Applies to', scopeSummary(old.scope, templateNames), scopeSummary(rule.scope, templateNames)],
+    ].filter(([, from, to]) => from !== to);
+    if (fields.length) changes.push({ id: rule.id, kind: 'Edited', title: ruleTitle(old, catalogue, templateNames), fields });
   });
   const current = new Set(after.rules.map(rule => rule.id));
-  before.rules.filter(rule => !current.has(rule.id)).forEach(rule => changes.push(
-    rule.id === BETTING_RULE_ID && closesBetting(rule) ? 'All-events betting block removed'
+  before.rules.filter(rule => !current.has(rule.id)).forEach(rule => changes.push({
+    id: rule.id, kind: 'Removed', title: rule.id === BETTING_RULE_ID && closesBetting(rule) ? 'All-events betting block removed'
       : marketSwitch(rule) && rule.enabled ? `Market block removed: ${marketNames(rule, templateNames)}`
-        : `Removed ${ruleTitle(rule, catalogue, templateNames)}`));
+        : ruleTitle(rule, catalogue, templateNames),
+  }));
   return changes;
 };
 const formatTime = value => {
   const parsed = new Date(value);
   return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 };
+const changeMarks = { Added: 'M8 3v10M3 8h10', Edited: 'm3 13 3-1 7-7-2-2-7 7-1 3Z', Removed: 'M3 8h10' };
+const ChangeLabel = ({ kind, count }) => <span className="risk-history__kind">
+  <svg aria-hidden="true" focusable="false" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+    <path d={changeMarks[kind]} />
+  </svg>{count === undefined ? kind : `${count} ${kind.toLowerCase()}`}
+</span>;
+
+function RevisionHistory({ catalogue, templateNames }) {
+  const [result, setResult] = useState({ status: 'loading' });
+  const [attempt, retry] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    const load = async () => {
+      try {
+        const { data } = await axios.get(`${API}/history`, { ...requestOptions, signal: controller.signal });
+        if (controller.signal.aborted) return;
+        if (!Array.isArray(data?.items) || !data.items.every(item => validRevision(item) && typeof item.occurredAt === 'string')
+          || new Set(data.items.map(item => item.revision)).size !== data.items.length) throw new Error('Invalid history');
+        setResult({ status: 'ready', items: [...data.items].sort((a, b) => b.revision - a.revision) });
+      } catch {
+        if (!controller.signal.aborted) setResult({ status: 'error' });
+      }
+    };
+    load();
+    return () => controller.abort();
+  }, [attempt]);
+  return <section className="risk-support" aria-labelledby="risk-history-title">
+    <h2 className="h5" id="risk-history-title">Revision history</h2>
+    <p className="market-help">Anonymous changes are unattributed. No customer records or exposure details are shown.</p>
+    {result.status === 'loading' && <p role="status">Loading recent revisions…</p>}
+    {result.status === 'error' && <>
+      <p role="alert">Revision history could not be loaded.</p>
+      <button type="button" className={action} onClick={() => {
+        setResult({ status: 'loading' }); retry(n => n + 1);
+      }}>Retry history</button>
+    </>}
+    {result.status === 'ready' && (result.items.length === 0 ? <p role="status">No revisions recorded yet.</p>
+      : <ol className="risk-history" aria-label="Recent policy revisions">{result.items.map((item, index) => {
+        const previous = result.items[index + 1];
+        const changes = previous?.revision === item.revision - 1 ? describeChanges(previous, item, catalogue, templateNames) : null;
+        return <li key={item.revision}><details open={index === 0}>
+          <summary className="risk-history__summary"><span className="risk-history__line">
+            <span className="risk-history__when"><strong>Revision {item.revision}</strong>
+              <time dateTime={item.occurredAt}>{formatTime(item.occurredAt)}</time></span>
+            <span className="risk-history__tally">{changes?.length ? Object.keys(changeMarks).map(kind => {
+              const count = changes.filter(change => change.kind === kind).length;
+              return count ? <ChangeLabel key={kind} kind={kind} count={count} /> : null;
+            }) : changes ? 'No rule changes' : item.revision === 1 ? 'Factory defaults' : 'Previous revision unavailable'}</span>
+            {changes?.length === 1 && <span className="risk-history__subject">{changes[0].title}</span>}
+          </span></summary>
+          {changes?.length > 0 && <ul className="risk-history__changes" aria-label="Rule changes">{changes.map(change => <li key={change.id}>
+            <ChangeLabel kind={change.kind} />
+            <div><strong>{change.title}</strong>{change.detail && <p>{change.detail}</p>}
+              {change.fields && <dl className="risk-history__diff">{change.fields.map(([label, from, to]) => <div key={label}>
+                <dt>{label}</dt><dd><span className="risk-history__value"><small>Before: </small><span>{from}</span></span>
+                  <svg aria-hidden="true" focusable="false" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M2 8h11m-5-5 5 5-5 5" /></svg>
+                  <span className="risk-history__value"><small>After: </small><strong>{to}</strong></span></dd>
+              </div>)}</dl>}
+            </div>
+          </li>)}</ul>}
+          {!changes && item.revision !== 1 && <p className="market-help">The previous revision is not in this history, so changes cannot be compared.</p>}
+          <details className="risk-secondary"><summary>Full policy ({item.rules.length} {item.rules.length === 1 ? 'rule' : 'rules'})</summary>
+            <ul>{item.rules.map(rule => <li key={rule.id}>{ruleTitle(rule, catalogue, templateNames)}: {describeRule(rule, catalogue)}</li>)}</ul>
+          </details>
+        </details></li>;
+      })}</ol>)}
+  </section>;
+}
 const templateName = template => template.versions?.[template.versions.length - 1]?.definition?.name || template.templateId;
 const marketRuleId = id => `market:${id}`;
 // Each switch owns one canonical DENY, never a list of catalogue entries.
@@ -404,9 +469,6 @@ export default function RiskCentre({ eventAnalysis = false }) {
   const [busy, setBusy] = useState(false);
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('');
-  const [history, setHistory] = useState(null);
-  const [historyError, setHistoryError] = useState('');
-  const [historyBusy, setHistoryBusy] = useState(false);
   const [cashBack, setCashBack] = useState(null);
   const [cashBackBusy, setCashBackBusy] = useState(false);
   const [templates, setTemplates] = useState(null);
@@ -571,7 +633,6 @@ export default function RiskCentre({ eventAnalysis = false }) {
         : `${pending.label} Revision ${result.revision} saved.`);
       operationRef.current = null;
       setOperation(null);
-      setHistory(null);
       return;
     }
     const rule = accepted.rules.find(item => item.id === pending.ruleId);
@@ -598,7 +659,6 @@ export default function RiskCentre({ eventAnalysis = false }) {
       : outcome);
     operationRef.current = null;
     setOperation(null);
-    setHistory(null);
   };
   const execute = async pending => {
     if (busy) return;
@@ -763,19 +823,6 @@ export default function RiskCentre({ eventAnalysis = false }) {
       if (failure.response?.status === 409) loadSwitches();
     } finally { if (mounted.current) setCashBackBusy(false); }
   };
-  const loadHistory = async () => {
-    setHistoryBusy(true);
-    setHistoryError('');
-    try {
-      const response = await axios.get(`${API}/history`, requestOptions);
-      if (!Array.isArray(response.data?.items) || !response.data.items.every(item => (
-        validRevision(item) && typeof item.occurredAt === 'string'
-      ))) throw new Error('Invalid history');
-      if (mounted.current) setHistory(response.data.items);
-    } catch {
-      if (mounted.current) setHistoryError('Revision history is unavailable. Try again.');
-    } finally { if (mounted.current) setHistoryBusy(false); }
-  };
   const items = snapshot ? snapshot.rules.map(rule => ({ ...rule, catalogue: snapshot.catalogue.find(item => item.type === rule.type) })) : [];
   const filtering = Boolean(query || category);
   const visible = items.filter(item => (!category || item.catalogue?.category === category)
@@ -790,7 +837,6 @@ export default function RiskCentre({ eventAnalysis = false }) {
   const overlapping = draft && entry && !entry.locked ? snapshot.rules.filter(rule => rule.id !== draft.id
     && rule.type === draft.type && rule.enabled
     && (!draft.scope.betKind || !rule.scope.betKind || rule.scope.betKind === draft.scope.betKind)) : [];
-  const sortedHistory = history ? [...history].sort((a, b) => b.revision - a.revision) : null;
 
   return <section className="markets-page backoffice-markets risk-centre" aria-labelledby="risk-title">
     <nav className="market-breadcrumb" aria-label="Breadcrumb"><ol>
@@ -1060,28 +1106,7 @@ export default function RiskCentre({ eventAnalysis = false }) {
       </div>
       </Workspace>
       <Workspace id="history" active={workspace}>
-      <section className="risk-support" aria-labelledby="risk-history-title">
-        <h2 className="h5" id="risk-history-title">Revision history</h2>
-        <p className="market-help">Anonymous changes are unattributed. No customer records or exposure details are shown.</p>
-        <button type="button" className={action} disabled={historyBusy} onClick={loadHistory}>{historyBusy ? 'Loading history…' : 'Load recent revisions'}</button>
-        {historyError ? <p role="alert">{historyError}</p> : null}
-        {sortedHistory ? <ol className="risk-history">{sortedHistory.map(item => {
-          const previous = history.find(candidate => candidate.revision === item.revision - 1);
-          const changes = previous ? describeChanges(previous, item, snapshot.catalogue, templateNames) : null;
-          const count = changes ? `${changes.length} ${changes.length === 1 ? 'change' : 'changes'}`
-            : item.revision === 1 ? 'Factory defaults' : 'Changes not loaded';
-          return <li key={item.revision}><details>
-            <summary><strong>Revision {item.revision}</strong> · <time dateTime={item.occurredAt}>{formatTime(item.occurredAt)}</time> · {count}</summary>
-            {changes ? changes.length ? <ul className="risk-history__changes">{changes.map((change, index) => <li key={index}>{change}</li>)}</ul>
-              : <p className="market-help">No rule changes.</p>
-              : <p className="market-help">{item.revision === 1 ? 'The shipped factory policy.' : 'The previous revision is not in the loaded history, so changes cannot be compared.'}</p>}
-            <details className="risk-secondary">
-              <summary>All {item.rules.length} rules in this revision</summary>
-              <ul>{item.rules.map(rule => <li key={rule.id}>{ruleTitle(rule, snapshot.catalogue, templateNames)}: {describeRule(rule, snapshot.catalogue)}</li>)}</ul>
-            </details>
-          </details></li>;
-        })}</ol> : null}
-      </section>
+        {workspace === 'history' && <RevisionHistory key={snapshot.revision} catalogue={snapshot.catalogue} templateNames={templateNames} />}
       </Workspace>
       </>}
     </> : null}
