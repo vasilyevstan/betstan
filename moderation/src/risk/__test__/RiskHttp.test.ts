@@ -20,9 +20,9 @@ afterEach(async () => {
   delete process.env.EVENT_SERVICE_URL;
   await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
 });
-function request(method: string, path: string, body?: unknown): Promise<{ status: number; data: any }> {
+function request(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<{ status: number; data: any }> {
   return new Promise((resolve, reject) => {
-    const req = http.request(origin + path, { method, headers: { "Content-Type": "application/json" } }, res => {
+    const req = http.request(origin + path, { method, headers: { "Content-Type": "application/json", ...headers } }, res => {
       const chunks: Buffer[] = [];
       res.on("data", chunk => chunks.push(chunk));
       res.on("error", reject);
@@ -67,6 +67,24 @@ it("serves immediate anonymous CAS saves, exact operation replay, history and en
   expect((await request("POST", `${base}/reset`, { expectedRevision: 2, requestId: "reset", ruleId: "default:DELAY_MS" })).data.rules.find((r: any) => r.type === "DELAY_MS").parameters.limit).toBe(0);
   expect((await request("GET", `${base}/history?limit=51`)).status).toBe(400);
   expect(JSON.stringify(history)).not.toContain("userId");
+  expect(history.data.items[0].changedBy).toBeNull();
+});
+
+it("records internal attribution separately from the public mutation body and returns only the display name", async () => {
+  const base = "/api/moderation/risk-centre";
+  const body = { expectedRevision: 1, requestId: "attributed-reset" };
+  const actor = { id: "0123456789abcdef01234567", displayName: "Renée Example" };
+  for (const field of ["actor", "actorId", "changedBy"]) {
+    expect((await request("POST", `${base}/reset`, { ...body, [field]: "forged" })).status).toBe(400);
+  }
+  expect((await request("POST", `${base}/reset`, body, { "X-Risk-Actor": "invalid" })).status).toBe(400);
+  const result = await request("POST", `${base}/reset`, body, {
+    "X-Risk-Actor": Buffer.from(JSON.stringify(actor)).toString("base64"),
+  });
+  expect(result).toMatchObject({ status: 200, data: { revision: 2, changedBy: actor.displayName } });
+  const history = await request("GET", `${base}/history`);
+  expect(history.data.items.map((item: any) => item.changedBy)).toEqual([actor.displayName, null]);
+  expect(JSON.stringify([result, history])).not.toContain(actor.id);
 });
 
 it("projects only enabled whole-market blocks without taking the admission lock", async () => {

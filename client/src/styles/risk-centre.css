@@ -346,14 +346,20 @@
 }
 .risk-history__when {
   display: grid;
+  min-inline-size: 0;
+  max-inline-size: 100%;
   font-variant-numeric: tabular-nums;
 }
 .risk-history__when time,
+.risk-history__author,
 .risk-history__tally,
 .risk-history__kind,
 .risk-history__diff dt {
   color: var(--text-subtle);
   font-size: 0.875rem;
+}
+.risk-history__author {
+  overflow-wrap: anywhere;
 }
 .risk-history__kind {
   gap: 0.25rem;

@@ -7,7 +7,7 @@ import { createPlaceBetEvent } from "../../event/listener/__test__/helpers";
 import { defaults, matches, parseRule, Rule, validatePolicy, windowStart } from "../Policy";
 import { exactMinor, ledgerReason, money, staticReason } from "../Evaluation";
 import { receiveRisk, terminalRisk } from "../Gateway";
-import { getHistory, getOperation, getPolicy, initializeRisk, mutatePolicy, RiskAccountingInbox, RiskMovement, RiskPosition, RiskState } from "../Store";
+import { getHistory, getOperation, getPolicy, initializeRisk, mutatePolicy, RiskAccountingInbox, RiskHistory, RiskMovement, RiskPosition, RiskState } from "../Store";
 import { applyAccountingInbox, completeEvidence, receiveAccounting, replayAccounting } from "../Accounting";
 import { verifyRiskSource } from "../SourceVerifier";
 import { choiceId } from "../Selections";
@@ -78,6 +78,27 @@ it("commits one revision under parallel Save and replays stable operation result
   const loserId = winner.value.requestId === "save-one" ? "save-two" : "save-one";
   await expect(getOperation(loserId)).rejects.toMatchObject({ code: "REVISION_CONFLICT" });
   await expect(mutatePolicy("CREATE", { ...request, requestId: loserId, expectedRevision: 2 })).rejects.toMatchObject({ code: "OPERATION_CONFLICT" });
+});
+
+it("freezes the first writer's name through concurrent, renamed and anonymous retries without exposing account IDs", async () => {
+  const actor = { id: "0123456789abcdef01234567", displayName: "Original name" };
+  const request = { expectedRevision: 1, requestId: "attributed-save", rule: rule("MAX_STAKE") };
+  const [first, concurrent] = await Promise.all([
+    mutatePolicy("CREATE", request, undefined, actor),
+    mutatePolicy("CREATE", request, undefined, { ...actor, displayName: "Different name" }),
+  ]);
+  expect(first.changedBy).toBe("Original name");
+  expect(concurrent).toEqual(first);
+  expect(await mutatePolicy("CREATE", request)).toEqual(first);
+  expect(await mutatePolicy("CREATE", request, undefined, { ...actor, displayName: "Renamed" })).toEqual(first);
+  expect(await getOperation(request.requestId)).toEqual(first);
+  expect(await RiskHistory.findById("2").lean()).toMatchObject({ actorId: actor.id, changedBy: "Original name" });
+  const reset = await mutatePolicy("RESET", { requestId: "anonymous-reset", expectedRevision: 2 });
+  expect(reset.changedBy).toBeNull();
+  const history = await getHistory();
+  expect(history.items.map(item => item.changedBy)).toEqual([null, "Original name", null]);
+  expect(JSON.stringify(history)).not.toContain(actor.id);
+  expect(JSON.stringify(history)).not.toContain("actorId");
 });
 
 it("saves, enforces and restores a basic stake rule without accounting or activity history", async () => {
