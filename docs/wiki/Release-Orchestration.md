@@ -795,10 +795,13 @@ actual successful held owner, separately from the original applied-data and
 failed-deployment rollback root. Original root inputs and historical request
 hashes retain their meanings; the successor uses corrected current-master
 authority. Eligible CLI-owned gates retain existing automatic approval.
-When the environment has no reviewer gate, held-handoff ownership is proven by
-the exact CLI dispatch record, still `issued` with no approval receipts, and a
-native run with no pending deployment or review history; a gated environment
-still requires the exact CLI approval receipt.
+When the environment has no reviewer gate, the dispatcher proves held-handoff
+ownership before dispatch from the exact CLI dispatch record, still `issued`
+with no approval receipts, and a native run with no pending deployment or
+review history; inside the workflow the ungated check can only confirm that no
+review and no pending gate exist. A gated environment still requires the exact
+CLI approval receipt. The dispatcher's competing-authority scan does not
+re-qualify issued authority that expired before the held producer was created.
 This operation and the qualified expired-handoff path within
 `oci-live-data-resume-deploy` pass the exact verified bound successor into
 post-bind upstream revalidation during fresh materialization and both resume

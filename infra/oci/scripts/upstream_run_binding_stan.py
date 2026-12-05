@@ -7278,8 +7278,35 @@ def held_handoff_authority(repository, held, subject_sha, dispatch_inputs, succe
         historical_issued[record["runId"]] = record
 
     entries = sorted(directory.glob("*.json"))
-    if len(entries) > 1000:
+    if len(entries) > 100000:
         fail(f"{label} private authority inventory exceeds its complete bound")
+    intent_name = r"(?:request-|spent-)([0-9a-f]{64})(?:-dispatch-[0-9a-f]{32})?"
+    producer_created = parse_timestamp(held.get("created_at"), label)
+    # Issued authority that expired before the producer existed cannot compete with it.
+    expired_issued, qualifying = {}, 0
+    for path in entries:
+        if POSITIVE_INTEGER.fullmatch(path.stem):
+            record = authority.load_record(directory, path.stem)
+            if record["repository"] != repository or record["state"] in {
+                "consumed", "retired",
+            } or record["runId"] in {held["id"], int(successor_run_id or "0")}:
+                continue
+            if (
+                record["state"] == "issued"
+                and authority.parse_utc(record["expiresAt"], label) < producer_created
+            ):
+                expired_issued[record["runId"]] = record
+            else:
+                qualifying += 1
+        else:
+            match = re.fullmatch(intent_name, path.stem)
+            if match is None:
+                fail(f"{label} private authority inventory contains an unexplained record")
+            authority.load_intent_file(path, match[1])
+    # Each native qualification costs about eight GitHub reads, so 128 caps one scan
+    # near 1,000 reads; issued authority stays live for only its 24-hour lifetime.
+    if qualifying > 128:
+        fail(f"{label} private authority inventory exceeds its native qualification bound")
     current_self_intent = None
     for path in entries:
         if POSITIVE_INTEGER.fullmatch(path.stem):
@@ -7288,10 +7315,13 @@ def held_handoff_authority(repository, held, subject_sha, dispatch_inputs, succe
                 held["id"], int(successor_run_id or "0"),
             }:
                 continue
-            if record["state"] not in {"consumed", "retired"}:
+            if (
+                record["state"] not in {"consumed", "retired"}
+                and expired_issued.get(record["runId"]) != record
+            ):
                 validate_historical_issued(record)
         else:
-            match = re.fullmatch(r"(?:request-|spent-)([0-9a-f]{64})(?:-dispatch-[0-9a-f]{32})?", path.stem)
+            match = re.fullmatch(intent_name, path.stem)
             if match is None:
                 fail(f"{label} private authority inventory contains an unexplained record")
             intent = authority.load_intent_file(path, match[1])
@@ -7303,7 +7333,9 @@ def held_handoff_authority(repository, held, subject_sha, dispatch_inputs, succe
                     "consumed", "retired",
                 }:
                     continue
-                if historical_issued.get(record["runId"]) == record:
+                if record in (
+                    historical_issued.get(record["runId"]), expired_issued.get(record["runId"]),
+                ):
                     continue
             elif (
                 path.name == f"request-{match[1]}.json"

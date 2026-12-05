@@ -5516,7 +5516,7 @@ held["_held_native_inputs"] = native
 held["created_at"] = "2026-10-07T08:00:00Z"
 successor = native_run(successor_record, "waiting", None)
 historical = record("oci-live-data-resume-deploy", 80, old, native, "issued")
-historical.update(createdAt="2026-10-07T06:00:01Z", expiresAt="2026-10-07T06:01:01Z")
+historical.update(createdAt="2026-10-07T06:00:01Z", expiresAt="2026-10-08T06:00:01Z")
 historical_run = dict(
     native_run(historical, "completed", "success"),
     html_url=historical["runUrl"], created_at="2026-10-07T06:00:00Z",
@@ -5702,8 +5702,39 @@ with patch.dict(os.environ, {"COPILOT_CLI_AUTHORITY_DIR": str(directory), "GITHU
         read()
     successor.update(status="waiting", conclusion=None); native_reviews.clear(); save(producer)
     read()
+    successor.update(status="completed", conclusion="success")
+    with patch.object(m, "failed_deploy_native_inputs", return_value=dispatch):
+        native_reviews["78"] = []; read()
+    successor.update(status="waiting", conclusion=None); native_reviews.clear()
+    save(dict(historical, expiresAt=held["created_at"])); historical_run["status"] = "in_progress"
+    refuse("historical issued run is not an exact terminal first attempt")
+    save(dict(historical, expiresAt="2026-10-07T07:59:59Z")); read()
+    historical_run["status"] = "completed"; save(historical)
+    def url(run): return f"https://github.com/{repository}/actions/runs/{run}"
+    lapsed = dict(record("oci-live-data-resume-deploy", 1001, old, native, "issued"),
+                 createdAt="2026-10-06T07:00:00Z", expiresAt="2026-10-07T07:00:00Z")
+    bulk = [dict(lapsed if run % 2 else producer, runId=run, runUrl=url(run)) for run in range(1000, 2002)]
+    for value in bulk: save(value)
+    normalized = a.validate_request_data(dict(
+        schemaVersion=a.REQUEST_SCHEMA, repository=repository, operation=lapsed["operation"],
+        controlSha=old, subjectSha=old, targetSha=None, inputs=lapsed["inputs"]),
+        policies[lapsed["operation"]], repository, old)
+    bound = dict({key: lapsed[key] for key in a.INTENT_KEYS & set(lapsed)},
+                 schemaVersion=a.INTENT_SCHEMA, requestKey=a.request_key(normalized),
+                 displayTitleTemplate=normalized["displayTitleTemplate"], state="bound", version=2,
+                 ownerPid=1, captureFile="dispatch-" + "c" * 32 + ".log", dispatchStatus=0)
+    bound_path = directory / f"request-{bound['requestKey']}.json"
+    bound_path.write_text(json.dumps(bound)); bound_path.chmod(0o600)
+    read()
+    for value in bulk: (directory / f"{value['runId']}.json").unlink()
+    bound_path.unlink()
+    live = [dict(historical, runId=run, runUrl=url(run)) for run in range(3000, 3128)]
+    for value in live: save(value)
+    refuse("exceeds its native qualification bound")
+    for value in live: (directory / f"{value['runId']}.json").unlink()
+    read()
 PY
-ok "fresh private authority and immutable pre-producer issued history; reruns, partial jobs, pending gates, drift and unresolved owners reject without ledger mutation; ungated owners need exact issued dispatch records"
+ok "fresh private authority and immutable pre-producer issued history; reruns, partial jobs, pending gates, drift and unresolved owners reject without ledger mutation; ungated owners need exact issued dispatch records; only authority live at producer creation is qualified within its bound"
 
 PYTHONDONTWRITEBYTECODE=1 python3 -I - "$VALIDATOR" "$WORK" <<'PY'
 import contextlib
