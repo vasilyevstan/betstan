@@ -362,7 +362,6 @@ const selectLiveMarket = async ({
       const selectedRow = liveBoard.locator('.slip-row-card').filter({ hasText: fixture.name });
       await expect(selectedRow).toHaveCount(1);
       await expect(selectedRow.locator('.slip-row-card__moderation')).toHaveCount(0);
-      await expect(liveBoard.locator('.slip-board__decline')).toHaveCount(0);
       return acceptedQuote;
     }
 

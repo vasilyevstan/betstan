@@ -340,6 +340,8 @@ document.querySelector('button').onclick = async () => {
   await Promise.all(requests);
   if (version > 1 && '${scenario}' === 'delayed-board') setTimeout(() => {
     document.querySelector('.slip-row-card__moderation').remove();
+    document.querySelector('[aria-labelledby="slip-board-title-LIVE"]').insertAdjacentHTML(
+      'afterbegin', '<div class="slip-board__decline">Declined: Quote changed</div>');
   }, 750);
   document.querySelector('.event-market-meta').textContent = String(version + 1);
   document.querySelector('button').setAttribute('aria-label', 'Select ' + (version + 1));
@@ -369,6 +371,8 @@ document.querySelector('button').onclick = async () => {
         if (scenario === 'delayed-board') {
           assert.equal(await page.locator('.slip-row-card__moderation').count(), 0,
             'Selection must wait for the rendered recovered board, not only its API snapshot');
+          assert.equal(await page.locator('.slip-board__decline').count(), 1,
+            'Historical ticket feedback can remain after the selected row is refreshed');
         }
         if (scenario === 'console') {
           await page.evaluate((message) => console.error(message), resourceError(400));
