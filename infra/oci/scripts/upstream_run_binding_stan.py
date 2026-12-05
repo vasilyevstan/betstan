@@ -5229,32 +5229,33 @@ def failed_deploy_native_inputs(
     except UnicodeDecodeError:
         fail(f"{label} native log encoding is invalid")
     lines = native_step_log_lines(raw, step[0], label)
-    blocks = []
+    groups = []
     current = None
     in_step_group = False
     command_lines = []
-    normal_command = None
-    # Adjacent steps share API timestamp seconds; bind this pinned source's command group.
+    native_command = None
+    admission_command = "./infra/oci/scripts/upstream_run_binding_stan.py validate-all \\"
+    # Adjacent steps can share an API timestamp second.
     if source_sha == NORMAL_EXPIRED_HANDOFF_SOURCE:
-        normal_command = (
+        native_command = (
             "./infra/oci/scripts/verify-images.sh"
             if step_name == "Verify immutable image and infrastructure provenance"
-            else "./infra/oci/scripts/upstream_run_binding_stan.py validate-all \\"
+            else admission_command
         )
     for line in lines:
         line = re.sub(r"\x1b\[[0-9;]*m", "", line)
         if line.startswith("##[group]"):
             if current is not None:
                 fail(f"{label} native environment group is incomplete")
+            if in_step_group:
+                groups.append((command_lines, None, False))
             in_step_group = line == "##[group]Run set -euo pipefail"
             command_lines = []
         elif line == "##[endgroup]":
-            if in_step_group and current is not None:
-                occurrences = command_lines.count(normal_command) if normal_command is not None else 0
-                if occurrences > 1:
-                    fail(f"{label} native command group is ambiguous")
-                if normal_command is None or occurrences == 1:
-                    blocks.append("\n".join(current))
+            if in_step_group:
+                groups.append((
+                    command_lines, "\n".join(current) if current is not None else None, True,
+                ))
                 current = None
             in_step_group = False
         elif in_step_group and line in {"env:", "  env:"}:
@@ -5265,6 +5266,38 @@ def failed_deploy_native_inputs(
             current.append(line)
         elif in_step_group:
             command_lines.append(line.strip())
+    if in_step_group:
+        groups.append((
+            command_lines, "\n".join(current) if current is not None else None, False,
+        ))
+    if resume_dispatch and native_command is None and (
+        sum(text is not None and closed for _, text, closed in groups) > 1
+        or any(admission_command in commands for commands, _, _ in groups)
+    ):
+        workflow = held_source_bytes(
+            repository, source_sha, ".github/workflows/oci-live-data-rollout.yml", label,
+        )
+        header = f"      - name: {step_name}\n"
+        if workflow.count(header) != 1:
+            fail(f"{label} native resume source step is absent or ambiguous")
+        source_step = workflow.split(header, 1)[1].split("\n      - name: ", 1)[0]
+        if source_step.count("        run: |\n") != 1:
+            fail(f"{label} native resume source command block is absent or ambiguous")
+        commands = [
+            line.strip() for line in source_step.split("        run: |\n", 1)[1].splitlines()
+        ]
+        if not commands or commands[0] != "set -euo pipefail" or commands.count(admission_command) != 1:
+            fail(f"{label} native resume source admission command differs")
+        native_command = admission_command
+    blocks = []
+    for commands, text, closed in groups:
+        occurrences = commands.count(native_command) if native_command is not None else 0
+        if occurrences > 1:
+            fail(f"{label} native command group is ambiguous")
+        if occurrences and (text is None or not closed):
+            fail(f"{label} native admission command group is incomplete")
+        if text is not None and closed and (native_command is None or occurrences == 1):
+            blocks.append(text)
     if len(blocks) != 1 or current is not None:
         fail(f"{label} native failed-step environment is absent or ambiguous")
     text = blocks[0]
@@ -6997,10 +7030,15 @@ def validate_historical_held_handoff_native(
 
 
 def native_cli_handoff_approval(repository, run_id, operation, label):
+    """Return ("gated", environment_id) or ("ungated", None) for an exact run."""
     endpoint = f"repos/{repository}/actions/runs/{run_id}"
-    if gh_api(endpoint + "/pending_deployments") != []:
+    pending = gh_api(endpoint + "/pending_deployments")
+    if type(pending) is not list or pending:
         fail(f"{label} consumed physical producer still has a pending gate")
     reviews = gh_api(endpoint + "/approvals")
+    # An environment without a reviewer rule leaves no native gate or review history.
+    if type(reviews) is list and not reviews:
+        return "ungated", None
     if not isinstance(reviews, list) or len(reviews) != 1 or not isinstance(reviews[0], dict):
         fail(f"{label} consumed owner approval history is incomplete or extended")
     review = reviews[0]
@@ -7015,7 +7053,7 @@ def native_cli_handoff_approval(repository, run_id, operation, label):
         or type(environments[0].get("id")) is not int or environments[0]["id"] < 1
     ):
         fail(f"{label} consumed owner has no exact native CLI approval receipt")
-    return environments[0]["id"]
+    return "gated", environments[0]["id"]
 
 
 def held_handoff_authority(repository, held, subject_sha, dispatch_inputs, successor_run_id, label):
@@ -7032,7 +7070,9 @@ def held_handoff_authority(repository, held, subject_sha, dispatch_inputs, succe
         "oci-live-data-continue-held-handoff" if native["confirmation"] == HELD_HANDOFF_CONFIRMATION
         else "oci-live-data-resume-deploy"
     )
-    environment_id = native_cli_handoff_approval(repository, str(held["id"]), operation, label)
+    gate, environment_id = native_cli_handoff_approval(
+        repository, str(held["id"]), operation, label,
+    )
     successor = None
     if successor_run_id:
         successor = gh_api(f"repos/{repository}/actions/runs/{successor_run_id}")
@@ -7115,11 +7155,18 @@ def held_handoff_authority(repository, held, subject_sha, dispatch_inputs, succe
             fail(f"{label} owned authority substituted its complete native tuple")
         return policy
     producer = authority.load_record(directory, str(held["id"]))
-    if producer["state"] != "consumed" or producer["inflightApproval"] is not None:
-        fail(f"{label} physical producer has no consumed owned authority")
+    if gate == "gated":
+        if producer["state"] != "consumed" or producer["inflightApproval"] is not None:
+            fail(f"{label} physical producer has no consumed owned authority")
+    elif (
+        gate != "ungated" or producer["state"] != "issued"
+        or producer["inflightApproval"] is not None or producer["approvals"] != []
+        or producer["operation"] != operation
+    ):
+        fail(f"{label} ungated physical producer has no exact issued dispatch authority")
     verify(producer, held["head_sha"], native, historical=True)
     authority.validate_run_against_record(held, producer)
-    if not any(
+    if gate == "gated" and not any(
         receipt["runId"] == held["id"] and receipt["operation"] == operation
         and receipt["environmentId"] == environment_id
         for receipt in producer["approvals"]
@@ -7159,9 +7206,13 @@ def held_handoff_authority(repository, held, subject_sha, dispatch_inputs, succe
             "created_at", "run_started_at", "updated_at",
         )
         terminal = {"success", "failure", "cancelled", "skipped"}
+        # GitHub rounds run, attempt and job timestamps independently by up to 1s; only
+        # ordering tolerates that, never completion against the run end or the producer.
+        timestamps, skew = ("created_at", "run_started_at", "updated_at"), dt.timedelta(seconds=1)
         observations = []
         for _ in range(2):
             latest, first = gh_api(endpoint), gh_api(endpoint + "/attempts/1")
+            windows = []
             for run in (latest, first):
                 authority.validate_run_against_record(run, record)
                 if (
@@ -7172,14 +7223,20 @@ def held_handoff_authority(repository, held, subject_sha, dispatch_inputs, succe
                     or run["status"] != "completed" or run["conclusion"] not in terminal
                 ):
                     fail(f"{label} historical issued run is not an exact terminal first attempt")
-                created, started, ended = (
-                    parse_timestamp(run[key], label)
-                    for key in ("created_at", "run_started_at", "updated_at")
-                )
-                if not created <= started <= ended < cutoff:
+                windows.append([parse_timestamp(run[key], label) for key in timestamps])
+                created, started, ended = windows[-1]
+                if not created - skew <= started <= ended:
+                    fail(f"{label} issued run native chronology is inconsistent")
+                if not ended < cutoff:
                     fail(f"{label} issued run did not finish strictly before the held producer")
-            if any(type(latest[key]) is not type(first[key]) or latest[key] != first[key] for key in keys):
+            if (
+                any(type(latest[key]) is not type(first[key]) for key in keys)
+                or any(latest[key] != first[key] for key in keys if key not in timestamps)
+                or any(abs(observed - attempt) > skew for observed, attempt in zip(*windows))
+            ):
                 fail(f"{label} historical issued first-attempt observations disagree")
+            created = max(window[0] for window in windows)
+            ended = min(window[2] for window in windows)
             jobs = jobs_for_run(repository, str(record["runId"]), label)
             job_ids = set()
             for job in jobs:
@@ -7197,12 +7254,15 @@ def held_handoff_authority(repository, held, subject_sha, dispatch_inputs, succe
                     fail(f"{label} historical issued job step inventory is malformed")
                 job_created = parse_timestamp(job.get("created_at"), label)
                 job_ended = parse_timestamp(job.get("completed_at"), label)
-                if not created <= job_created <= job_ended <= ended or not job_ended < cutoff:
+                if (
+                    not created - skew <= job_created <= job_ended + skew
+                    or not job_ended <= ended or not job_ended < cutoff
+                ):
                     fail(f"{label} historical issued job completion is outside its native window")
                 if job.get("started_at") is None:
                     if job["conclusion"] not in {"cancelled", "skipped"} or job["steps"] != []:
                         fail(f"{label} historical issued job has ambiguous execution evidence")
-                elif not job_created <= parse_timestamp(job["started_at"], label) <= job_ended:
+                elif not job_created <= parse_timestamp(job["started_at"], label) <= job_ended + skew:
                     fail(f"{label} historical issued job chronology is inconsistent")
                 for step in steps:
                     if (
@@ -7231,8 +7291,35 @@ def held_handoff_authority(repository, held, subject_sha, dispatch_inputs, succe
         historical_issued[record["runId"]] = record
 
     entries = sorted(directory.glob("*.json"))
-    if len(entries) > 1000:
+    if len(entries) > 100000:
         fail(f"{label} private authority inventory exceeds its complete bound")
+    intent_name = r"(?:request-|spent-)([0-9a-f]{64})(?:-dispatch-[0-9a-f]{32})?"
+    producer_created = parse_timestamp(held.get("created_at"), label)
+    # Issued authority that expired before the producer existed cannot compete with it.
+    expired_issued, qualifying = {}, 0
+    for path in entries:
+        if POSITIVE_INTEGER.fullmatch(path.stem):
+            record = authority.load_record(directory, path.stem)
+            if record["repository"] != repository or record["state"] in {
+                "consumed", "retired",
+            } or record["runId"] in {held["id"], int(successor_run_id or "0")}:
+                continue
+            if (
+                record["state"] == "issued"
+                and authority.parse_utc(record["expiresAt"], label) < producer_created
+            ):
+                expired_issued[record["runId"]] = record
+            else:
+                qualifying += 1
+        else:
+            match = re.fullmatch(intent_name, path.stem)
+            if match is None:
+                fail(f"{label} private authority inventory contains an unexplained record")
+            authority.load_intent_file(path, match[1])
+    # Each native qualification costs about eight GitHub reads, so 128 caps one scan
+    # near 1,000 reads; issued authority stays live for only its 24-hour lifetime.
+    if qualifying > 128:
+        fail(f"{label} private authority inventory exceeds its native qualification bound")
     current_self_intent = None
     for path in entries:
         if POSITIVE_INTEGER.fullmatch(path.stem):
@@ -7241,10 +7328,13 @@ def held_handoff_authority(repository, held, subject_sha, dispatch_inputs, succe
                 held["id"], int(successor_run_id or "0"),
             }:
                 continue
-            if record["state"] not in {"consumed", "retired"}:
+            if (
+                record["state"] not in {"consumed", "retired"}
+                and expired_issued.get(record["runId"]) != record
+            ):
                 validate_historical_issued(record)
         else:
-            match = re.fullmatch(r"(?:request-|spent-)([0-9a-f]{64})(?:-dispatch-[0-9a-f]{32})?", path.stem)
+            match = re.fullmatch(intent_name, path.stem)
             if match is None:
                 fail(f"{label} private authority inventory contains an unexplained record")
             intent = authority.load_intent_file(path, match[1])
@@ -7256,7 +7346,9 @@ def held_handoff_authority(repository, held, subject_sha, dispatch_inputs, succe
                     "consumed", "retired",
                 }:
                     continue
-                if historical_issued.get(record["runId"]) == record:
+                if record in (
+                    historical_issued.get(record["runId"]), expired_issued.get(record["runId"]),
+                ):
                     continue
             elif (
                 path.name == f"request-{match[1]}.json"

@@ -5516,7 +5516,7 @@ held["_held_native_inputs"] = native
 held["created_at"] = "2026-10-07T08:00:00Z"
 successor = native_run(successor_record, "waiting", None)
 historical = record("oci-live-data-resume-deploy", 80, old, native, "issued")
-historical.update(createdAt="2026-10-07T06:00:01Z", expiresAt="2026-10-07T06:01:01Z")
+historical.update(createdAt="2026-10-07T06:00:01Z", expiresAt="2026-10-08T06:00:01Z")
 historical_run = dict(
     native_run(historical, "completed", "success"),
     html_url=historical["runUrl"], created_at="2026-10-07T06:00:00Z",
@@ -5537,6 +5537,7 @@ historical_drift = False
 historical_reads = 0
 review = dict(state="approved", comment="Copilot CLI exact-run approval: oci-live-data-resume-deploy",
               user={"id": 1, "login": "fixture-cli"}, environments=[{"id": 901, "name": "oci-migration"}])
+native_pending, native_reviews = {}, {}
 def api(path):
     global historical_reads
     if "/actions/runs/80" in path:
@@ -5547,8 +5548,10 @@ def api(path):
         if historical_drift and historical_reads > 3:
             value["updated_at"] = "2026-10-07T06:01:01Z"
         return value
-    if path.endswith("/pending_deployments"): return []
-    if path.endswith("/approvals"): return [copy.deepcopy(review)]
+    run = path.split("/actions/runs/")[1].split("/")[0]
+    if path.endswith("/pending_deployments"): return copy.deepcopy(native_pending.get(run, []))
+    if path.endswith("/approvals"):
+        return copy.deepcopy(native_reviews[run] if run in native_reviews else [review])
     assert path.endswith("/actions/runs/78"), path
     return copy.deepcopy(successor)
 def pages(path):
@@ -5613,7 +5616,7 @@ with patch.dict(os.environ, {"COPILOT_CLI_AUTHORITY_DIR": str(directory), "GITHU
     ):
         historical_run[field] = bad; reject()
         historical_run.clear(); historical_run.update(copy.deepcopy(original_historical_run))
-    historical_first["updated_at"] = "2026-10-07T06:01:01Z"; reject()
+    historical_first["updated_at"] = "2026-10-07T06:01:02Z"; reject()
     historical_first["updated_at"] = historical_run["updated_at"]
     original_job = copy.deepcopy(historical_jobs[0])
     historical_jobs[0].pop("id"); reject(); historical_jobs[0]["id"] = original_job["id"]
@@ -5648,8 +5651,116 @@ with patch.dict(os.environ, {"COPILOT_CLI_AUTHORITY_DIR": str(directory), "GITHU
     reject(); intent.unlink()
     read()
     assert {path.name: path.read_bytes() for path in directory.iterdir()} == before
+    def refuse(reason):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            try:
+                read()
+            except SystemExit:
+                assert reason in stderr.getvalue(), stderr.getvalue()
+                return
+        raise AssertionError(f"ungated held handoff accepted: {reason}")
+    stale = a.utc_now() - dt.timedelta(seconds=2 * a.AUTHORITY_TTL_SECONDS)
+    ungated = dict(record("oci-live-data-resume-deploy", 77, old, native, "issued"),
+                   createdAt=a.utc_text(stale),
+                   expiresAt=a.utc_text(stale + dt.timedelta(seconds=a.AUTHORITY_TTL_SECONDS)))
+    native_reviews["77"] = []
+    save(ungated)
+    before = {path.name: path.read_bytes() for path in directory.iterdir()}
+    read()
+    assert {path.name: path.read_bytes() for path in directory.iterdir()} == before
+    inflight = dict(ungated, state="inflight", inflightApproval=dict(
+        runId=77, operation="oci-live-data-resume-deploy", environmentId=901, gateKey="a" * 64,
+        claimedAt=ungated["createdAt"], previousState="issued", reviewer="fixture-cli",
+        approvalComment=review["comment"], approvalCountBefore=0))
+    for bad in (
+        producer, dict(ungated, state="consumed"), dict(ungated, state="claimed"),
+        dict(ungated, state="retired"), inflight, dict(ungated, approvals=producer["approvals"]),
+        dict(ungated, operation="oci-live-data-continue-held-handoff"),
+    ):
+        save(bad); refuse("ungated physical producer has no exact issued dispatch authority")
+    save(ungated)
+    for gate, value, reason in (
+        (native_pending, [{"environment": {"name": "oci-migration"}}], "still has a pending gate"),
+        (native_pending, None, "still has a pending gate"),
+        (native_reviews, None, "approval history is incomplete or extended"),
+        (native_reviews, {}, "approval history is incomplete or extended"),
+        (native_reviews, [review, review], "approval history is incomplete or extended"),
+        (native_reviews, [dict(review, comment="different owner")], "no exact native CLI approval receipt"),
+        (native_reviews, [review], "physical producer has no consumed owned authority"),
+    ):
+        gate["77"] = value; refuse(reason); native_pending.pop("77", None); native_reviews["77"] = []
+    read()
+    successor.update(status="completed", conclusion="success")
+    with patch.object(m, "failed_deploy_native_inputs", return_value=dispatch):
+        native_reviews["78"] = []; read()
+        native_pending["78"] = [{"environment": {"name": "oci-migration"}}]
+        refuse("still has a pending gate"); native_pending.clear()
+        native_reviews["78"] = [review]; refuse("no exact native CLI approval receipt")
+        native_reviews["78"] = [dict(
+            review, comment="Copilot CLI exact-run approval: oci-live-data-continue-held-handoff")]
+        read()
+    successor.update(status="waiting", conclusion=None); native_reviews.clear(); save(producer)
+    read()
+    successor.update(status="completed", conclusion="success")
+    with patch.object(m, "failed_deploy_native_inputs", return_value=dispatch):
+        native_reviews["78"] = []; read()
+    successor.update(status="waiting", conclusion=None); native_reviews.clear()
+    save(dict(historical, expiresAt=held["created_at"])); historical_run["status"] = "in_progress"
+    refuse("historical issued run is not an exact terminal first attempt")
+    save(dict(historical, expiresAt="2026-10-07T07:59:59Z")); read()
+    historical_run["status"] = "completed"; save(historical)
+    def url(run): return f"https://github.com/{repository}/actions/runs/{run}"
+    lapsed = dict(record("oci-live-data-resume-deploy", 1001, old, native, "issued"),
+                 createdAt="2026-10-06T07:00:00Z", expiresAt="2026-10-07T07:00:00Z")
+    bulk = [dict(lapsed if run % 2 else producer, runId=run, runUrl=url(run)) for run in range(1000, 2002)]
+    for value in bulk: save(value)
+    normalized = a.validate_request_data(dict(
+        schemaVersion=a.REQUEST_SCHEMA, repository=repository, operation=lapsed["operation"],
+        controlSha=old, subjectSha=old, targetSha=None, inputs=lapsed["inputs"]),
+        policies[lapsed["operation"]], repository, old)
+    bound = dict({key: lapsed[key] for key in a.INTENT_KEYS & set(lapsed)},
+                 schemaVersion=a.INTENT_SCHEMA, requestKey=a.request_key(normalized),
+                 displayTitleTemplate=normalized["displayTitleTemplate"], state="bound", version=2,
+                 ownerPid=1, captureFile="dispatch-" + "c" * 32 + ".log", dispatchStatus=0)
+    bound_path = directory / f"request-{bound['requestKey']}.json"
+    bound_path.write_text(json.dumps(bound)); bound_path.chmod(0o600)
+    read()
+    for value in bulk: (directory / f"{value['runId']}.json").unlink()
+    bound_path.unlink()
+    live = [dict(historical, runId=run, runUrl=url(run)) for run in range(3000, 3128)]
+    for value in live: save(value)
+    refuse("exceeds its native qualification bound")
+    for value in live: (directory / f"{value['runId']}.json").unlink()
+    read()
+    original_first = copy.deepcopy(historical_first)
+    skipped = dict(conclusion="skipped", steps=[], created_at="2026-10-07T06:00:03Z",
+                   started_at="2026-10-07T06:00:03Z")
+    for run, first, job, reason in (
+        ({}, {"updated_at": "2026-10-07T06:01:01Z"}, {}, None),
+        ({"created_at": "2026-10-07T06:00:02Z"}, {"created_at": "2026-10-07T06:00:03Z"}, {}, None),
+        ({}, {}, {"created_at": "2026-10-07T05:59:59Z"}, None),
+        ({}, {}, dict(skipped, completed_at="2026-10-07T06:00:02Z"), None),
+        ({}, {"updated_at": "2026-10-07T06:01:02Z"}, {}, "first-attempt observations disagree"),
+        ({}, {"conclusion": "failure"}, {}, "first-attempt observations disagree"),
+        ({"created_at": "2026-10-07T06:00:04Z"}, {"created_at": "2026-10-07T06:00:04Z"}, {},
+         "native chronology is inconsistent"),
+        ({"updated_at": "2026-10-07T07:59:59Z"}, {"updated_at": held["created_at"]}, {},
+         "did not finish strictly before the held producer"),
+        ({}, {}, {"created_at": "2026-10-07T05:59:58Z"}, "job completion is outside its native window"),
+        ({}, {}, dict(skipped, completed_at="2026-10-07T06:00:01Z"),
+         "job completion is outside its native window"),
+        ({}, {}, dict(skipped, created_at="2026-10-07T06:00:02Z", started_at="2026-10-07T06:00:04Z",
+                      completed_at="2026-10-07T06:00:02Z"), "job chronology is inconsistent"),
+    ):
+        historical_run.update(run); historical_first.update(first); historical_jobs[0].update(job)
+        read() if reason is None else refuse(reason)
+        for value, saved in ((historical_run, original_historical_run),
+                             (historical_first, original_first), (historical_jobs[0], original_job)):
+            value.clear(); value.update(copy.deepcopy(saved))
+    read()
 PY
-ok "fresh private authority and immutable pre-producer issued history; reruns, partial jobs, pending gates, drift and unresolved owners reject without ledger mutation"
+ok "fresh private authority and immutable pre-producer issued history; reruns, partial jobs, pending gates, drift and unresolved owners reject without ledger mutation; ungated owners need exact issued dispatch records; only authority live at producer creation is qualified within its bound; run and attempt timestamps may differ only by native 1s rounding"
 
 PYTHONDONTWRITEBYTECODE=1 python3 -I - "$VALIDATOR" "$WORK" <<'PY'
 import contextlib
@@ -6448,12 +6559,17 @@ ok "frozen no-takeover native qualification and unchanged legacy routing"
 PYTHONDONTWRITEBYTECODE=1 python3 -I - "$VALIDATOR" <<'PY'
 import contextlib, copy, hashlib, importlib.util, io, sys
 import json
+from pathlib import Path
 from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("normal_expired_lineage", sys.argv[1])
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
 source, control = m.NORMAL_EXPIRED_HANDOFF_SOURCE, "b" * 40
+resume_workflow = (
+    Path(sys.argv[1]).resolve().parents[3] / ".github/workflows/oci-live-data-rollout.yml"
+).read_text()
+real_native_inputs = m.failed_deploy_native_inputs
 native = dict(approved_sha=source, build_run_id="21", infrastructure_run_id="22",
     data_run_id="23", checkpoint_source_sha=source, disk_checkpoint_run_id="24",
     baseline_recovery_run_id="0", baseline_recovery_source_sha="none",
@@ -6470,12 +6586,13 @@ producer_job = dict(id=2300, run_id=23, name="rollout", steps=[dict(
     number=4, name="Validate exact SHA phase and trusted upstream runs",
     status="completed", conclusion="success",
     started_at="2026-01-01T01:00:00Z", completed_at="2026-01-01T01:00:02Z")])
-def producer_group(command):
+def producer_group(command, values=None, timestamp="2026-01-01T01:00:00.5000000Z"):
+    values = producer if values is None else values
     lines = ["##[group]Run set -euo pipefail", command, "env:"]
     lines += [f"  {'SOURCE_SHA' if key == 'approved_sha' else key.upper()}: {value}"
-              for key, value in producer.items()]
-    lines += ["  DISPATCH_INPUTS: " + json.dumps(producer), "##[endgroup]"]
-    return "".join(f"2026-01-01T01:00:00.5000000Z {line}\n" for line in lines).encode()
+              for key, value in values.items()]
+    lines += ["  DISPATCH_INPUTS: " + json.dumps(values), "##[endgroup]"]
+    return "".join(f"{timestamp} {line}\n" for line in lines).encode()
 def read_producer_log(contents):
     return m.failed_deploy_native_inputs(
         "example/repo", "23", source, "normal producer log", resume_dispatch=True,
@@ -6497,6 +6614,63 @@ for raw in (
         except SystemExit: pass
         else: raise AssertionError("ambiguous or unbound producer command group passed")
 print("PASS normal producer selects its exact admission command group; hostile groups=5")
+resume_job = copy.deepcopy(producer_job)
+resume_job.update(id=8800, run_id=88)
+resume_job["steps"][0].update(
+    started_at="2026-01-01T03:00:00Z", completed_at="2026-01-01T03:00:02Z",
+)
+def resume_group(command, values=None):
+    return producer_group(
+        command, dispatch if values is None else values, "2026-01-01T03:00:02.5000000Z",
+    )
+def read_resume_log(raw):
+    return real_native_inputs(
+        "example/repo", "88", control, "current resume log", resume_dispatch=True,
+        native_jobs=[resume_job], native_log_files={"0_rollout.txt": raw},
+    )
+def source_bytes(repo, sha, path, label):
+    assert (repo, sha, path) == (
+        "example/repo", control, ".github/workflows/oci-live-data-rollout.yml",
+    )
+    return resume_workflow
+valid_resume = resume_group(admission_marker)
+open_resume = valid_resume.split(b"2026-01-01T03:00:02.5000000Z env:", 1)[0]
+no_environment_resume = open_resume + b"2026-01-01T03:00:02.5000000Z ##[endgroup]\n"
+adjacent_resume = resume_group(
+    "./infra/azure/agents/production-run-exclusivity-stan.sh",
+    dict(dispatch, build_run_id="99"),
+)
+with patch.object(m, "held_source_bytes", side_effect=source_bytes):
+    for raw in (valid_resume + adjacent_resume, adjacent_resume + valid_resume, valid_resume):
+        assert read_resume_log(raw) == dispatch
+    duplicate_marker = resume_group(admission_marker + "\n" + admission_marker)
+    for raw in (
+        valid_resume * 2, duplicate_marker, valid_resume + duplicate_marker,
+        duplicate_marker + valid_resume, adjacent_resume * 2,
+        resume_group("echo " + admission_marker) + adjacent_resume,
+        open_resume + valid_resume + adjacent_resume,
+        valid_resume + adjacent_resume + open_resume,
+        no_environment_resume + valid_resume + adjacent_resume,
+        valid_resume + adjacent_resume + no_environment_resume,
+    ):
+        with contextlib.redirect_stderr(io.StringIO()):
+            try: read_resume_log(raw)
+            except SystemExit: pass
+            else: raise AssertionError("ambiguous current resume command group passed")
+for wrong_workflow in (
+    resume_workflow.replace(admission_marker, "echo not-admission"),
+    resume_workflow.replace(
+        "      - name: Validate exact SHA phase and trusted upstream runs\n",
+        "      - name: Another step\n",
+    ),
+    resume_workflow + resume_workflow,
+):
+    with patch.object(m, "held_source_bytes", return_value=wrong_workflow):
+        with contextlib.redirect_stderr(io.StringIO()):
+            try: read_resume_log(valid_resume + adjacent_resume)
+            except SystemExit: pass
+            else: raise AssertionError("unbound current resume source passed")
+print("PASS current resume binds its source step and excludes same-second neighbouring environments")
 baseline = {key: "fixture" for key in m.BASELINE_PROVENANCE_KEYS}
 baseline.update(baseline_source_sha="9" * 40, baseline_deploy_run_id="10",
     baseline_capture_run_id="23", baseline_capture_run_attempt="1",
@@ -6533,7 +6707,9 @@ def metadata(repo, run, *args):
 
 def native_inputs(repo, run, *args, **kwargs):
     if run == "23": return copy.deepcopy(producer)
-    if run == "88": return copy.deepcopy(dispatch)
+    if run == "88":
+        assert kwargs["resume_dispatch"] is True
+        return read_resume_log(resume_group(admission_marker) + adjacent_resume)
     assert run == "77" and kwargs.get("expected_step_conclusion") == "success"
     return copy.deepcopy(native)
 
@@ -6558,6 +6734,7 @@ def proof(roundtrip=False):
             ("parse_live_v6_artifact", evidence),
             ("fixed_run_metadata", metadata),
             ("failed_deploy_native_inputs", native_inputs),
+            ("held_source_bytes", source_bytes),
             ("parse_infrastructure_provenance", lambda *args: None),
             ("exact_artifact", lambda *args: {"id": 101}),
             ("artifact_files", lambda *args: copy.deepcopy(archive)),
