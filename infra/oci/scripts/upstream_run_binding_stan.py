@@ -7206,9 +7206,13 @@ def held_handoff_authority(repository, held, subject_sha, dispatch_inputs, succe
             "created_at", "run_started_at", "updated_at",
         )
         terminal = {"success", "failure", "cancelled", "skipped"}
+        # GitHub rounds run, attempt and job timestamps independently by up to 1s; only
+        # ordering tolerates that, never completion against the run end or the producer.
+        timestamps, skew = ("created_at", "run_started_at", "updated_at"), dt.timedelta(seconds=1)
         observations = []
         for _ in range(2):
             latest, first = gh_api(endpoint), gh_api(endpoint + "/attempts/1")
+            windows = []
             for run in (latest, first):
                 authority.validate_run_against_record(run, record)
                 if (
@@ -7219,14 +7223,20 @@ def held_handoff_authority(repository, held, subject_sha, dispatch_inputs, succe
                     or run["status"] != "completed" or run["conclusion"] not in terminal
                 ):
                     fail(f"{label} historical issued run is not an exact terminal first attempt")
-                created, started, ended = (
-                    parse_timestamp(run[key], label)
-                    for key in ("created_at", "run_started_at", "updated_at")
-                )
-                if not created <= started <= ended < cutoff:
+                windows.append([parse_timestamp(run[key], label) for key in timestamps])
+                created, started, ended = windows[-1]
+                if not created - skew <= started <= ended:
+                    fail(f"{label} issued run native chronology is inconsistent")
+                if not ended < cutoff:
                     fail(f"{label} issued run did not finish strictly before the held producer")
-            if any(type(latest[key]) is not type(first[key]) or latest[key] != first[key] for key in keys):
+            if (
+                any(type(latest[key]) is not type(first[key]) for key in keys)
+                or any(latest[key] != first[key] for key in keys if key not in timestamps)
+                or any(abs(observed - attempt) > skew for observed, attempt in zip(*windows))
+            ):
                 fail(f"{label} historical issued first-attempt observations disagree")
+            created = max(window[0] for window in windows)
+            ended = min(window[2] for window in windows)
             jobs = jobs_for_run(repository, str(record["runId"]), label)
             job_ids = set()
             for job in jobs:
@@ -7244,12 +7254,15 @@ def held_handoff_authority(repository, held, subject_sha, dispatch_inputs, succe
                     fail(f"{label} historical issued job step inventory is malformed")
                 job_created = parse_timestamp(job.get("created_at"), label)
                 job_ended = parse_timestamp(job.get("completed_at"), label)
-                if not created <= job_created <= job_ended <= ended or not job_ended < cutoff:
+                if (
+                    not created - skew <= job_created <= job_ended + skew
+                    or not job_ended <= ended or not job_ended < cutoff
+                ):
                     fail(f"{label} historical issued job completion is outside its native window")
                 if job.get("started_at") is None:
                     if job["conclusion"] not in {"cancelled", "skipped"} or job["steps"] != []:
                         fail(f"{label} historical issued job has ambiguous execution evidence")
-                elif not job_created <= parse_timestamp(job["started_at"], label) <= job_ended:
+                elif not job_created <= parse_timestamp(job["started_at"], label) <= job_ended + skew:
                     fail(f"{label} historical issued job chronology is inconsistent")
                 for step in steps:
                     if (
@@ -7278,8 +7291,35 @@ def held_handoff_authority(repository, held, subject_sha, dispatch_inputs, succe
         historical_issued[record["runId"]] = record
 
     entries = sorted(directory.glob("*.json"))
-    if len(entries) > 1000:
+    if len(entries) > 100000:
         fail(f"{label} private authority inventory exceeds its complete bound")
+    intent_name = r"(?:request-|spent-)([0-9a-f]{64})(?:-dispatch-[0-9a-f]{32})?"
+    producer_created = parse_timestamp(held.get("created_at"), label)
+    # Issued authority that expired before the producer existed cannot compete with it.
+    expired_issued, qualifying = {}, 0
+    for path in entries:
+        if POSITIVE_INTEGER.fullmatch(path.stem):
+            record = authority.load_record(directory, path.stem)
+            if record["repository"] != repository or record["state"] in {
+                "consumed", "retired",
+            } or record["runId"] in {held["id"], int(successor_run_id or "0")}:
+                continue
+            if (
+                record["state"] == "issued"
+                and authority.parse_utc(record["expiresAt"], label) < producer_created
+            ):
+                expired_issued[record["runId"]] = record
+            else:
+                qualifying += 1
+        else:
+            match = re.fullmatch(intent_name, path.stem)
+            if match is None:
+                fail(f"{label} private authority inventory contains an unexplained record")
+            authority.load_intent_file(path, match[1])
+    # Each native qualification costs about eight GitHub reads, so 128 caps one scan
+    # near 1,000 reads; issued authority stays live for only its 24-hour lifetime.
+    if qualifying > 128:
+        fail(f"{label} private authority inventory exceeds its native qualification bound")
     current_self_intent = None
     for path in entries:
         if POSITIVE_INTEGER.fullmatch(path.stem):
@@ -7288,10 +7328,13 @@ def held_handoff_authority(repository, held, subject_sha, dispatch_inputs, succe
                 held["id"], int(successor_run_id or "0"),
             }:
                 continue
-            if record["state"] not in {"consumed", "retired"}:
+            if (
+                record["state"] not in {"consumed", "retired"}
+                and expired_issued.get(record["runId"]) != record
+            ):
                 validate_historical_issued(record)
         else:
-            match = re.fullmatch(r"(?:request-|spent-)([0-9a-f]{64})(?:-dispatch-[0-9a-f]{32})?", path.stem)
+            match = re.fullmatch(intent_name, path.stem)
             if match is None:
                 fail(f"{label} private authority inventory contains an unexplained record")
             intent = authority.load_intent_file(path, match[1])
@@ -7303,7 +7346,9 @@ def held_handoff_authority(repository, held, subject_sha, dispatch_inputs, succe
                     "consumed", "retired",
                 }:
                     continue
-                if historical_issued.get(record["runId"]) == record:
+                if record in (
+                    historical_issued.get(record["runId"]), expired_issued.get(record["runId"]),
+                ):
                     continue
             elif (
                 path.name == f"request-{match[1]}.json"
