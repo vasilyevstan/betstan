@@ -6274,10 +6274,16 @@ def timestamp(step):
     return (dt.datetime.fromisoformat(step["started_at"].replace("Z", "+00:00"))
             + dt.timedelta(seconds=1)).isoformat().replace("+00:00", "Z")
 def log(values=native, output=None, name="0_deploy.txt"):
-    lines = ["##[group]Run set -euo pipefail", "env:"]
+    lines = ["##[group]Run set -euo pipefail"]
+    if values["approved_sha"] == m.NORMAL_EXPIRED_HANDOFF_SOURCE:
+        lines.append("./infra/oci/scripts/verify-images.sh")
+    lines.append("env:")
     lines += [f"  {'SOURCE_SHA' if key == 'approved_sha' else key.upper()}: {value}" for key, value in values.items()]
     lines += ["  DISPATCH_INPUTS: " + json.dumps(values), "##[endgroup]"]
     text = "".join(f"{timestamp(steps[9])} {line}\n" for line in lines)
+    if values["approved_sha"] == m.NORMAL_EXPIRED_HANDOFF_SOURCE:
+        text += "".join(f"{timestamp(steps[9])} {line}\n" for line in (
+            "##[group]Run set -euo pipefail", "env:", "  NEXT_STEP: unrelated", "##[endgroup]"))
     execution = output if output is not None else [
         "##[group]Run set -euo pipefail",
         "echo live_data_maintenance=verify-held status=PASS http_mutation_fence=true writers_quiesced=true",
@@ -6286,9 +6292,11 @@ def log(values=native, output=None, name="0_deploy.txt"):
         "shared_mongo_lock=verify status=FAIL reason=active database operation lock has expired",
         "##[error]Process completed with exit code 1.",
     ]
-    text += "".join(f"{timestamp(steps[16])} {line}\n" for line in execution)
+    execution_text = "".join(f"{timestamp(steps[16])} {line}\n" for line in execution)
+    text += execution_text
     output = io.BytesIO()
-    with zipfile.ZipFile(output, "w") as bundle: bundle.writestr(name, text)
+    with zipfile.ZipFile(output, "w") as bundle:
+        bundle.writestr(name, text)
     return output.getvalue()
 raw_log = log()
 def transport(argv, **kwargs):
@@ -6341,8 +6349,302 @@ reject()
 raw_log = log()
 assert proof()[0] == native
 print(f"PASS frozen read-only step17 predicate, historical full-tree/library closure and hostile provider fixtures={len(mutations) + 4}")
+
+source = m.NORMAL_EXPIRED_HANDOFF_SOURCE
+native = dict(native, approved_sha=source, checkpoint_source_sha=source)
+metadata.update(head_sha=source, display_title=f"oci-deploy {source}")
+resolve_names = [
+    (1, "Set up job"), (2, "Checkout immutable workflow source without credentials"),
+    (3, "Resolve final data handoff"),
+    (6, "Post Checkout immutable workflow source without credentials"), (7, "Complete job"),
+]
+resolve_steps = []
+for index, (number, name) in enumerate(resolve_names):
+    start = dt.datetime(2026, 1, 1, 1, 39, tzinfo=dt.timezone.utc) + dt.timedelta(seconds=index * 3)
+    resolve_steps.append(dict(number=number, name=name, status="completed", conclusion="success",
+        started_at=start.isoformat().replace("+00:00", "Z"),
+        completed_at=(start + dt.timedelta(seconds=2)).isoformat().replace("+00:00", "Z")))
+resolve = dict(id=7699, run_id=77, name="resolve", status="completed", conclusion="success",
+    started_at="2026-01-01T01:39:00Z", completed_at="2026-01-01T01:39:20Z", steps=resolve_steps)
+normal_jobs = [resolve, copy.deepcopy(jobs[0]), copy.deepcopy(jobs[1])]
+normal_jobs[2]["started_at"] = "2026-01-01T01:43:01Z"
+records = {
+    f"{prefix}/actions/workflows/oci-production-deploy.yml": {"id": 101},
+    f"{prefix}/actions/runs/77": metadata,
+    f"{prefix}/actions/runs/77/attempts/1": copy.deepcopy(metadata),
+    f"{prefix}/actions/runs/77/attempts/1/jobs?per_page=100": {"total_count": 3, "jobs": normal_jobs},
+    f"{prefix}/actions/runs/77/artifacts?per_page=100": {"total_count": 0, "artifacts": []},
+    f"{prefix}/git/commits/{source}": {"sha": source, "tree": {"sha": m.NORMAL_EXPIRED_HANDOFF_TREE}},
+}
+records.update({f"{prefix}/contents/{path}?ref={source}": {"sha": blob}
+                for path, blob in m.NORMAL_EXPIRED_HANDOFF_CLOSURE.items()})
+raw_log = log(native)
+assert proof()[0] == native
+normal_original = copy.deepcopy(records)
+job_record = f"{prefix}/actions/runs/77/attempts/1/jobs?per_page=100"
+normal_mutations = (
+    lambda: records[f"{prefix}/git/commits/{source}"]["tree"].update(sha=m.EXPIRED_HANDOFF_TREE),
+    lambda: records[f"{prefix}/contents/infra/oci/scripts/upstream_run_binding_stan.py?ref={source}"].update(sha="9" * 40),
+    lambda: records[f"{prefix}/actions/runs/77"].update(run_attempt=2),
+    lambda: records[job_record]["jobs"][0].update(conclusion="failure"),
+    lambda: records[job_record]["jobs"][0].update(id=7700),
+    lambda: records[job_record]["jobs"][0]["steps"][2].update(conclusion="skipped"),
+    lambda: records[job_record]["jobs"][0]["steps"][0].update(number=True),
+    lambda: records[job_record]["jobs"][0]["steps"].reverse(),
+    lambda: records[job_record]["jobs"].reverse(),
+    lambda: records[job_record]["jobs"][1]["steps"][21].update(conclusion="success"),
+    lambda: records[job_record]["jobs"][1]["steps"][36].update(conclusion="skipped"),
+    lambda: records[job_record]["jobs"][2].update(steps=[copy.deepcopy(steps[0])]),
+    lambda: records[job_record]["jobs"][2].update(completed_at="2026-01-01T01:38:00Z"),
+    lambda: records[f"{prefix}/actions/runs/77/artifacts?per_page=100"].update(
+        total_count=1, artifacts=[{"id": 901, "name": "unexpected", "expired": False, "size_in_bytes": 1}]),
+)
+for mutation in normal_mutations:
+    records = copy.deepcopy(normal_original); mutation(); reject()
+records = copy.deepcopy(normal_original)
+with contextlib.redirect_stderr(io.StringIO()):
+    try: proof("oke")
+    except SystemExit: pass
+    else: raise AssertionError("normal expired k3s source accepted another runtime")
+for body in (
+    ["##[group]Run set -euo pipefail",
+     "live_data_maintenance=verify-held status=PASS http_mutation_fence=true writers_quiesced=true",
+     "shared_mongo_lock=verify status=FAIL reason=active database operation lock has expired", "##[endgroup]"],
+    ["live_data_maintenance=verify-held status=PASS http_mutation_fence=true writers_quiesced=true",
+     "shared_mongo_lock=verify status=FAIL reason=foreign holder"],
+):
+    raw_log = log(native, output=body); reject()
+raw_log = log(native)
+assert proof()[0] == native
+for replacement in (b"echo ./infra/oci/scripts/verify-images.sh", b"unrelated command"):
+    with zipfile.ZipFile(io.BytesIO(raw_log)) as bundle:
+        members = {name: bundle.read(name) for name in bundle.namelist()}
+    members["0_deploy.txt"] = members["0_deploy.txt"].replace(
+        b"./infra/oci/scripts/verify-images.sh", replacement)
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w") as bundle:
+        for name, contents in members.items(): bundle.writestr(name, contents)
+    raw_log = output.getvalue()
+    reject()
+    raw_log = log(native)
+with zipfile.ZipFile(io.BytesIO(raw_log)) as bundle:
+    text = bundle.read("0_deploy.txt")
+group_end = text.index(b"\n", text.index(b"##[endgroup]")) + 1
+valid_group = text[:group_end]
+marker = f"{timestamp(steps[9])} ./infra/oci/scripts/verify-images.sh".encode()
+bad_group = valid_group.replace(marker, marker + b"\n" + marker).replace(
+    b"  BUILD_RUN_ID: 21", b"  BUILD_RUN_ID: 99")
+for contents in (bad_group + text, text.replace(valid_group, valid_group + bad_group, 1)):
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w") as bundle: bundle.writestr("0_deploy.txt", contents)
+    raw_log = output.getvalue()
+    reject()
+raw_log = log(native)
+assert proof()[0] == native
+print(f"PASS normal successful-handoff receiver and hostile provider fixtures={len(normal_mutations) + 7}")
 PY
 ok "frozen no-takeover native qualification and unchanged legacy routing"
+
+PYTHONDONTWRITEBYTECODE=1 python3 -I - "$VALIDATOR" <<'PY'
+import contextlib, copy, hashlib, importlib.util, io, sys
+import json
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location("normal_expired_lineage", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+source, control = m.NORMAL_EXPIRED_HANDOFF_SOURCE, "b" * 40
+native = dict(approved_sha=source, build_run_id="21", infrastructure_run_id="22",
+    data_run_id="23", checkpoint_source_sha=source, disk_checkpoint_run_id="24",
+    baseline_recovery_run_id="0", baseline_recovery_source_sha="none",
+    confirmation="DEPLOY OCI EXACT SHA")
+dispatch = {key: value for key, value in native.items() if key != "data_run_id"}
+dispatch.update(approved_sha=control, resume_source_sha=source, prerequisite_run_id="23",
+    phase="apply-slip-index", failed_deploy_run_id="77", failed_activation_run_id="0",
+    failed_activation_user_id="0", confirmation="RESUME APPLIED LIVE DATA EXACT SHA")
+producer = dict(dispatch, approved_sha=source, resume_source_sha=source,
+    prerequisite_run_id="20", failed_deploy_run_id="0",
+    confirmation="APPLY LIVE SLIP INDEX EXACT SHA")
+admission_marker = "./infra/oci/scripts/upstream_run_binding_stan.py validate-all \\"
+producer_job = dict(id=2300, run_id=23, name="rollout", steps=[dict(
+    number=4, name="Validate exact SHA phase and trusted upstream runs",
+    status="completed", conclusion="success",
+    started_at="2026-01-01T01:00:00Z", completed_at="2026-01-01T01:00:02Z")])
+def producer_group(command):
+    lines = ["##[group]Run set -euo pipefail", command, "env:"]
+    lines += [f"  {'SOURCE_SHA' if key == 'approved_sha' else key.upper()}: {value}"
+              for key, value in producer.items()]
+    lines += ["  DISPATCH_INPUTS: " + json.dumps(producer), "##[endgroup]"]
+    return "".join(f"2026-01-01T01:00:00.5000000Z {line}\n" for line in lines).encode()
+def read_producer_log(contents):
+    return m.failed_deploy_native_inputs(
+        "example/repo", "23", source, "normal producer log", resume_dispatch=True,
+        native_jobs=[producer_job], native_log_files={"0_rollout.txt": contents})
+assert read_producer_log(
+    producer_group(admission_marker) + producer_group("install next step")) == producer
+valid_group = producer_group(admission_marker)
+bad_group = producer_group(admission_marker + "\n" + admission_marker).replace(
+    b"  BUILD_RUN_ID: 21", b"  BUILD_RUN_ID: 99")
+for raw in (
+    producer_group(admission_marker) * 2,
+    producer_group("echo " + admission_marker),
+    producer_group("install next step"),
+    valid_group + bad_group,
+    bad_group + valid_group,
+):
+    with contextlib.redirect_stderr(io.StringIO()):
+        try: read_producer_log(raw)
+        except SystemExit: pass
+        else: raise AssertionError("ambiguous or unbound producer command group passed")
+print("PASS normal producer selects its exact admission command group; hostile groups=5")
+baseline = {key: "fixture" for key in m.BASELINE_PROVENANCE_KEYS}
+baseline.update(baseline_source_sha="9" * 40, baseline_deploy_run_id="10",
+    baseline_capture_run_id="23", baseline_capture_run_attempt="1",
+    registry_provider="ghcr", registry_host="ghcr.io",
+    registry_repository=m.APPLICATION_REPOSITORY, registry_public_anonymous="true")
+baseline_bytes = "".join(f"{key}={value}\n" for key, value in sorted(baseline.items())).encode()
+baseline_files = {"baseline-provenance.env": baseline_bytes}
+baseline_files["SHA256SUMS"] = (
+    hashlib.sha256(baseline_bytes).hexdigest() + "  baseline-provenance.env\n").encode()
+baseline_hash = m.validate_checksum_manifest(baseline_files, "fixture")
+archive = {"oci-data-baseline-before/" + key: value for key, value in baseline_files.items()}
+checkpoint = dict(sourceSha=source, ghcrBuildRunId="21", infrastructureRunId="22",
+    contentChecksumSha256="c" * 64, disposition="READY_NO_RECLAIM")
+predecessor = {key: "true" for key in m.LIVE_V6_KEYS}
+predecessor.update(source_sha=source, build_run_id="21", infrastructure_run_id="22",
+    checkpoint_source_sha=source, disk_checkpoint_run_id="24",
+    disk_checkpoint_sha256="c" * 64, disk_checkpoint_disposition="READY_NO_RECLAIM",
+    baseline_sha256=baseline_hash, baseline_recovery_run_id="0",
+    baseline_recovery_source_sha="none", workflow_run_id="23", workflow_run_attempt="1",
+    phase="apply-slip-index", status="PASS")
+held = dict(id=23, head_sha=source, display_title=f"oci-live-data apply-slip-index {source}",
+    created_at="2026-01-01T01:00:00Z", updated_at="2026-01-01T01:30:00Z")
+failed = dict(id=77, head_sha=source, display_title=f"oci-deploy {source}",
+    created_at="2026-01-01T02:00:00Z", updated_at="2026-01-01T02:05:00Z")
+
+def metadata(repo, run, *args):
+    if run == "23": return copy.deepcopy(held)
+    if run == "77": return copy.deepcopy(failed)
+    if run == "88":
+        return dict(id=88, head_sha=control,
+            display_title=f"oci-live-data apply-slip-index {control}",
+            created_at="2026-01-01T03:00:00Z", updated_at="2026-01-01T03:30:00Z")
+    return dict(head_sha=source, updated_at="2026-01-01T00:30:00Z")
+
+def native_inputs(repo, run, *args, **kwargs):
+    if run == "23": return copy.deepcopy(producer)
+    if run == "88": return copy.deepcopy(dispatch)
+    assert run == "77" and kwargs.get("expected_step_conclusion") == "success"
+    return copy.deepcopy(native)
+
+def evidence(repo, run, *args, include_files=False):
+    if run == "88":
+        emitted = dict(predecessor, source_sha=control, workflow_run_id="88",
+            completed_at="2026-01-01T03:30:00Z")
+        files = {"resume-authority.env": "".join(
+            f"{key}={value}\n" for key, value in sorted(authority.items())).encode(),
+            "resume-images.tsv": resume_images}
+        result = (emitted, "e" * 64)
+        return (*result, files) if include_files else result
+    assert run == "23"
+    result = (copy.deepcopy(predecessor), "d" * 64)
+    return (*result, {}) if include_files else result
+
+def proof(roundtrip=False):
+    with contextlib.ExitStack() as stack:
+        for name, replacement in (
+            ("expired_handoff_native_inputs", lambda *args: (copy.deepcopy(native), copy.deepcopy(failed))),
+            ("parse_checkpoint_artifact", lambda *args: copy.deepcopy(checkpoint)),
+            ("parse_live_v6_artifact", evidence),
+            ("fixed_run_metadata", metadata),
+            ("failed_deploy_native_inputs", native_inputs),
+            ("parse_infrastructure_provenance", lambda *args: None),
+            ("exact_artifact", lambda *args: {"id": 101}),
+            ("artifact_files", lambda *args: copy.deepcopy(archive)),
+        ):
+            stack.enter_context(patch.object(m, name, side_effect=replacement))
+        reports = stack.enter_context(patch.object(m, "validate_held_handoff_reports"))
+        history = stack.enter_context(patch.object(m, "held_handoff_history"))
+        ancestry = stack.enter_context(patch.object(m, "validate_descendant_scope"))
+        result = (
+            m.validate_pre_runtime_resume_chain("example/repo", "88", "k3s", include_capture=True)
+            if roundtrip else m.validate_expired_handoff_resume(
+                "example/repo", "77", source, dispatch, "k3s", "normal lineage")
+        )
+        reports.assert_called_once_with({}, predecessor)
+        history.assert_called_once_with("example/repo", held, control, "88" if roundtrip else "",
+            expired_receiver_run_id="77", runtime_mode="k3s")
+        assert ancestry.call_count == (2 if roundtrip else 1)
+        ancestry.assert_called_with(source, control)
+        return result
+
+result = proof()
+assert result["applied_data_run_id"] == result["baseline_capture_run_id"] == "23"
+assert result["applied_source_sha"] == source
+assert result["baseline_capture_source_sha"] == baseline["baseline_source_sha"] != source
+assert result["baseline_capture_deploy_run_id"] == "10"
+assert result["baseline_sha256"] == baseline_hash
+assert result["_baseline_files"] == baseline_files
+assert result["no_takeover_handoff_qualification"] == "expired-own-handoff"
+original = copy.deepcopy((dispatch, producer, predecessor, checkpoint, archive, held, failed))
+mutations = (
+    lambda: dispatch.update(prerequisite_run_id="99"),
+    lambda: dispatch.update(build_run_id="99"),
+    lambda: dispatch.update(failed_activation_run_id="99"),
+    lambda: producer.update(failed_deploy_run_id="99"),
+    lambda: producer.update(confirmation="RESUME APPLIED LIVE DATA EXACT SHA"),
+    lambda: producer.update(resume_source_sha="8" * 40),
+    lambda: producer.update(baseline_recovery_run_id="99"),
+    lambda: predecessor.update(runtime_held_for_deploy="false"),
+    lambda: predecessor.update(source_sha="8" * 40),
+    lambda: predecessor.update(baseline_sha256="0" * 64),
+    lambda: checkpoint.update(contentChecksumSha256="0" * 64),
+    lambda: archive.update({"oci-data-baseline-before/baseline-provenance.env":
+        baseline_bytes.replace(b"baseline_capture_run_id=23", b"baseline_capture_run_id=99")}),
+    lambda: failed.update(created_at="2026-01-01T01:20:00Z"),
+)
+for mutation in mutations:
+    dispatch, producer, predecessor, checkpoint, archive, held, failed = copy.deepcopy(original)
+    mutation()
+    with contextlib.redirect_stderr(io.StringIO()):
+        try: proof()
+        except SystemExit: pass
+        else: raise AssertionError("substituted normal expired lineage passed")
+print(f"PASS normal expired handoff preserves authenticated applied root and before-baseline; rejects={len(mutations)}")
+dispatch, producer, predecessor, checkpoint, archive, held, failed = copy.deepcopy(original)
+resume_images = b"fixture immutable image inventory\n"
+authority = dict(schema_version="live-betting-data-resume-v2",
+    applied_data_run_id="23", applied_source_sha=source, failed_deploy_run_id="77",
+    resume_maintenance_mode="pre-runtime-hold", failed_deploy_job_conclusion="failure",
+    public_validate_job_conclusion="skipped", lock_release_step_conclusion="skipped",
+    fence_release_step_conclusion="skipped", rehold_step_conclusion="skipped",
+    failed_activation_run_id="0", current_source_sha=control, baseline_sha256=baseline_hash,
+    runtime_images_sha256=hashlib.sha256(resume_images).hexdigest(),
+    checkpoint_source_sha=source, disk_checkpoint_run_id="24", disk_checkpoint_sha256="c" * 64,
+    disk_checkpoint_disposition="READY_NO_RECLAIM",
+    application_change_scope="github-infra-docs-only", status="PASS")
+captured = proof(roundtrip=True)
+assert captured == {key: result[key] for key in (
+    "applied_data_run_id", "applied_source_sha", "baseline_capture_run_id",
+    "baseline_capture_source_sha", "baseline_capture_deploy_run_id",
+    "baseline_sha256", "no_takeover_handoff_qualification")}
+for key, wrong in (
+    ("applied_data_run_id", "99"), ("applied_source_sha", "8" * 40),
+    ("current_source_sha", source), ("baseline_sha256", "0" * 64),
+    ("runtime_images_sha256", "0" * 64), ("checkpoint_source_sha", "8" * 40),
+    ("rehold_step_conclusion", "success"),
+):
+    saved = authority[key]
+    authority[key] = wrong
+    with contextlib.redirect_stderr(io.StringIO()):
+        try: proof(roundtrip=True)
+        except SystemExit: pass
+        else: raise AssertionError("substituted normal emitted-v2 lineage passed")
+    authority[key] = saved
+assert proof(roundtrip=True) == captured
+print("PASS normal emitted-v2 consumer rederives applied root and capture; substitutions=7")
+PY
+ok "normal expired-handoff lineage and unchanged before-baseline"
 
 PYTHONDONTWRITEBYTECODE=1 python3 -I - "$VALIDATOR" "$ROOT_DIR" "$WORK/repository" <<'PY'
 import contextlib

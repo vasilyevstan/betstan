@@ -687,6 +687,23 @@ jobs and steps with required conditional cleanup outcomes, consistent complete
 artifact inventory, and exact read-only expired-lease evidence. This does not
 widen legacy cases or make expiry authority.
 
+The same operation also recognizes the separately reviewed normal-apply
+receiver source `43f4c83b35bac8e8c9d1421685f765dfbd0f6315`. Its exact source tree
+and executable closure, successful resolver, complete three-job inventory,
+read-only expiry boundary, cleanup and empty artifact inventory must match.
+Within its native full-job log, inputs bind the exact provenance or admission
+command group; adjacent steps sharing an API timestamp second cannot supply
+another environment. Per-step log files are not required because GitHub can
+compact completed logs to full-job files.
+Its producer must be a successful ordinary `apply-slip-index` run with no
+resume or failed-activation ancestry. Recovery preserves that producer's
+authenticated before-baseline and applied-data root; neither a last-known-good
+generation nor an activation failure can substitute for them. This adds no
+generic expired-lock permission: the existing fresh physical-state checks,
+history qualification, snapshot-bound own release and released-only
+acquisition remain mandatory. Retain a reader supporting this qualification
+through subsequent deployment, recovery and rollback.
+
 Each fixed profile downloads and parses its exact artifacts; run metadata and
 job conclusions alone are insufficient. ZIP paths and members must be safe and
 complete, checksum manifests and baseline capture identity must match, and the

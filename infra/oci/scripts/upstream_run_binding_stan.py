@@ -282,6 +282,20 @@ EXPIRED_HANDOFF_CLOSURE = {
     "infra/azure/agents/shared-mongo-operation-lock-stan.sh":
         "1bcf7a3a922ad80b83a9170bfaaef3dcf1b2dc63",
 }
+NORMAL_EXPIRED_HANDOFF_SOURCE = "43f4c83b35bac8e8c9d1421685f765dfbd0f6315"
+NORMAL_EXPIRED_HANDOFF_TREE = "64b0a42e4c20ebd400a3838cdaf875aa1ced3f09"
+NORMAL_EXPIRED_HANDOFF_CLOSURE = {
+    ".github/workflows/oci-production-deploy.yml":
+        "f93ae28455bca3ffbe6b81d995ae848f29e27b99",
+    "infra/oci/scripts/live-data-maintenance-stan.sh":
+        "12caa86619c31386a097f305ee99253e6a8a75d4",
+    "infra/oci/scripts/shared-mongo-operation-lock-stan.sh":
+        "6b00d8f38ae2adf7c700c1da1509134631298a31",
+    "infra/azure/agents/shared-mongo-operation-lock-stan.sh":
+        "371f3a1e3332f2ab330a7f80d4a6040f88bfc746",
+    "infra/oci/scripts/upstream_run_binding_stan.py":
+        "54285fbda63fec9c10a03e28ce5cb1aa91e58341",
+}
 FAILED_HELD_CONTINUATION_PROFILE = (
     "oci-failed-continue-held-handoff-no-domain-mutation-v1"
 )
@@ -4675,6 +4689,7 @@ def validate_failed_deploy_artifacts(
     pre_runtime=False,
     seen=None,
     include_capture=False,
+    expected_step_conclusion="failure",
 ):
     checkpoint = parse_checkpoint_artifact(
         repository, dispatch_inputs, runtime_mode, f"{label} checkpoint"
@@ -4816,7 +4831,10 @@ def validate_failed_deploy_artifacts(
             ):
                 fail(f"{label} retained resume chronology differs")
     if pre_runtime:
-        native = failed_deploy_native_inputs(repository, run_id, subject_sha, label)
+        native = failed_deploy_native_inputs(
+            repository, run_id, subject_sha, label,
+            expected_step_conclusion=expected_step_conclusion,
+        )
         expected_native = {
             "approved_sha": subject_sha,
             "build_run_id": predecessor["build_run_id"],
@@ -5214,15 +5232,29 @@ def failed_deploy_native_inputs(
     blocks = []
     current = None
     in_step_group = False
+    command_lines = []
+    normal_command = None
+    # Adjacent steps share API timestamp seconds; bind this pinned source's command group.
+    if source_sha == NORMAL_EXPIRED_HANDOFF_SOURCE:
+        normal_command = (
+            "./infra/oci/scripts/verify-images.sh"
+            if step_name == "Verify immutable image and infrastructure provenance"
+            else "./infra/oci/scripts/upstream_run_binding_stan.py validate-all \\"
+        )
     for line in lines:
         line = re.sub(r"\x1b\[[0-9;]*m", "", line)
         if line.startswith("##[group]"):
             if current is not None:
                 fail(f"{label} native environment group is incomplete")
             in_step_group = line == "##[group]Run set -euo pipefail"
+            command_lines = []
         elif line == "##[endgroup]":
             if in_step_group and current is not None:
-                blocks.append("\n".join(current))
+                occurrences = command_lines.count(normal_command) if normal_command is not None else 0
+                if occurrences > 1:
+                    fail(f"{label} native command group is ambiguous")
+                if normal_command is None or occurrences == 1:
+                    blocks.append("\n".join(current))
                 current = None
             in_step_group = False
         elif in_step_group and line in {"env:", "  env:"}:
@@ -5231,6 +5263,8 @@ def failed_deploy_native_inputs(
             current = []
         elif in_step_group and current is not None:
             current.append(line)
+        elif in_step_group:
+            command_lines.append(line.strip())
     if len(blocks) != 1 or current is not None:
         fail(f"{label} native failed-step environment is absent or ambiguous")
     text = blocks[0]
@@ -5334,16 +5368,21 @@ def expired_handoff_native_inputs(repository, run_id, runtime_mode, label):
         repository, run_id, "oci-production-deploy.yml", "failure", label,
     )
     source = metadata["head_sha"]
+    normal_handoff = source == NORMAL_EXPIRED_HANDOFF_SOURCE
+    if normal_handoff and runtime_mode != "k3s":
+        fail(f"{label} normal expired-handoff runtime mode differs")
+    expected_tree = NORMAL_EXPIRED_HANDOFF_TREE if normal_handoff else EXPIRED_HANDOFF_TREE
+    closure = NORMAL_EXPIRED_HANDOFF_CLOSURE if normal_handoff else EXPIRED_HANDOFF_CLOSURE
     if metadata.get("display_title") != f"oci-deploy {source}":
         fail(f"{label} expired-handoff native title differs")
     commit = gh_api(f"repos/{repository}/git/commits/{source}")
     if (
         not isinstance(commit, dict) or commit.get("sha") != source
         or not isinstance(commit.get("tree"), dict)
-        or commit["tree"].get("sha") != EXPIRED_HANDOFF_TREE
+        or commit["tree"].get("sha") != expected_tree
     ):
         fail(f"{label} expired-handoff historical executable tree differs")
-    for path, blob in EXPIRED_HANDOFF_CLOSURE.items():
+    for path, blob in closure.items():
         observed = gh_api(f"repos/{repository}/contents/{path}?ref={source}")
         if not isinstance(observed, dict) or observed.get("sha") != blob:
             fail(f"{label} expired-handoff historical executable closure differs")
@@ -5415,16 +5454,53 @@ def expired_handoff_native_inputs(repository, run_id, runtime_mode, label):
     updated = parse_timestamp(metadata.get("updated_at"), label)
     started = parse_timestamp(deploy.get("started_at"), label)
     completed = parse_timestamp(deploy.get("completed_at"), label)
+    if normal_handoff:
+        resolve = exact_job(jobs, "resolve", label)
+        resolve_started = parse_timestamp(resolve.get("started_at"), label)
+        resolve_completed = parse_timestamp(resolve.get("completed_at"), label)
+        resolve_steps = (
+            (1, "Set up job"),
+            (2, "Checkout immutable workflow source without credentials"),
+            (3, "Resolve final data handoff"),
+            (6, "Post Checkout immutable workflow source without credentials"),
+            (7, "Complete job"),
+        )
+        if (
+            resolve.get("status") != "completed" or resolve.get("conclusion") != "success"
+            or not created <= resolve_started <= resolve_completed <= started
+            or [(step.get("number"), step.get("name")) for step in resolve["steps"]]
+                != list(resolve_steps)
+        ):
+            fail(f"{label} expired-handoff resolver inventory or chronology differs")
+        previous_end = resolve_started
+        for step in resolve["steps"]:
+            step_started = parse_timestamp(step.get("started_at"), label)
+            step_completed = parse_timestamp(step.get("completed_at"), label)
+            if (
+                type(step.get("number")) is not int or step.get("status") != "completed"
+                or step.get("conclusion") != "success"
+                or not previous_end <= step_started <= step_completed <= resolve_completed
+            ):
+                fail(f"{label} expired-handoff resolver step outcome differs")
+            previous_end = step_completed
+    public_started = parse_timestamp(public.get("started_at"), label)
+    public_completed = parse_timestamp(public.get("completed_at"), label)
     if (
-        len(jobs) != 2
+        len(jobs) != (3 if normal_handoff else 2)
+        or normal_handoff and (
+            [job.get("name") for job in jobs] != ["resolve", "deploy", "public-validate"]
+            or len({job.get("id") for job in jobs}) != 3
+        )
         or any(type(job.get("id")) is not int or job["id"] < 1
                or job.get("run_id") != int(run_id) for job in jobs)
         or deploy.get("status") != "completed" or deploy.get("conclusion") != "failure"
         or public.get("status") != "completed" or public.get("conclusion") != "skipped"
         or public["steps"] != []
         or not created <= started <= completed <= updated
-        or not completed <= parse_timestamp(public.get("started_at"), label)
-            <= parse_timestamp(public.get("completed_at"), label) <= updated
+        or not completed <= public_started <= updated
+        or not completed <= public_completed <= updated
+        # GitHub's skipped, zero-step job timestamps are not an execution interval.
+        or not normal_handoff and public_started > public_completed
         or [item.get("name") for item in deploy["steps"]] != list(names)
         or [item.get("number") for item in deploy["steps"]] != [*range(1, 39), 76, 77]
     ):
@@ -12074,6 +12150,48 @@ def validate_expired_handoff_resume(
     request = failed_deploy_native_inputs(
         repository, predecessor_run, subject_sha, label, resume_dispatch=True,
     )
+    if subject_sha == NORMAL_EXPIRED_HANDOFF_SOURCE:
+        expected_request = {
+            key: dispatch_inputs[key] for key in (
+                "build_run_id", "infrastructure_run_id", "checkpoint_source_sha",
+                "disk_checkpoint_run_id", "baseline_recovery_run_id",
+                "baseline_recovery_source_sha",
+            )
+        }
+        expected_request.update({
+            "approved_sha": subject_sha, "resume_source_sha": subject_sha,
+            "phase": "apply-slip-index",
+            "prerequisite_run_id": require_dispatch_run(request, "prerequisite_run_id"),
+            "failed_deploy_run_id": "0", "failed_activation_run_id": "0",
+            "failed_activation_user_id": "0", "confirmation": "APPLY LIVE SLIP INDEX EXACT SHA",
+        })
+        if (
+            request != expected_request
+            or request["baseline_recovery_run_id"] != "0"
+            or request["baseline_recovery_source_sha"] != "none"
+            or parse_resume_authority(files, predecessor, label) is not None
+        ):
+            fail(f"{label} normal expired holder substituted its original apply lineage")
+        result = validate_failed_deploy_artifacts(
+            repository, run_id, subject_sha, None, dispatch_inputs, runtime_mode,
+            "oci-failed-deploy-retained-hold-v1", "skipped", "skipped", "skipped",
+            label, pre_runtime=True, expected_step_conclusion="success",
+        )
+        validate_held_handoff_reports(files, predecessor)
+        _, raw = unique_artifact_file(result["_baseline_files"], "baseline-provenance.env", label)
+        baseline = parse_env(raw, label, BASELINE_PROVENANCE_KEYS)
+        result.update({
+            "no_takeover_handoff_qualification": "expired-own-handoff",
+            "baseline_capture_source_sha": baseline["baseline_source_sha"],
+            "baseline_capture_deploy_run_id": baseline["baseline_deploy_run_id"],
+            "baseline_sha256": predecessor["baseline_sha256"],
+        })
+        validate_descendant_scope(subject_sha, require_dispatch_sha(dispatch_inputs, "approved_sha"))
+        held_handoff_history(
+            repository, held, dispatch_inputs["approved_sha"], successor_run_id,
+            expired_receiver_run_id=run_id, runtime_mode=runtime_mode,
+        )
+        return result
     if (
         request.get("approved_sha") != subject_sha or request.get("phase") != "apply-slip-index"
         or request.get("confirmation") !=
