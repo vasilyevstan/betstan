@@ -5229,32 +5229,33 @@ def failed_deploy_native_inputs(
     except UnicodeDecodeError:
         fail(f"{label} native log encoding is invalid")
     lines = native_step_log_lines(raw, step[0], label)
-    blocks = []
+    groups = []
     current = None
     in_step_group = False
     command_lines = []
-    normal_command = None
-    # Adjacent steps share API timestamp seconds; bind this pinned source's command group.
+    native_command = None
+    admission_command = "./infra/oci/scripts/upstream_run_binding_stan.py validate-all \\"
+    # Adjacent steps can share an API timestamp second.
     if source_sha == NORMAL_EXPIRED_HANDOFF_SOURCE:
-        normal_command = (
+        native_command = (
             "./infra/oci/scripts/verify-images.sh"
             if step_name == "Verify immutable image and infrastructure provenance"
-            else "./infra/oci/scripts/upstream_run_binding_stan.py validate-all \\"
+            else admission_command
         )
     for line in lines:
         line = re.sub(r"\x1b\[[0-9;]*m", "", line)
         if line.startswith("##[group]"):
             if current is not None:
                 fail(f"{label} native environment group is incomplete")
+            if in_step_group:
+                groups.append((command_lines, None, False))
             in_step_group = line == "##[group]Run set -euo pipefail"
             command_lines = []
         elif line == "##[endgroup]":
-            if in_step_group and current is not None:
-                occurrences = command_lines.count(normal_command) if normal_command is not None else 0
-                if occurrences > 1:
-                    fail(f"{label} native command group is ambiguous")
-                if normal_command is None or occurrences == 1:
-                    blocks.append("\n".join(current))
+            if in_step_group:
+                groups.append((
+                    command_lines, "\n".join(current) if current is not None else None, True,
+                ))
                 current = None
             in_step_group = False
         elif in_step_group and line in {"env:", "  env:"}:
@@ -5265,6 +5266,38 @@ def failed_deploy_native_inputs(
             current.append(line)
         elif in_step_group:
             command_lines.append(line.strip())
+    if in_step_group:
+        groups.append((
+            command_lines, "\n".join(current) if current is not None else None, False,
+        ))
+    if resume_dispatch and native_command is None and (
+        sum(text is not None and closed for _, text, closed in groups) > 1
+        or any(admission_command in commands for commands, _, _ in groups)
+    ):
+        workflow = held_source_bytes(
+            repository, source_sha, ".github/workflows/oci-live-data-rollout.yml", label,
+        )
+        header = f"      - name: {step_name}\n"
+        if workflow.count(header) != 1:
+            fail(f"{label} native resume source step is absent or ambiguous")
+        source_step = workflow.split(header, 1)[1].split("\n      - name: ", 1)[0]
+        if source_step.count("        run: |\n") != 1:
+            fail(f"{label} native resume source command block is absent or ambiguous")
+        commands = [
+            line.strip() for line in source_step.split("        run: |\n", 1)[1].splitlines()
+        ]
+        if not commands or commands[0] != "set -euo pipefail" or commands.count(admission_command) != 1:
+            fail(f"{label} native resume source admission command differs")
+        native_command = admission_command
+    blocks = []
+    for commands, text, closed in groups:
+        occurrences = commands.count(native_command) if native_command is not None else 0
+        if occurrences > 1:
+            fail(f"{label} native command group is ambiguous")
+        if occurrences and (text is None or not closed):
+            fail(f"{label} native admission command group is incomplete")
+        if text is not None and closed and (native_command is None or occurrences == 1):
+            blocks.append(text)
     if len(blocks) != 1 or current is not None:
         fail(f"{label} native failed-step environment is absent or ambiguous")
     text = blocks[0]

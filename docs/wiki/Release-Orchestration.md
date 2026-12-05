@@ -704,6 +704,14 @@ history qualification, snapshot-bound own release and released-only
 acquisition remain mandatory. Retain a reader supporting this qualification
 through subsequent deployment, recovery and rollback.
 
+Resume consumers bind the admission command to the immutable producer workflow's
+exact validation step before selecting its native full-job environment group.
+An adjacent step sharing the same API timestamp second cannot supply inputs.
+Missing source commands, duplicate command markers and multiple matching groups
+fail closed; historical unambiguous single-group inputs remain supported.
+The emitted-v2 regression exercises the real resume log parser, not a substituted
+native-input result.
+
 Each fixed profile downloads and parses its exact artifacts; run metadata and
 job conclusions alone are insufficient. ZIP paths and members must be safe and
 complete, checksum manifests and baseline capture identity must match, and the
