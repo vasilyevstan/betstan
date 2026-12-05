@@ -5537,6 +5537,7 @@ historical_drift = False
 historical_reads = 0
 review = dict(state="approved", comment="Copilot CLI exact-run approval: oci-live-data-resume-deploy",
               user={"id": 1, "login": "fixture-cli"}, environments=[{"id": 901, "name": "oci-migration"}])
+native_pending, native_reviews = {}, {}
 def api(path):
     global historical_reads
     if "/actions/runs/80" in path:
@@ -5547,8 +5548,10 @@ def api(path):
         if historical_drift and historical_reads > 3:
             value["updated_at"] = "2026-10-07T06:01:01Z"
         return value
-    if path.endswith("/pending_deployments"): return []
-    if path.endswith("/approvals"): return [copy.deepcopy(review)]
+    run = path.split("/actions/runs/")[1].split("/")[0]
+    if path.endswith("/pending_deployments"): return copy.deepcopy(native_pending.get(run, []))
+    if path.endswith("/approvals"):
+        return copy.deepcopy(native_reviews[run] if run in native_reviews else [review])
     assert path.endswith("/actions/runs/78"), path
     return copy.deepcopy(successor)
 def pages(path):
@@ -5648,8 +5651,59 @@ with patch.dict(os.environ, {"COPILOT_CLI_AUTHORITY_DIR": str(directory), "GITHU
     reject(); intent.unlink()
     read()
     assert {path.name: path.read_bytes() for path in directory.iterdir()} == before
+    def refuse(reason):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            try:
+                read()
+            except SystemExit:
+                assert reason in stderr.getvalue(), stderr.getvalue()
+                return
+        raise AssertionError(f"ungated held handoff accepted: {reason}")
+    stale = a.utc_now() - dt.timedelta(seconds=2 * a.AUTHORITY_TTL_SECONDS)
+    ungated = dict(record("oci-live-data-resume-deploy", 77, old, native, "issued"),
+                   createdAt=a.utc_text(stale),
+                   expiresAt=a.utc_text(stale + dt.timedelta(seconds=a.AUTHORITY_TTL_SECONDS)))
+    native_reviews["77"] = []
+    save(ungated)
+    before = {path.name: path.read_bytes() for path in directory.iterdir()}
+    read()
+    assert {path.name: path.read_bytes() for path in directory.iterdir()} == before
+    inflight = dict(ungated, state="inflight", inflightApproval=dict(
+        runId=77, operation="oci-live-data-resume-deploy", environmentId=901, gateKey="a" * 64,
+        claimedAt=ungated["createdAt"], previousState="issued", reviewer="fixture-cli",
+        approvalComment=review["comment"], approvalCountBefore=0))
+    for bad in (
+        producer, dict(ungated, state="consumed"), dict(ungated, state="claimed"),
+        dict(ungated, state="retired"), inflight, dict(ungated, approvals=producer["approvals"]),
+        dict(ungated, operation="oci-live-data-continue-held-handoff"),
+    ):
+        save(bad); refuse("ungated physical producer has no exact issued dispatch authority")
+    save(ungated)
+    for gate, value, reason in (
+        (native_pending, [{"environment": {"name": "oci-migration"}}], "still has a pending gate"),
+        (native_pending, None, "still has a pending gate"),
+        (native_reviews, None, "approval history is incomplete or extended"),
+        (native_reviews, {}, "approval history is incomplete or extended"),
+        (native_reviews, [review, review], "approval history is incomplete or extended"),
+        (native_reviews, [dict(review, comment="different owner")], "no exact native CLI approval receipt"),
+        (native_reviews, [review], "physical producer has no consumed owned authority"),
+    ):
+        gate["77"] = value; refuse(reason); native_pending.pop("77", None); native_reviews["77"] = []
+    read()
+    successor.update(status="completed", conclusion="success")
+    with patch.object(m, "failed_deploy_native_inputs", return_value=dispatch):
+        native_reviews["78"] = []; read()
+        native_pending["78"] = [{"environment": {"name": "oci-migration"}}]
+        refuse("still has a pending gate"); native_pending.clear()
+        native_reviews["78"] = [review]; refuse("no exact native CLI approval receipt")
+        native_reviews["78"] = [dict(
+            review, comment="Copilot CLI exact-run approval: oci-live-data-continue-held-handoff")]
+        read()
+    successor.update(status="waiting", conclusion=None); native_reviews.clear(); save(producer)
+    read()
 PY
-ok "fresh private authority and immutable pre-producer issued history; reruns, partial jobs, pending gates, drift and unresolved owners reject without ledger mutation"
+ok "fresh private authority and immutable pre-producer issued history; reruns, partial jobs, pending gates, drift and unresolved owners reject without ledger mutation; ungated owners need exact issued dispatch records"
 
 PYTHONDONTWRITEBYTECODE=1 python3 -I - "$VALIDATOR" "$WORK" <<'PY'
 import contextlib
