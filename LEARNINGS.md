@@ -36,7 +36,7 @@ Working guide, not policy: [CONTRIBUTING.md](CONTRIBUTING.md) owns rules, [agent
 ## Release and infrastructure
 
 - Validate every prerequisite before one-use authority and preserve lineage; a post-claim revalidation must not treat its own claim as foreign.
-- Each emitted authority profile needs a chained fixture using its real native-input parser; a mocked parser cannot prove the next consumer can read the producer's logs.
+- Test each emitted authority profile end-to-end with its real native-input parser.
 - File seals bind inode, never `st_dev`.
 - Disable `oci-live-data-rollout` once its run has a real job (its guard fails after 180 s); dispatch `oci-production-deploy` before the handoff lease expires. `release-chain-stan.sh --chain` does both; see its [stage budgets](docs/wiki/Release-Orchestration.md).
 - Fenced data recovery stops every writer: use it only for data, never for an app, probe or telemetry fault.
