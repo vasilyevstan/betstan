@@ -1845,9 +1845,12 @@ unique method/URL/body fingerprint bind it to the exact request consumed by the
 existing retry helper. Missing or ambiguous attribution, unhandled HTTP failures,
 and application console errors still block acceptance; retries are not broadened.
 After reselecting a declined live quote, acceptance waits for both the
-authoritative API row and the rendered Slip to clear its decline state before
-placing again. An API-only read does not refresh the browser's board-confirmation
-snapshot. Board conflicts remain failures, not additional retry exceptions.
+authoritative API row and the rendered selection row to clear its moderation
+feedback before placing again. An API-only read does not refresh the browser's
+board-confirmation snapshot. The whole-ticket banner may retain feedback from
+the previous attempt even after the selection is fresh; its disappearance is
+not a placement prerequisite. Board conflicts remain failures, not additional
+retry exceptions.
 Before terminal assertions, `browser-errors.json` retains bounded sanitized
 attribution: method/path/status, a fixed allowed reason for handled rejections,
 and error source where relevant. It excludes bodies, query strings, raw console
