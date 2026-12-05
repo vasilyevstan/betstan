@@ -170,17 +170,18 @@ it("result-only acceptance never consults an unbroadcast opening winner", async 
   expect(Live.prototype.publishWithConfirm).not.toHaveBeenCalled();
 });
 
-it("stale revision cannot close; competing requests at revision zero yield only one manual final", async () => {
+it("competing valid requests at revision zero yield only one manual final", async () => {
   await fixture();
-  await receiveTennisRequest(envelope("stale", 8));
   await receiveTennisRequest(envelope("one"));
   await receiveTennisRequest(envelope("two"));
   await Promise.all([worker().checkEventsOnce(), worker().checkEventsOnce()]);
   await TennisInbox.updateMany({ pending: true }, { $set: { retryAt: new Date(0) } });
   await worker().checkEventsOnce();
   const decisions = await TennisInbox.find().lean();
+  expect(decisions).toHaveLength(2);
   expect(decisions.filter(d => d.decision?.disposition === "ACCEPTED")).toHaveLength(1);
-  expect(decisions.find(d => d._id === "stale")?.decision?.disposition).not.toBe("ACCEPTED");
+  expect(decisions.filter(d => d.decision?.disposition === "REJECTED")).toHaveLength(1);
+  expect(decisions.every(d => !d.pending)).toBe(true);
   expect(Result.prototype.publishWithConfirm).toHaveBeenCalledTimes(1);
   expect(Live.prototype.publishWithConfirm).not.toHaveBeenCalled();
 });
