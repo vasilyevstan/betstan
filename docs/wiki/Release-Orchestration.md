@@ -1066,6 +1066,10 @@ requires an unchanged, valid record with no in-flight approval, source-bound
 policy, workflow and input-hash validation, matching native latest/first-attempt
 identity, complete terminal jobs, run and job completion strictly before the
 held producer began, no pending gates, and two consistent fresh collections.
+Latest and first-attempt run timestamps, and the creation, start and completion
+ordering of runs and jobs, may differ only by GitHub's one-second rounding; job
+completion is still compared exactly with the run end, and run and job
+completion exactly with the held producer.
 Its transport must not bind the held producer or successor; only the same
 fully bound intent may share the qualification. Independent unresolved intents,
 claimed or in-flight records, and any record that fails qualification remain

@@ -5616,7 +5616,7 @@ with patch.dict(os.environ, {"COPILOT_CLI_AUTHORITY_DIR": str(directory), "GITHU
     ):
         historical_run[field] = bad; reject()
         historical_run.clear(); historical_run.update(copy.deepcopy(original_historical_run))
-    historical_first["updated_at"] = "2026-10-07T06:01:01Z"; reject()
+    historical_first["updated_at"] = "2026-10-07T06:01:02Z"; reject()
     historical_first["updated_at"] = historical_run["updated_at"]
     original_job = copy.deepcopy(historical_jobs[0])
     historical_jobs[0].pop("id"); reject(); historical_jobs[0]["id"] = original_job["id"]
@@ -5733,8 +5733,34 @@ with patch.dict(os.environ, {"COPILOT_CLI_AUTHORITY_DIR": str(directory), "GITHU
     refuse("exceeds its native qualification bound")
     for value in live: (directory / f"{value['runId']}.json").unlink()
     read()
+    original_first = copy.deepcopy(historical_first)
+    skipped = dict(conclusion="skipped", steps=[], created_at="2026-10-07T06:00:03Z",
+                   started_at="2026-10-07T06:00:03Z")
+    for run, first, job, reason in (
+        ({}, {"updated_at": "2026-10-07T06:01:01Z"}, {}, None),
+        ({"created_at": "2026-10-07T06:00:02Z"}, {"created_at": "2026-10-07T06:00:03Z"}, {}, None),
+        ({}, {}, {"created_at": "2026-10-07T05:59:59Z"}, None),
+        ({}, {}, dict(skipped, completed_at="2026-10-07T06:00:02Z"), None),
+        ({}, {"updated_at": "2026-10-07T06:01:02Z"}, {}, "first-attempt observations disagree"),
+        ({}, {"conclusion": "failure"}, {}, "first-attempt observations disagree"),
+        ({"created_at": "2026-10-07T06:00:04Z"}, {"created_at": "2026-10-07T06:00:04Z"}, {},
+         "native chronology is inconsistent"),
+        ({"updated_at": "2026-10-07T07:59:59Z"}, {"updated_at": held["created_at"]}, {},
+         "did not finish strictly before the held producer"),
+        ({}, {}, {"created_at": "2026-10-07T05:59:58Z"}, "job completion is outside its native window"),
+        ({}, {}, dict(skipped, completed_at="2026-10-07T06:00:01Z"),
+         "job completion is outside its native window"),
+        ({}, {}, dict(skipped, created_at="2026-10-07T06:00:02Z", started_at="2026-10-07T06:00:04Z",
+                      completed_at="2026-10-07T06:00:02Z"), "job chronology is inconsistent"),
+    ):
+        historical_run.update(run); historical_first.update(first); historical_jobs[0].update(job)
+        read() if reason is None else refuse(reason)
+        for value, saved in ((historical_run, original_historical_run),
+                             (historical_first, original_first), (historical_jobs[0], original_job)):
+            value.clear(); value.update(copy.deepcopy(saved))
+    read()
 PY
-ok "fresh private authority and immutable pre-producer issued history; reruns, partial jobs, pending gates, drift and unresolved owners reject without ledger mutation; ungated owners need exact issued dispatch records; only authority live at producer creation is qualified within its bound"
+ok "fresh private authority and immutable pre-producer issued history; reruns, partial jobs, pending gates, drift and unresolved owners reject without ledger mutation; ungated owners need exact issued dispatch records; only authority live at producer creation is qualified within its bound; run and attempt timestamps may differ only by native 1s rounding"
 
 PYTHONDONTWRITEBYTECODE=1 python3 -I - "$VALIDATOR" "$WORK" <<'PY'
 import contextlib

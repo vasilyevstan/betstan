@@ -7206,9 +7206,13 @@ def held_handoff_authority(repository, held, subject_sha, dispatch_inputs, succe
             "created_at", "run_started_at", "updated_at",
         )
         terminal = {"success", "failure", "cancelled", "skipped"}
+        # GitHub rounds run, attempt and job timestamps independently by up to 1s; only
+        # ordering tolerates that, never completion against the run end or the producer.
+        timestamps, skew = ("created_at", "run_started_at", "updated_at"), dt.timedelta(seconds=1)
         observations = []
         for _ in range(2):
             latest, first = gh_api(endpoint), gh_api(endpoint + "/attempts/1")
+            windows = []
             for run in (latest, first):
                 authority.validate_run_against_record(run, record)
                 if (
@@ -7219,14 +7223,20 @@ def held_handoff_authority(repository, held, subject_sha, dispatch_inputs, succe
                     or run["status"] != "completed" or run["conclusion"] not in terminal
                 ):
                     fail(f"{label} historical issued run is not an exact terminal first attempt")
-                created, started, ended = (
-                    parse_timestamp(run[key], label)
-                    for key in ("created_at", "run_started_at", "updated_at")
-                )
-                if not created <= started <= ended < cutoff:
+                windows.append([parse_timestamp(run[key], label) for key in timestamps])
+                created, started, ended = windows[-1]
+                if not created - skew <= started <= ended:
+                    fail(f"{label} issued run native chronology is inconsistent")
+                if not ended < cutoff:
                     fail(f"{label} issued run did not finish strictly before the held producer")
-            if any(type(latest[key]) is not type(first[key]) or latest[key] != first[key] for key in keys):
+            if (
+                any(type(latest[key]) is not type(first[key]) for key in keys)
+                or any(latest[key] != first[key] for key in keys if key not in timestamps)
+                or any(abs(observed - attempt) > skew for observed, attempt in zip(*windows))
+            ):
                 fail(f"{label} historical issued first-attempt observations disagree")
+            created = max(window[0] for window in windows)
+            ended = min(window[2] for window in windows)
             jobs = jobs_for_run(repository, str(record["runId"]), label)
             job_ids = set()
             for job in jobs:
@@ -7244,12 +7254,15 @@ def held_handoff_authority(repository, held, subject_sha, dispatch_inputs, succe
                     fail(f"{label} historical issued job step inventory is malformed")
                 job_created = parse_timestamp(job.get("created_at"), label)
                 job_ended = parse_timestamp(job.get("completed_at"), label)
-                if not created <= job_created <= job_ended <= ended or not job_ended < cutoff:
+                if (
+                    not created - skew <= job_created <= job_ended + skew
+                    or not job_ended <= ended or not job_ended < cutoff
+                ):
                     fail(f"{label} historical issued job completion is outside its native window")
                 if job.get("started_at") is None:
                     if job["conclusion"] not in {"cancelled", "skipped"} or job["steps"] != []:
                         fail(f"{label} historical issued job has ambiguous execution evidence")
-                elif not job_created <= parse_timestamp(job["started_at"], label) <= job_ended:
+                elif not job_created <= parse_timestamp(job["started_at"], label) <= job_ended + skew:
                     fail(f"{label} historical issued job chronology is inconsistent")
                 for step in steps:
                     if (
