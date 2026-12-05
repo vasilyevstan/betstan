@@ -357,6 +357,12 @@ const selectLiveMarket = async ({
         timeout: 10000,
         intervals: [250, 500, 1000],
       }).toBe(true);
+      // APIRequestContext reads do not update React's placement snapshot.
+      const liveBoard = board(page, 'LIVE');
+      const selectedRow = liveBoard.locator('.slip-row-card').filter({ hasText: fixture.name });
+      await expect(selectedRow).toHaveCount(1);
+      await expect(selectedRow.locator('.slip-row-card__moderation')).toHaveCount(0);
+      await expect(liveBoard.locator('.slip-board__decline')).toHaveCount(0);
       return acceptedQuote;
     }
 

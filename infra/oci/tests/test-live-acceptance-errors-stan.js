@@ -282,7 +282,7 @@ async function browserCases() {
     }
     for (const scenario of [
       'stale', 'version', 'overlap', 'identical-overlap', 'console', 'worker',
-      'server-error', 'unexpected-selection', 'invalid-status',
+      'server-error', 'unexpected-selection', 'invalid-status', 'delayed-board',
     ]) {
       const reason = {
         version: 'Market version mismatch', 'unexpected-selection': 'Unexpected selection failure',
@@ -319,7 +319,11 @@ async function browserCases() {
           response.end(`<!doctype html><article aria-label="Fixture">
 <section data-market-type="SECOND_HALF_SCORE">
 <span class="event-market-meta">1</span><button aria-label="Select 1">Select</button>
-</section></article><script>
+</section></article>
+<section aria-labelledby="slip-board-title-LIVE">
+<div class="slip-row-card">Fixture${scenario === 'delayed-board'
+  ? '<div class="slip-row-card__moderation">Declined: Quote changed</div>' : ''}</div>
+</section><script>
 const initial = ${JSON.stringify(payload)};
 document.querySelector('button').onclick = async () => {
   const version = Number(document.querySelector('.event-market-meta').textContent);
@@ -334,6 +338,9 @@ document.querySelector('button').onclick = async () => {
   }));
   if (version === 1 && '${scenario}' === 'identical-overlap') requests.push(post(selected));
   await Promise.all(requests);
+  if (version > 1 && '${scenario}' === 'delayed-board') setTimeout(() => {
+    document.querySelector('.slip-row-card__moderation').remove();
+  }, 750);
   document.querySelector('.event-market-meta').textContent = String(version + 1);
   document.querySelector('button').setAttribute('aria-label', 'Select ' + (version + 1));
 };
@@ -359,6 +366,10 @@ document.querySelector('button').onclick = async () => {
         const selectionRejected = ['unexpected-selection', 'invalid-status'].includes(scenario);
         if (selectionRejected) await assert.rejects(selection, /Live selection fixture/);
         else await selection;
+        if (scenario === 'delayed-board') {
+          assert.equal(await page.locator('.slip-row-card__moderation').count(), 0,
+            'Selection must wait for the rendered recovered board, not only its API snapshot');
+        }
         if (scenario === 'console') {
           await page.evaluate((message) => console.error(message), resourceError(400));
         }
@@ -383,7 +394,7 @@ document.querySelector('button').onclick = async () => {
         assert.ok(priorErrors.length > 0, 'Original blanket assertion must reproduce red');
         const expectedConsole = {
           stale: 0, version: 0, overlap: 1, 'identical-overlap': 2, console: 1,
-          worker: 1, 'server-error': 1, 'unexpected-selection': 1, 'invalid-status': 1,
+          worker: 1, 'server-error': 1, 'unexpected-selection': 1, 'invalid-status': 1, 'delayed-board': 0,
         }[scenario];
         assert.equal(result.consoleErrors.length, expectedConsole, scenario);
         assert.equal(result.httpErrors.length, [
