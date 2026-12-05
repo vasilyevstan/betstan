@@ -7030,10 +7030,15 @@ def validate_historical_held_handoff_native(
 
 
 def native_cli_handoff_approval(repository, run_id, operation, label):
+    """Return ("gated", environment_id) or ("ungated", None) for an exact run."""
     endpoint = f"repos/{repository}/actions/runs/{run_id}"
-    if gh_api(endpoint + "/pending_deployments") != []:
+    pending = gh_api(endpoint + "/pending_deployments")
+    if type(pending) is not list or pending:
         fail(f"{label} consumed physical producer still has a pending gate")
     reviews = gh_api(endpoint + "/approvals")
+    # An environment without a reviewer rule leaves no native gate or review history.
+    if type(reviews) is list and not reviews:
+        return "ungated", None
     if not isinstance(reviews, list) or len(reviews) != 1 or not isinstance(reviews[0], dict):
         fail(f"{label} consumed owner approval history is incomplete or extended")
     review = reviews[0]
@@ -7048,7 +7053,7 @@ def native_cli_handoff_approval(repository, run_id, operation, label):
         or type(environments[0].get("id")) is not int or environments[0]["id"] < 1
     ):
         fail(f"{label} consumed owner has no exact native CLI approval receipt")
-    return environments[0]["id"]
+    return "gated", environments[0]["id"]
 
 
 def held_handoff_authority(repository, held, subject_sha, dispatch_inputs, successor_run_id, label):
@@ -7065,7 +7070,9 @@ def held_handoff_authority(repository, held, subject_sha, dispatch_inputs, succe
         "oci-live-data-continue-held-handoff" if native["confirmation"] == HELD_HANDOFF_CONFIRMATION
         else "oci-live-data-resume-deploy"
     )
-    environment_id = native_cli_handoff_approval(repository, str(held["id"]), operation, label)
+    gate, environment_id = native_cli_handoff_approval(
+        repository, str(held["id"]), operation, label,
+    )
     successor = None
     if successor_run_id:
         successor = gh_api(f"repos/{repository}/actions/runs/{successor_run_id}")
@@ -7148,11 +7155,18 @@ def held_handoff_authority(repository, held, subject_sha, dispatch_inputs, succe
             fail(f"{label} owned authority substituted its complete native tuple")
         return policy
     producer = authority.load_record(directory, str(held["id"]))
-    if producer["state"] != "consumed" or producer["inflightApproval"] is not None:
-        fail(f"{label} physical producer has no consumed owned authority")
+    if gate == "gated":
+        if producer["state"] != "consumed" or producer["inflightApproval"] is not None:
+            fail(f"{label} physical producer has no consumed owned authority")
+    elif (
+        gate != "ungated" or producer["state"] != "issued"
+        or producer["inflightApproval"] is not None or producer["approvals"] != []
+        or producer["operation"] != operation
+    ):
+        fail(f"{label} ungated physical producer has no exact issued dispatch authority")
     verify(producer, held["head_sha"], native, historical=True)
     authority.validate_run_against_record(held, producer)
-    if not any(
+    if gate == "gated" and not any(
         receipt["runId"] == held["id"] and receipt["operation"] == operation
         and receipt["environmentId"] == environment_id
         for receipt in producer["approvals"]
