@@ -38,7 +38,7 @@ Working guide, not policy: [CONTRIBUTING.md](CONTRIBUTING.md) owns rules, [agent
 - Validate every prerequisite before one-use authority and preserve lineage; a post-claim revalidation must not treat its own claim as foreign.
 - Test each emitted authority profile end-to-end with its real native-input parser.
 - File seals bind inode, never `st_dev`.
-- Disable `oci-live-data-rollout` once its run starts (180 s guard). With no deploy reviewers, `--chain` keeps `oci-production-deploy` enabled through live data so its `workflow_run` receiver deploys; never dispatch it ([chain](docs/wiki/Release-Orchestration.md)).
+- Disable `oci-live-data-rollout` once its run starts (180 s guard). Ungated deploys: `--chain` leaves `oci-production-deploy` enabled for `workflow_run`, never dispatched; a pre-runtime receiver failure never blocks continuation ([chain](docs/wiki/Release-Orchestration.md)).
 - Fenced data recovery stops every writer: use it only for data, never for an app, probe or telemetry fault.
 - Live acceptance tolerates legal transient states (resulted fixtures, retryable authority) via bounded reason-specific retries.
 - A withheld k3s checkpoint may recover via APT/journal at the same SHA; CRI reclaim needs a new SHA.

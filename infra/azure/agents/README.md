@@ -194,7 +194,11 @@ activation from the deploy run. Nothing dispatches or approves the deploy, its
 history proofs use the workflow's own token rather than the local quota, and
 every failure exit disables the workflow unless the receiver is still running.
 A missing receiver exits `2` with `reason=native-deploy-not-created`. This
-applies equally to a held-handoff continuation request.
+applies equally to a held-handoff continuation request. A receiver that failed
+before runtime (pre-runtime proof, no pending deployment, zero artifacts,
+`data_run_id` equal to the held run) does not block that continuation, even
+while its ungated dispatch authority stays `issued`; a receiver that reached
+runtime still does.
 Run it from a clean checkout at the request's `controlSha`, which must be the
 `master` tip:
 

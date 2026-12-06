@@ -5759,8 +5759,144 @@ with patch.dict(os.environ, {"COPILOT_CLI_AUTHORITY_DIR": str(directory), "GITHU
                              (historical_first, original_first), (historical_jobs[0], original_job)):
             value.clear(); value.update(copy.deepcopy(saved))
     read()
+    # An ungated dispatched deploy receiver of this held handoff stays issued;
+    # it is history only with native proof that it stopped before runtime.
+    deploy_policy = json.loads(subprocess.check_output(
+        ["bash", str(policy_path), "get", "oci-production-deploy"], text=True))
+    deploy_workflow = (original.parents[3] / ".github/workflows/oci-production-deploy.yml").read_text()
+    deploy_blob = hashlib.sha1(
+        f"blob {len(deploy_workflow.encode())}\0".encode() + deploy_workflow.encode()).hexdigest()
+    deploy_inputs = dict(
+        approved_sha=old, build_run_id="21", infrastructure_run_id="22", data_run_id="77",
+        checkpoint_source_sha=old, disk_checkpoint_run_id="23", baseline_recovery_run_id="0",
+        baseline_recovery_source_sha="none", confirmation="DEPLOY OCI EXACT SHA")
+    def deploy_record(inputs):
+        normalized = a.validate_request_data(dict(
+            schemaVersion=a.REQUEST_SCHEMA, repository=repository, operation="oci-production-deploy",
+            controlSha=old, subjectSha=old, targetSha=None, inputs=inputs),
+            deploy_policy, repository, old)
+        return dict(a.build_dispatch_record(
+            normalized, deploy_policy, repository, 414, deploy_blob, 90, url(90)), state="issued")
+    receiver = deploy_record(deploy_inputs)
+    receiver_run = dict(
+        id=90, workflow_id=414, path=".github/workflows/oci-production-deploy.yml", head_sha=old,
+        head_branch="master", event=receiver["event"], head_repository={"full_name": repository},
+        run_attempt=1, display_title=receiver["displayTitle"], html_url=receiver["runUrl"],
+        status="completed", conclusion="failure")
+    receiver_calls, receiver_change = [], {}
+    def receiver_proof(repo, run_id, held_value, label):
+        receiver_calls.append((repo, run_id, held_value["id"]))
+        if "fail" in receiver_change:
+            m.fail(f"{label} receiver did not stop before runtime")
+        if "save" in receiver_change:
+            save(receiver_change["save"])
+        return (dict(copy.deepcopy(receiver_run), **receiver_change.get("run", {})),
+                dict(copy.deepcopy(receiver["inputs"]), **receiver_change.get("inputs", {})))
+    def deploy_sources(repo, sha, path, label):
+        if path.endswith("oci-production-deploy.yml"):
+            return deploy_workflow
+        return policy_bytes if path.endswith("policy-stan.sh") else workflow
+    with patch.object(m, "held_source_bytes", side_effect=deploy_sources), \
+            patch.object(m, "pre_runtime_held_receiver", side_effect=receiver_proof):
+        save(receiver)
+        before = {path.name: path.read_bytes() for path in directory.iterdir()}
+        read()
+        assert receiver_calls == [(repository, 90, 77)]
+        assert {path.name: path.read_bytes() for path in directory.iterdir()} == before
+        for change, reason in (
+            ({"fail": True}, "did not stop before runtime"),
+            ({"inputs": {"build_run_id": "29"}}, "substituted its issued dispatch tuple"),
+            ({"run": {"html_url": url(91)}}, "substituted its issued dispatch tuple"),
+            ({"save": dict(receiver, state="claimed")}, "changed during native qualification"),
+        ):
+            receiver_change.clear(); receiver_change.update(change)
+            refuse(reason); save(receiver)
+        receiver_change.clear(); receiver_change["run"] = {"head_sha": new}
+        reject(); receiver_change.clear()
+        for bad in (
+            deploy_record(dict(deploy_inputs, data_run_id="78")),
+            deploy_record(dict(deploy_inputs, build_run_id="78")),
+            dict(record("oci-live-data-resume-deploy", 90, old,
+                        dict(native, prerequisite_run_id="77"), "issued")),
+        ):
+            save(bad); refuse("historical issued transport binds the current handoff")
+        save(dict(receiver, approvals=producer["approvals"])); reject()
+        (directory / "90.json").unlink()
+    read()
 PY
 ok "fresh private authority and immutable pre-producer issued history; reruns, partial jobs, pending gates, drift and unresolved owners reject without ledger mutation; ungated owners need exact issued dispatch records; only authority live at producer creation is qualified within its bound; run and attempt timestamps may differ only by native 1s rounding"
+
+PYTHONDONTWRITEBYTECODE=1 python3 -I - "$VALIDATOR" <<'PY'
+import contextlib, copy, importlib.util, io, sys
+from unittest.mock import patch
+spec = importlib.util.spec_from_file_location("pre_runtime_receiver", sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+repository, source = "example/repo", "1" * 40
+held = {"id": 77, "created_at": "2026-10-07T08:00:00Z"}
+receiver = dict(
+    id=90, workflow_id=414, path=".github/workflows/oci-production-deploy.yml", head_sha=source,
+    head_branch="master", event="workflow_dispatch", head_repository={"full_name": repository},
+    run_attempt=1, status="completed", conclusion="failure", display_title=f"oci-deploy {source}",
+    created_at="2026-10-07T09:40:00Z", updated_at="2026-10-07T09:45:00Z")
+native = {"approved_sha": source, "data_run_id": "77"}
+state, latest_reads, jobs_calls = {}, [], []
+def api(endpoint):
+    if endpoint.endswith("/pending_deployments"):
+        return copy.deepcopy(state.get("pending", []))
+    first = endpoint.endswith("/attempts/1")
+    if not first:
+        latest_reads.append(endpoint)
+    value = dict(copy.deepcopy(receiver), **state.get("first" if first else "latest", {}))
+    if state.get("drift") and len(latest_reads) > 1:
+        value["updated_at"] = "2026-10-07T09:45:01Z"
+    return value
+def jobs(repo, run_id, profile, label):
+    jobs_calls.append((repo, run_id, profile))
+    return state.get("jobs", ("skipped", "skipped", "skipped"))
+def call():
+    latest_reads.clear(); jobs_calls.clear()
+    with patch.object(m, "gh_api", side_effect=api), \
+            patch.object(m, "validate_failed_deploy_jobs", side_effect=jobs), \
+            patch.object(m, "failed_deploy_native_inputs",
+                         side_effect=lambda *args: copy.deepcopy(state.get("native", native))):
+        return m.pre_runtime_held_receiver(repository, 90, held, "fixture receiver")
+def refuse(reason):
+    stderr = io.StringIO()
+    with contextlib.redirect_stderr(stderr):
+        try:
+            call()
+        except SystemExit:
+            assert reason in stderr.getvalue(), (reason, stderr.getvalue())
+            return
+    raise AssertionError(f"receiver accepted: {reason}")
+run, inputs = call()
+assert run == receiver and inputs == native
+assert jobs_calls == [(repository, "90", "oci-failed-deploy-retained-hold-v1")] * 2
+state["latest"] = state["first"] = {"event": "workflow_run"}
+assert call()[0]["event"] == "workflow_run"
+not_receiver = "is not an exact failed first-attempt receiver"
+for change in (
+    {"conclusion": "success"}, {"conclusion": "cancelled"}, {"status": "in_progress"},
+    {"run_attempt": 2}, {"run_attempt": True}, {"id": 91}, {"id": True}, {"event": "push"},
+    {"path": ".github/workflows/oci-live-data-rollout.yml"}, {"head_branch": "dev"},
+    {"head_repository": {"full_name": "other/repo"}}, {"head_sha": "abc"},
+    {"created_at": "2026-10-07T07:59:59Z"},
+):
+    state = {"latest": change, "first": change}; refuse(not_receiver)
+state = {"first": {"updated_at": "2026-10-07T09:45:01Z"}}
+refuse("receiver first-attempt observations disagree")
+for change, reason in (
+    ({"pending": [{"environment": {"name": "oci-production"}}]}, "retains pending deployment authority"),
+    ({"pending": None}, "retains pending deployment authority"),
+    ({"jobs": ("success", "skipped", "skipped")}, "did not stop before runtime"),
+    ({"jobs": None}, "did not stop before runtime"),
+    ({"native": dict(native, data_run_id="78")}, "does not bind the held handoff"),
+    ({"native": None}, "does not bind the held handoff"),
+    ({"drift": True}, "changed between complete collections"),
+):
+    state = change; refuse(reason)
+PY
+ok "a failed deploy receiver of a held handoff is history only with two equal native proofs that it stopped before runtime, uploaded nothing and binds that handoff"
 
 PYTHONDONTWRITEBYTECODE=1 python3 -I - "$VALIDATOR" "$WORK" <<'PY'
 import contextlib
@@ -7522,6 +7658,13 @@ cutoff_job = {
                "started_at": "2026-10-07T10:00:00Z"}],
 }
 history_mutation = ""
+pre_runtime_row, pre_runtime_drift, pre_runtime_calls = {}, {}, []
+pre_runtime_failure = False
+def pre_runtime_proof(repository, run_id, held, label):
+    pre_runtime_calls.append((repository, run_id, held["id"]))
+    if pre_runtime_failure:
+        m.fail(f"{label} receiver did not stop before runtime")
+    return dict(copy.deepcopy(pre_runtime_row), **pre_runtime_drift), {"data_run_id": "77"}
 history_reads = []
 history_order = []
 successor_observations = {}
@@ -7620,6 +7763,16 @@ def history_pages(endpoint):
         if history_mutation == "later" and "&created=" not in endpoint:
             rows.append({**rows[0], "id": 79, "created_at": "2026-10-07T11:00:00Z",
                          "updated_at": "2026-10-07T11:30:00Z"})
+        if history_mutation.startswith("pre-runtime"):
+            rows[0].update(
+                workflow_id=5, head_sha=source, event="workflow_dispatch", run_attempt=1,
+                display_title=f"oci-deploy {source}", conclusion="failure",
+                created_at="2026-10-07T09:40:00Z", updated_at="2026-10-07T09:45:00Z",
+            )
+            if history_mutation == "pre-runtime-late": rows[0]["updated_at"] = "2026-10-07T10:00:01Z"
+            if history_mutation == "pre-runtime-success": rows[0]["conclusion"] = "success"
+            if history_mutation == "pre-runtime-foreign-sha": rows[0]["head_sha"] = "f" * 40
+            pre_runtime_row.clear(); pre_runtime_row.update(copy.deepcopy(rows[0]))
     total = len(rows)
     if history_mutation == "incomplete": total += 1
     if history_mutation == "bound": total = 1000
@@ -7708,6 +7861,18 @@ with patch.object(m, "gh_api", side_effect=history_api), \
                              "duplicated-successor", "held-updated", "held-status",
                              "held-conclusion"):
         reject(history_call)
+    with patch.object(m, "pre_runtime_held_receiver", side_effect=pre_runtime_proof):
+        # A failed receiver of this held handoff is history only when native
+        # evidence proves it stopped before runtime, before the successor cutoff.
+        history_mutation = "pre-runtime"
+        assert history_call() == proof
+        assert pre_runtime_calls == [("example/repo", 76, 77)]
+        for drift in ({"updated_at": "2026-10-07T09:45:01Z"}, {"event": "workflow_run"},
+                      {"run_attempt": True}):
+            pre_runtime_drift.update(drift); reject(history_call); pre_runtime_drift.clear()
+        pre_runtime_failure = True; reject(history_call); pre_runtime_failure = False
+        for history_mutation in ("pre-runtime-late", "pre-runtime-success", "pre-runtime-foreign-sha"):
+            reject(history_call)
     history_mutation = ""
     reject(lambda: history_call("99"))
     immutable_wrong = (

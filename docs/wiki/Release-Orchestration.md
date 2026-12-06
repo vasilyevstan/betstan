@@ -819,6 +819,17 @@ review history; inside the workflow the ungated check can only confirm that no
 review and no pending gate exist. A gated environment still requires the exact
 CLI approval receipt. The dispatcher's competing-authority scan does not
 re-qualify issued authority that expired before the held producer was created.
+A failed `oci-production-deploy` receiver of the same held handoff (dispatched
+or `workflow_run`, created after the held producer) does not block its
+continuation when it provably stopped before runtime. Two equal complete native
+observations must show an exact failed first attempt with no pending deployment
+and the `oci-failed-deploy-retained-hold-v1` pre-runtime proof: admission or
+provenance failed, every later step skipped except the always-run set, and zero
+artifacts. Its native `data_run_id` must equal the held run. An ungated dispatched
+receiver's still-`issued` authority qualifies only with no approvals, binding only
+the held run, and native inputs equal to its record. The complete history scan
+accepts such a receiver only before any successor cutoff and within source
+ancestry. Any other receiver, including one that reached runtime, still blocks.
 The current-source held-producer reader expects the legacy accounting preflight
 to be skipped and fails closed unless the reviewed workflow restricts that step
 to the `reconcile-risk-accounting` phase.
