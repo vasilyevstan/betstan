@@ -831,6 +831,24 @@ receiver's still-`issued` authority qualifies only with no approvals, binding on
 the held run, and native inputs equal to its record. The complete history scan
 accepts such a receiver only before any successor cutoff and within source
 ancestry. Any other receiver, including one that reached runtime, still blocks.
+A failed continuation of the same held handoff (`oci-live-data-rollout`,
+dispatched with `held_handoff_run_id` equal to the held run) likewise does not
+block a continuation at a newer `master` SHA when it provably stopped in its
+read-only admission step: two equal native observations of an exact failed
+first attempt, no pending deployment, the workflow's own step list at the run's
+SHA showing every step before admission succeeded, admission failed, every
+later step skipped except the always-run upload and cleanup steps, and zero
+artifacts. Its still-`issued` authority qualifies only with no approvals,
+binding only the held run, and native inputs equal to its record. This applies
+in expired-handoff recoveries too: the native outcome of the admission step
+routes a failed live-data run, so a run that passed admission is history only
+as that recovery's provenance-read failure. A
+continuation that reached its lock, provenance or runtime still blocks.
+Native GitHub reads in the upstream-binding validator report the HTTP status
+on failure and wait for GitHub's rate-limit reset (primary) or one minute
+(secondary) before retrying a response GitHub marks as rate limited, within a
+3,900-second budget. A bare 403/429 without a rate-limit message still fails
+closed, and single reads still never retry other failures.
 The current-source held-producer reader expects the legacy accounting preflight
 to be skipped and fails closed unless the reviewed workflow restricts that step
 to the `reconcile-risk-accounting` phase.

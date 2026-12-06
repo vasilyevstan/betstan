@@ -200,7 +200,12 @@ applies equally to a held-handoff continuation request. A receiver that failed
 before runtime (pre-runtime proof, no pending deployment, zero artifacts,
 `data_run_id` equal to the held run) does not block that continuation, even
 while its ungated dispatch authority stays `issued`; a receiver that reached
-runtime still does.
+runtime still does. A failed continuation of the same held handoff that stopped
+in its read-only admission step (exact step outcomes, no pending deployment,
+zero artifacts) likewise does not block a continuation at a newer `master` SHA;
+one that reached its lock, provenance or runtime still does. Validator reads
+wait for GitHub's rate-limit reset instead of failing on the first rate-limited
+response, and report the HTTP status of any read failure.
 Run it from a clean checkout at the request's `controlSha`, which must be the
 `master` tip:
 
