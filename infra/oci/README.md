@@ -187,96 +187,14 @@ checks those values against both the workflow run and Azure journal. Set and
 clear these variables in the `azure-migration-recovery` environment; an
 environment value overrides a repository value with the same name.
 
-## Bounded held-baseline incident restoration
+## Held-baseline incident restoration
 
-`oci-live-data-incident-restore` is the single reviewed recovery path for the
-authenticated held baseline sealed in
-`infra/oci/incident/manifest.json`. It is not a reusable rollback framework:
-the manifest path, owner run, two owner artifacts, historical image/build
-root, infrastructure checkpoint, base control, lock preimage, and confirmation
-are fixed in the checked-out control commit. There is no caller-supplied
-manifest or digest and no upstream-run-binding fallback.
+`oci-live-data-incident-restore` is a one-off recovery path bound to the
+sealed `infra/oci/incident/manifest.json`; it is not a rollback framework.
+Normal recovery follows
+[Release Orchestration](../../docs/wiki/Release-Orchestration.md#kill-switch-and-rollback).
 
-`incident_manifest_stan.py` accepts only exact run and artifact endpoints,
-uses at most 24 GitHub requests, and binds the rollout, baseline, and
-infrastructure artifacts by exact ID, name, owner run, digest, size, expiry,
-member set, and member hashes. It rejects unsafe ZIPs and expired or drifting
-evidence, proves current-control ancestry and canonical image-input equality,
-and reconstructs the ten-service baseline only after its checksums and
-semantics pass. The single rollout job then proves exclusivity, the active
-ingress write fence, seven quiesced writers, all ten live images, and the
-complete expired lock preimage before any mutation.
-
-The initial request keeps all incident-continuation inputs neutral. After an
-exact first-attempt incident run ends in `failure` or `cancelled`, the
-protected dispatcher may issue one successor from the unique authority leaf.
-That successor binds the prior issued/consumed authority and approval receipt,
-exact run response, generation, manifest/journal identity, and fresh
-production exclusivity. Same-SHA races have one winner. A descendant control
-is accepted only after explicit journal-control handoff proof establishes
-ancestry, identical fixed manifest bytes, and unchanged canonical image
-inputs. Approval repeats the exact predecessor and exclusivity checks; direct
-workflow reruns are not continuation authority.
-
-The only takeover is `replace-expired-active`: one resource-versioned
-active-to-active replacement with generation increment and incident
-manifest/run/control bindings. It never uses generic acquisition, retry,
-force release, or a released intermediate state. A named predecessor may be
-another exact manifest-bound incident generation; strict release removes all
-incident fields so the ordinary lock shape remains canonical. Takeover
-authority comes from provider timestamps, never runner clocks.
-
-Restoration keeps the HTTP fence active while exact images and replica counts
-return. A normal failure re-quiesces every writer while the exact incident
-lock and fence remain. A resource-versioned continuation ConfigMap records
-the active and released lock postimages and the fenced, unfenced, readiness,
-sealed, and published phases. A later first-attempt run can therefore
-reconcile cancellation, uncertain release responses, fence-release crashes,
-readiness or sealing interruption, and ambiguous artifact publication without
-replaying the takeover CAS. A terminal run whose journal is already
-`published` authenticates that state, emits a checksummed non-deployable
-already-published receipt, and completes only the remaining runner cleanup;
-it does not replay restoration or publication transitions. If the active CAS
-succeeded before the journal was
-updated, classification authenticates and adopts the live successor only when
-its UID is unchanged, numeric resource version strictly advances, generation
-is exactly incremented, acquisition is not earlier than the authenticated
-predecessor lease expiry, owner/run/control and fields are exact, and the lease
-uses the fixed takeover duration. The first unjournaled successor is compared
-directly with the fixed held preimage. After adoption, only the adopted
-authority-derived control and a fresh handoff proof may authenticate the next
-CAS, allowing strict A-to-B-to-C generations without accepting a caller
-substitution. The journal can repeat that adoption across multiple
-takeover/hard-kill cycles; changed identity, skipped generation, foreign
-binding, malformed lease, unknown fields, or an unfenced successor fails
-without a journal write.
-
-Every generation also journals its exact runner-access identity: the OKE NSG
-rule ID and bound description/CIDR/expiry, or the k3s Bastion session ID and
-deterministic session name. Before opening current access, a continuation
-reconciles the complete bounded authority-linked predecessor lineage by exact
-identity. Each protected generation inherits the prior canonical lineage and
-appends its immediate predecessor authority digest, run, control, and
-generation, even when that predecessor failed cleanup before opening any
-resource or reaching the journal. A genuine not-applied delete therefore
-cannot discard an older obligation: the next continuation retries every exact
-lineage resource oldest-first, preserves unrelated resources, and cannot
-complete while one remains. A continuation that finds `published` also
-removes and confirms absence of every journaled predecessor and current
-access resource and requires the local cleanup state before it can emit the
-already-published receipt. Applied-then-error deletion and process restart are
-reconciled by one exact reread without replaying restoration, readiness, or
-publication. The 32-generation fixed lineage bound and authority records
-replace any open-ended resource discovery.
-
-Success requires the complete live-betting
-readiness contract: exact workloads and images, API and SSE behavior,
-RabbitMQ queues and consumers, shared topology, and primary/redirect/
-diagnostic routing. The workflow then uploads only the non-deployable
-`oci-live-data-incident-restore-<run>-1` evidence with nested checksum
-manifests and exact lock/state postimages; failures after manifest
-authentication also produce checksummed non-deployable evidence. Deploy,
-activate, rollback, build, and trusted-CI paths are not part of this operation.
+## Capacity-acquirer IAM
 
 The capacity-acquirer identity needs only `VOLUME_INSPECT`, `VOLUME_UPDATE`,
 and `VOLUME_DELETE` in the deployment compartment for boot-volume
@@ -488,144 +406,12 @@ concurrent retirement fixture isolation without masking failed suites.
 
    Non-CRI finalization permits only uniquely proven diagnosis-candidate CRI
    additions; removals and foreign or ambiguous additions fail closed.
-   A release-eligible first-attempt k3s finalize diagnosis, APT reclaim, or
-   `system-journal` reclaim seals one canonical
-   `k3s-release-disk-checkpoint.v1` artifact named
-   `oci-release-disk-checkpoint-<source-sha>-<producer-run-id>-1`. Exact integer
-   bytes from both the kubelet node-filesystem evidence and an independent raw
-   root `df` measurement must each satisfy
-   `usedBytes * 100 <= capacityBytes * 70`; equality passes. Immutable CRI
-   evidence must prove all ten candidate images plus complete rollback
-   residency. CRI reclaim, incomplete or unhealthy state, reruns, and identity
-   drift are ineligible.
-   OKE finalize emits only common fields with
-   `terminalStatus=RELEASE_ELIGIBLE` and `disposition=NOT_APPLICABLE`, without
-   fabricated disk fields. The strict k3s shape adds top-level
-   `thresholdPercent=70`; `checkpoint.root` seals kubelet node-filesystem
-   bytes, while fresh raw `runtime.root.df` is an independent admission veto
-   not added to the schema. It also adds complete node/root/Mongo mount
-   identity, k3s and runtime versions, immutable candidate/rollback image IDs
-   and repository digests, `publicStateStatus=PASS`, and flat
-   `diagnosisChecksumSha256`/`reclaimChecksumSha256` lineage; missing or extra
-   keys and any substitution fail closed.
-   `oci-release` does not need this checkpoint: it binds the latest finalized
+   `oci-release` does not need a disk checkpoint: it binds the latest finalized
    infrastructure (an ancestor source) and runs `prune-held` and `preload`
    inline against that instance, with the same 70% raw-root limit.
-6. Before every OCI application deploy, produce a successful final
-   `apply-slip-index` data handoff for the same exact current master SHA,
-   first-attempt OCI build, finalized infrastructure run, and bound release
-   disk checkpoint. Application or schema changes use protected policy-bound
-   phases in order: `dry-run`, `apply-backfills`, then `apply-slip-index`,
-   passing each successful run ID and the same checkpoint source, positive run
-   ID, checksum, and disposition to the next phase. CLI-created runs use their
-   exact private authority records; direct human runs remain personally gated.
-   Only the workflow's explicitly validated GitHub/infra/docs-only descendant
-   resume with exact candidate-image and recursive lineage equivalence may
-   reuse an already applied data chain; deployment still requires the
-   resulting new exact-SHA final handoff. Build, infrastructure, and checkpoint
-   runs remain the original checkpoint-source identities. Workflow control
-   advances, while predecessor and failed-run evidence bind the explicit
-   hash-covered resume source; byte-equivalent replacement runs are rejected.
-   A nonzero recovered baseline also requires its explicit source and exact
-   checksum-bound cache-recovery or partial-rollback artifact before authority.
-   Fixed failure profiles download safe complete baseline, deployment,
-   predecessor-v6, and activation artifacts and verify checksum/capture and
-   complete lineage; metadata and jobs alone are not authority. Retained-hold
-   recovery binds the pre-lock-renewal deployment intent to its post-rehold
-   failure lineage, while activation cleanup consumes a separate exact
-   checksum-manifested recovery-authority artifact instead of the larger
-   always-uploaded diagnostics tree. That profile resolves the failed
-   activation through the exact successful deployment and its actual v6
-   handoff; an optional earlier failed deployment keeps its separate applied
-   predecessor. Because successful deployment released the old hold, cleanup
-   uses public checkpoint revalidation and a fresh exact lock. It demotes and
-   verifies the retained account as `USER`, then deletes only draft Slips whose
-   inspected identity and board revision/fingerprint still match atomically;
-   either failure blocks the resumed data phase.
-   The workflow runs only compiled CLIs from the approved immutable image
-   digests. Fresh and released-runtime paths finish static, predecessor,
-   baseline, and read-only access work, then make public checkpoint
-   revalidation the final read-only action before acquiring the shared Mongo
-   operation lock. A retained-hold resume validates its fixed failure
-   profile, candidate Auth/Client serving pods and each writer's candidate or
-   own validated baseline image. It then verifies the configured and live
-   ingress fence plus all seven quiesced writers and captures a private,
-   fresh ownership snapshot of the immediate successful predecessor's
-   10800-second deployment lease. Matching live and expired leases use this
-   same path; expiry itself grants no authority. The separately preserved
-   retained snapshot binds namespace/name, UID/resourceVersion, owner,
-   operation/source, acquisition/lease metadata and fencing generation.
-   After held checkpoint revalidation, both 70-percent byte guards and fresh
-   production exclusivity, strict own release at generation `g` must confirm
-   `g+1`; released-only acquisition of the same UID must confirm `g+2`,
-   the new authorized owner/current source and the unchanged 14400-second
-   lease. Ordinary new-owner live verification must also pass before data work.
-   These are two CAS operations, not an atomic transfer. Missing acknowledgement
-   may follow an applied mutation: stop without generic acquisition, retry,
-   restoration or a fresh handoff, and obtain the existing deployment-safety
-   owner's exact-state assessment. Rollback must retain this guarded path,
-   not restore expired-lease rejection or generic reclaim. Pre-runtime's
-   1800-second snapshot and the fresh final-data 1800-second handoff are unchanged.
-   Held collection uses only raw bytes, root/Mongo mount and
-   node/runtime identity, and immutable candidate/rollback residency; it calls
-   no HTTP, RabbitMQ/rabbitmqctl, queues, pods, Deployments, or mutable
-   workload-health checks. Public revalidation derives rollback residency from
-   the fresh Deployment image generation, while held revalidation uses the
-   sealed rollback list because it cannot inspect Deployments. The workflow
-   captures and validates a rollback baseline whose nine
-   live references and provenance are the same immutable public GHCR
-   generation. An OCIR or mixed live generation requires the exact successful
-   cache-recovery authority and cannot be labeled as a normal GHCR baseline.
-   It then binds that baseline by digest, holds the lock, and uploads sanitized
-   hash-bound evidence. Mutating phases first install the ingress write fence
-   and scale all seven writers to zero in the reviewed order: Backoffice,
-   Gamemaster, Event, Slip, Moderation, Resulting, then Bet. This prevents
-   legacy documents and Backoffice projections from racing the protected work.
-   Auth and Client are the only served application readers during mutation;
-   `/api/backoffice` must return the fenced `503` contract. When a non-final
-   phase restores captured writer replicas, it restores Bet, Event, Moderation,
-   Resulting, Slip, Gamemaster, then Backoffice. Fenced recovery also restores
-   Backoffice last.
-
-   The fixed cleanup sequence is phase-specific. `dry-run` performs the fixed
-   reschedule preflight, then the Backoffice cleanup preflight, before the
-   compatibility-backfill and Slip-index preflights. `apply-backfills` runs
-   the existing preflights and backfills, applies and verifies the fixed
-   reschedule, then runs only the cleanup dry-run preflight.
-   `apply-slip-index` reverifies the fixed reschedule, completes the existing
-   backfill and index work, then runs cleanup dry-run preflight, apply, and
-   verify. Cleanup apply is the last fenced database mutation; runtime
-   verification runs with all seven writers quiesced before cleanup verify.
-
-   The final phase reapplies all six compatibility backfills under that fence,
-   creates or verifies the exact Slip index, performs the fixed Backoffice
-   cleanup, and deliberately hands the quiesced runtime plus active database
-   lock to deployment. Public writes and the seven writer services remain
-   unavailable between that successful phase and deployment; dispatch the
-   bound deployment immediately. The current evidence contract is
-   `live-betting-v6`; it carries both operation-completion fields and the exact
-   checkpoint source, run ID, checksum, and disposition through provenance,
-   journal, final handoff, deployment, and activation. The literal v1-v5
-   readers remain for historical inspection and rollback only. Non-final
-   evidence may keep the cleanup value false unless its preflight proves an
-   already-applied journal; the final schema requires it to be true. This
-   describes the protected contract and does not claim that the cleanup has
-   run.
-   `oci-production-deploy` rejects the release unless the final evidence proves
-   all six compatibility backfills complete, the fixed Backoffice cleanup
-   complete, the exact Slip draft index ready, the baseline digest unchanged,
-   the expected database lock active, and all seven writers still quiesced. It
-   obtains read-only runtime access, verifies the exact fence and transferred
-   lock, validates the rollback baseline and held checkpoint, then renews that
-   exact lock without an initial acquire fallback. It starts the new
-   exact-digest services under the write fence, runs protected health, and
-   performs a second fresh exact-byte/mount/candidate/rollback held checkpoint
-   revalidation. Only then does it release the lock followed by the fence. Any
-   incomplete apply or validation after a successfully validated handoff
-   scales the writers back to zero, restores the fence, and retains or
-   reacquires the same lock for a bounded retry with the same data run. A
-   request that never validates that exact handoff must not enter maintenance,
-   acquire the database lock, or alter writer replicas.
+6. Release with `oci-release` on the exact `master` head; it migrates,
+   deploys digests and validates under the write fence. See
+   [Release Orchestration](../../docs/wiki/Release-Orchestration.md).
 7. `scripts/deploy.sh` creates secrets without logging values, renders exact
    image digests, and deploys Mongo, RabbitMQ, backends, client, and ingress
    sequentially.
@@ -698,49 +484,12 @@ release authority.
 For OKE fallback, set `OCI_RUNTIME_MODE=oke`; the existing Basic-cluster,
 runner-NSG, and managed-node-pool flow remains available.
 
-### Controlled manual workflow lifecycle
+### Manually dispatched workflows
 
-For workflows that are normally disabled:
-
-1. Prove the exact current master SHA, inputs, upstream attempt-1 evidence, and
-   absence of competing production work.
-2. Enable the workflow and use the policy dispatcher, which persists its
-   private intent and output capture before dispatching exactly once.
-3. Bind the exact run ID from the returned URL. A returned URL is not proof
-   that GitHub created a job.
-4. Keep the workflow enabled until the exact run has a real job and, for a
-   protected operation, the expected `pending_deployments` environment.
-5. Disable the workflow before approving that exact run.
-6. Revalidate SHA, attempt, job, environment, workflow blob/state, and
-   promotion authority after the local approval claim and before the GitHub
-   POST.
-
-The shared policy requires `disabled_manually` at approval for
-`oci-capacity-acquire.yml`, `oci-infrastructure.yml`,
-`oci-live-betting-activate.yml`, `oci-live-data-rollout.yml`,
-`oci-migration-recovery.yml`, and `oci-production-deploy.yml`; all other
-protected workflows must remain `active`. If authority changes after the
-claim, release that exact claim and do not approve.
-
-If the dispatcher dies after capturing a URL, use `--resume-captured`; if the
-bound run is delayed, use `--resume-run`. Never redispatch either case. A
-URL-less capture remains ambiguous and fail-closed. A run may be recorded as
-`retired` and replaced only after it is terminal with zero jobs and zero
-pending approvals; never relabel it as a successful attempt. Reconcile an
-ambiguous approval POST through the approver's explicit `--reconcile` path,
-never by replaying the POST. Only a new exact approved review in GitHub
-history can produce a consumed receipt; a vanished or terminal gate without
-that evidence remains unresolved.
-
-Any unresolved intent or `claimed`/`inflight` record blocks every protected
-dispatch for the same repository and control SHA. An `issued` or `consumed`
-record blocks only the same operation and exact transport input hash; changed
-inputs are a new request and still require every normal safety check.
-
-PR title/body edits are also workflow-producing because the protected
-validation workflows subscribe to `pull_request.edited`. Do not make those
-edits between live-data handoff and deployment, or during another
-production-exclusivity window.
+Protected OCI workflows run on an exact `master` SHA in their protected
+environment and are serialized through the `oci-control-plane` concurrency
+group. The release, kill switch and rollback are described in
+[Release Orchestration](../../docs/wiki/Release-Orchestration.md).
 
 ## Recovery and retirement
 

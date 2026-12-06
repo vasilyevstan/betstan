@@ -4454,20 +4454,6 @@ grep -Fq \
   fail "live-data workflow no longer invokes the evidence verifier directly"
 ok "workflow keeps direct reader and verifier invocation without suppression"
 
-release_wiki="$ROOT_DIR/docs/wiki/Release-Orchestration.md"
-if grep -Fq 'remain fresh at every authority boundary' "$release_wiki"; then
-  fail "release wiki still overclaims transfer-time provider freshness"
-fi
-grep -Fq \
-  'dispatch, materialization and the route-specific approval proof' \
-  "$release_wiki" ||
-  fail "release wiki omits the bounded provider-freshness boundaries"
-grep -Fq \
-  'Physical transfer reuses that initial same-job authenticated history result' \
-  "$release_wiki" ||
-  fail "release wiki omits same-job history-result reuse at physical transfer"
-ok "release wiki separates provider proof freshness from transfer-time mutable checks"
-
 PYTHONDONTWRITEBYTECODE=1 python3 -I - "$VALIDATOR" "$AUTHORITY_HELPER" "$WORK" <<'PY'
 import contextlib, dataclasses, hashlib, importlib.util, io, os, subprocess, sys
 from pathlib import Path

@@ -10,7 +10,7 @@ Roles are optional capabilities, not a mandatory chain or approval hierarchy. [C
 - Editors stay within assigned paths; developers never run Git, PR, workflow or deploy actions and return evidence directly to the accountable owner. Read-only roles never edit.
 - No role expands its own tools or authority; no result token authorizes a merge, release or production mutation.
 - UI changes need evidence of the affected behavior and consistency ([UI/UX](../../docs/wiki/UI-UX-Consistency.md)).
-- Wait with bounded `wait-required-checks-stan.sh` and one observer per wait; after fifteen minutes without decisive progress, report the blocker and smallest next action. Respect explicit pauses; never edit live authority, receipts or locks ad hoc.
+- Wait with bounded polling and one observer per wait; after fifteen minutes without decisive progress, report the blocker and smallest next action. Respect explicit pauses; never edit live authority, receipts or locks ad hoc.
 - Never expose credentials, private records or session paths.
 
 ## Routing
