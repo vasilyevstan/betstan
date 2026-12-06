@@ -708,8 +708,9 @@ ordered = (
     "./infra/oci/scripts/verify-images.sh",
     "./infra/oci/scripts/configure-k3s-access.sh open",
     "./infra/oci/scripts/finalize-k3s.sh",
-    "./infra/oci/scripts/k3s-node-disk-recovery-stan.sh preload",
     "./infra/oci/scripts/live-data-maintenance-stan.sh fence-status",
+    "./infra/oci/scripts/k3s-node-disk-recovery-stan.sh prune-held",
+    "./infra/oci/scripts/k3s-node-disk-recovery-stan.sh preload",
     './infra/oci/scripts/k3s-node-disk-recovery-stan.sh "$disk_action"',
 )
 positions = [finalize.index(value) for value in ordered]
@@ -720,7 +721,9 @@ for value in (
     'rm -f "$CHECKPOINT_OUTPUT_FILE"',
     'k3s_release_disk_checkpoint=INELIGIBLE',
     "disk_action=diagnose",
-    '*" fence=true") disk_action=checkpoint-held ;;',
+    '*" fence=true") fence_held=true ;;',
+    '[ "$fence_held" != "true" ] || disk_action=checkpoint-held',
+    "k3s_release_disk_checkpoint=INELIGIBLE reason=held_prune",
     "write-not-applicable-checkpoint",
     "hashFiles('artifacts/oci-release-disk-checkpoint/checkpoint.json') != ''",
     "oci-release-disk-checkpoint-${{ inputs.approved_sha }}-${{ github.run_id }}-1",
