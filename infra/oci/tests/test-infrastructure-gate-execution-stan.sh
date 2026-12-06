@@ -709,7 +709,8 @@ ordered = (
     "./infra/oci/scripts/configure-k3s-access.sh open",
     "./infra/oci/scripts/finalize-k3s.sh",
     "./infra/oci/scripts/k3s-node-disk-recovery-stan.sh preload",
-    "./infra/oci/scripts/k3s-node-disk-recovery-stan.sh diagnose",
+    "./infra/oci/scripts/live-data-maintenance-stan.sh fence-status",
+    './infra/oci/scripts/k3s-node-disk-recovery-stan.sh "$disk_action"',
 )
 positions = [finalize.index(value) for value in ordered]
 if positions != sorted(positions):
@@ -718,6 +719,8 @@ for value in (
     'CHECKPOINT_OUTPUT_FILE: artifacts/oci-release-disk-checkpoint/checkpoint.json',
     'rm -f "$CHECKPOINT_OUTPUT_FILE"',
     'k3s_release_disk_checkpoint=INELIGIBLE',
+    "disk_action=diagnose",
+    '*" fence=true") disk_action=checkpoint-held ;;',
     "write-not-applicable-checkpoint",
     "hashFiles('artifacts/oci-release-disk-checkpoint/checkpoint.json') != ''",
     "oci-release-disk-checkpoint-${{ inputs.approved_sha }}-${{ github.run_id }}-1",

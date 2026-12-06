@@ -1114,9 +1114,18 @@ jobs:
             fi
           fi
           if [ "$checkpoint_candidates_ready" = "true" ]; then
+            # A fenced production cannot pass public reads, so it gets a
+            # held checkpoint that only fresh node revalidation can consume.
+            disk_action=diagnose
+            fence_status="$(./infra/oci/scripts/live-data-maintenance-stan.sh fence-status)" ||
+              fence_status=""
+            case "$fence_status" in
+              *" fence=true") disk_action=checkpoint-held ;;
+            esac
+            echo "k3s_release_disk_checkpoint_action=$disk_action"
             if ! CONTROL_SHA="$SOURCE_SHA" \
                 WORK_DIR="$RECOVERY_WORK_DIR" \
-                  ./infra/oci/scripts/k3s-node-disk-recovery-stan.sh diagnose; then
+                  ./infra/oci/scripts/k3s-node-disk-recovery-stan.sh "$disk_action"; then
               checkpoint_candidates_ready=false
               rm -f "$CHECKPOINT_OUTPUT_FILE"
               echo "k3s_release_disk_checkpoint=INELIGIBLE reason=runtime_validation"

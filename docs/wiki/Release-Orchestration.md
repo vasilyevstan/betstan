@@ -136,6 +136,24 @@ non-cancelling `oci-control-plane` concurrency group.
 Before dispatching it, the `oci-infrastructure` finalize run and the
 attempt-1 `oci-production-build` run must have succeeded for that SHA.
 
+**Held checkpoint for a fenced production.** A normal disk checkpoint needs
+healthy public reads and active queue consumers. Production that a failed
+release left fenced cannot provide either, so without a different checkpoint
+`oci-release` could never start, which is exactly the state the release is
+meant to repair. When `live-data-maintenance-stan.sh fence-status` reports
+`fence=true`, infrastructure finalize therefore runs `checkpoint-held`
+instead of `diagnose`. That step:
+
+- reads the held node snapshot and the deployed application images;
+- proves stable identity, disk headroom and complete candidate and rollback
+  image residency; and
+- writes a `READY_NO_RECLAIM` checkpoint with `publicStateStatus=HELD`.
+
+Only the current infrastructure run can write it, never a historical
+observation. `oci-release` then revalidates disk with the held profile while
+fenced. Any public-profile revalidation takes fresh public reads, so a held
+checkpoint never stands in for public health.
+
 **Phase A, with the database operation lock held:**
 
 1. Verify the exact `master`, build, infrastructure and disk evidence.

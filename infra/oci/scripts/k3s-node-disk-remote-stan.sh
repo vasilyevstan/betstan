@@ -14,6 +14,24 @@ fi
 APPLICATION_REPOSITORY="ghcr.io/vasilyevstan/betstan-images"
 MONGO_PATH="/var/lib/betstan/mongo"
 K3S_RUNTIME_ENDPOINT="unix:///run/k3s/containerd/containerd.sock"
+# Shared by the public snapshot and the held-checkpoint application-image read.
+APPLICATION_IMAGES_JQ_DEF='
+  def application_images:
+    [
+      .items[]? |
+      select(
+        .kind == "Deployment" and
+        .metadata.namespace == "betstan-oci" and
+        (.metadata.name | test("^gaming-(auth|bet|backoffice|client|event|gamemaster|moderation|resulting|slip|telemetry)-depl$"))
+      ) |
+      if (.spec.template.spec.containers | length) != 1
+      then error("application deployment must have one container")
+      else {
+        service:(.metadata.name | capture("^gaming-(?<service>.+)-depl$").service),
+        imageRef:.spec.template.spec.containers[0].image
+      } end
+    ] | sort_by(.service);
+'
 
 fail() {
   echo "k3s_disk_remote=${ACTION:-missing} status=FAIL reason=$*" >&2
@@ -30,6 +48,11 @@ case "$ACTION" in
     ;;
   snapshot-held)
     required_commands=(findmnt readlink df k3s systemctl)
+    ;;
+  application-images)
+    required_commands=(k3s)
+    [[ "$SELECTED_IMAGE_IDS" == "[]" && "$#" == "1" ]] ||
+      fail "application image read does not accept arguments"
     ;;
   probe-public-read)
     required_commands=(curl)
@@ -689,6 +712,18 @@ held_snapshot() {
     '
 }
 
+# Read-only deployment image references for a held release checkpoint,
+# whose held snapshot deliberately excludes workload inventory.
+application_images() {
+  local deployments
+  deployments="$(
+    k3s kubectl --request-timeout=10s get deployments -n betstan-oci -o json
+  )" || fail "unable to read application deployments"
+  jq -ce "$APPLICATION_IMAGES_JQ_DEF"' {applicationImages:application_images}' \
+    <<<"$deployments" ||
+    fail "application deployment images are invalid"
+}
+
 snapshot() {
   local root_mount mongo_mount root_df images containers pods workloads queue
   local rabbit_pod queue_output queue_count queue_backlog consumers_healthy
@@ -885,7 +920,7 @@ snapshot() {
     --arg repository "$APPLICATION_REPOSITORY" \
     --arg k3s_version "$k3s_version" \
     --arg container_runtime "$container_runtime" \
-    --arg node_name "$node_name" '
+    --arg node_name "$node_name" "$APPLICATION_IMAGES_JQ_DEF"'
       if length != 12 then error("snapshot requires exactly 12 JSON values") else . end |
       . as [
         $root_mount, $mongo_mount, $root_df, $consumers,
@@ -936,22 +971,7 @@ snapshot() {
             )
           ] | map(select(type == "string" and length > 0)) | unique | sort
         ),
-        applicationImages:(
-          [
-            $workloads.items[]? |
-            select(
-              .kind == "Deployment" and
-              .metadata.namespace == "betstan-oci" and
-              (.metadata.name | test("^gaming-(auth|bet|backoffice|client|event|gamemaster|moderation|resulting|slip|telemetry)-depl$"))
-            ) |
-            if (.spec.template.spec.containers | length) != 1
-            then error("application deployment must have one container")
-            else {
-              service:(.metadata.name | capture("^gaming-(?<service>.+)-depl$").service),
-              imageRef:.spec.template.spec.containers[0].image
-            } end
-          ] | sort_by(.service)
-        ),
+        applicationImages:($workloads | application_images),
         workload:{
           podCount:($pods.items | length),
           unhealthyPodCount:([
@@ -1007,6 +1027,9 @@ case "$ACTION" in
     ;;
   snapshot-held)
     held_snapshot
+    ;;
+  application-images)
+    application_images
     ;;
   probe-public-read)
     public_read_checks
