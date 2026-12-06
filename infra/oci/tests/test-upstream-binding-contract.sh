@@ -2869,7 +2869,7 @@ def check(pooled, failure=None):
         return original_parse(value, label)
     def reject(message):
         rejected.append(message)
-        if failure == "provenance-boundary" and "provenance-read run 78" in message:
+        if failure == "provenance-boundary" and "failed continuation run 78" in message:
             assert boundary_joined.is_set() and pool.active == 0
         return original_fail(message)
     native = pool = None
@@ -2877,6 +2877,10 @@ def check(pooled, failure=None):
         scope.enter_context(patch.object(m, "gh_api", side_effect=api))
         scope.enter_context(patch.object(m, "native_api_batch", side_effect=batch))
         scope.enter_context(patch.object(m, "held_raw_ancestry", side_effect=ancestry))
+        scope.enter_context(patch.object(
+            m, "pre_lock_failed_held_continuation",
+            side_effect=lambda repo, run_id, held_value, label:
+            m.fail(f"{label} did not stop in its read-only admission")))
         scope.enter_context(patch.object(m.subprocess, "run", side_effect=policy))
         scope.enter_context(patch.object(m.importlib.util, "spec_from_file_location",
                                         return_value=specification))
@@ -3283,7 +3287,106 @@ for label, later in (
     )
     assert result is None and isinstance(error, SystemExit)
     assert len(calls) == 1 and sleeps == []
-    assert diagnostic == f"upstream binding rejected: unable to read {paths[0]}\n"
+    assert diagnostic == f"upstream binding rejected: unable to read {paths[0]} (HTTP 502)\n"
+
+import time as rate_time
+primary_limit = b"gh: API rate limit exceeded for installation ID 1. (HTTP 403)\n"
+m.NATIVE_RATE_LIMIT_STARTED[0] = None
+path = "batch/rate-limited"
+with patch.object(m, "_native_rate_limit_delay", return_value=7):
+    result, error, calls, sleeps, diagnostic = scripted_batch([(path, False)], [
+        [json_outcome(path, 1, stderr=primary_limit)],
+        [json_outcome(path, 1, stderr=primary_limit)],
+        [json_outcome(path, 1, stderr=primary_limit)],
+        [json_outcome(path)],
+    ])
+assert error is None and result == [{"endpoint": path}]
+assert len(calls) == 4 and sleeps == [7, 7, 7]
+assert "rate limit reached reading batch/rate-limited; retrying in 7 seconds" in diagnostic
+m.NATIVE_RATE_LIMIT_STARTED[0] = None
+path = "batch/secondary-limited"
+with patch.object(m, "_native_rate_limit_delay", return_value=60):
+    result, error, calls, sleeps, diagnostic = scripted_batch([(path, False)], [
+        [json_outcome(
+            path, 1, stderr=b"gh: You have exceeded a secondary rate limit. (HTTP 429)\n",
+        )],
+        [json_outcome(path)],
+    ])
+assert error is None and result == [{"endpoint": path}] and sleeps == [60]
+m.NATIVE_RATE_LIMIT_STARTED[0] = None
+path = "batch/rate-limit-budget"
+with patch.object(
+    m, "_native_rate_limit_delay", return_value=m.NATIVE_RATE_LIMIT_WAIT_SECONDS + 1,
+):
+    result, error, calls, sleeps, diagnostic = scripted_batch(
+        [(path, False)], [[json_outcome(path, 1, stderr=primary_limit)]],
+    )
+assert result is None and isinstance(error, SystemExit) and sleeps == [] and len(calls) == 1
+assert f"rate limit for {path} outlasts the 3900-second wait budget" in diagnostic
+m.NATIVE_RATE_LIMIT_STARTED[0] = None
+path = "batch/not-found"
+result, error, calls, sleeps, diagnostic = scripted_batch(
+    [(path, False)], [[json_outcome(path, 1, stderr=b"gh: Not Found (HTTP 404)\n")]],
+)
+assert isinstance(error, SystemExit) and sleeps == []
+assert f"unable to read {path} (HTTP 404)" in diagnostic
+
+def delay_for(outcome):
+    with patch.object(m, "native_window", return_value=[outcome]) as window:
+        delay = m._native_rate_limit_delay()
+    assert window.call_args.args[0] == [(["gh", "api", "rate_limit"], 30)]
+    return delay
+def core_quota(remaining, reset):
+    body = {"resources": {"core": {"remaining": remaining, "reset": reset}}}
+    return subprocess.CompletedProcess(["gh"], 0, json.dumps(body).encode(), b"")
+now = int(rate_time.time())
+assert 299 <= delay_for(core_quota(0, now + 300)) <= 302
+assert delay_for(core_quota(0, now - 5)) == 1
+assert delay_for(core_quota(12, now + 300)) == 60
+assert delay_for(core_quota(0, "soon")) == 60
+assert delay_for(subprocess.CompletedProcess(["gh"], 1, b"", b"gh: HTTP 502\n")) == 60
+assert delay_for(OSError("synthetic quota read failure")) == 60
+
+def scripted_single(path, outcomes, paginated=False):
+    calls, sleeps = [], []
+    def run(command, **kwargs):
+        assert kwargs == dict(capture_output=True, text=True, check=False)
+        calls.append(command)
+        return outcomes[len(calls) - 1]
+    result = error = None
+    with patch.object(m, "_native_run", side_effect=run), \
+            patch.object(m.time, "sleep", side_effect=sleeps.append), \
+            patch.object(m, "_native_rate_limit_delay", return_value=5), \
+            contextlib.redirect_stderr(io.StringIO()) as errors:
+        try:
+            result = (m.gh_api_pages if paginated else m.gh_api)(path)
+        except BaseException as caught:
+            error = caught
+    return result, error, calls, sleeps, errors.getvalue()
+def text_outcome(returncode, stdout="", stderr=""):
+    return subprocess.CompletedProcess(["gh"], returncode, stdout, stderr)
+m.NATIVE_RATE_LIMIT_STARTED[0] = None
+result, error, calls, sleeps, diagnostic = scripted_single("single/limited", [
+    text_outcome(1, stderr=primary_limit.decode()),
+    text_outcome(1, stderr=primary_limit.decode()),
+    text_outcome(0, json.dumps({"ok": 1})),
+])
+assert error is None and result == {"ok": 1} and sleeps == [5, 5]
+assert calls == [["gh", "api", "single/limited"]] * 3
+result, error, calls, sleeps, diagnostic = scripted_single(
+    "single/transient-502", [text_outcome(1, stderr="gh: HTTP 502\n")], True,
+)
+assert result is None and isinstance(error, SystemExit) and sleeps == []
+assert calls == [["gh", "api", "single/transient-502", "--paginate", "--slurp"]]
+assert "unable to read all pages of single/transient-502 (HTTP 502)" in diagnostic
+for stderr in ("gh: HTTP 403\n", "gh: HTTP 429\n", "gh: Not Found (HTTP 404)\n"):
+    result, error, calls, sleeps, diagnostic = scripted_single(
+        "single/hard", [text_outcome(1, stderr=stderr)],
+    )
+    assert isinstance(error, SystemExit) and sleeps == [] and len(calls) == 1, stderr
+    assert "unable to read single/hard (HTTP 4" in diagnostic
+m.NATIVE_RATE_LIMIT_STARTED[0] = None
+print("PASS rate-limited reads wait for GitHub's reset and read failures report their HTTP status")
 
 class LockedStderr(io.StringIO):
     def __init__(self):
@@ -5587,7 +5690,10 @@ with patch.dict(os.environ, {"COPILOT_CLI_AUTHORITY_DIR": str(directory), "GITHU
     (directory / "78.json").unlink(); reject(); save(successor_record)
     unconsumed = dict(producer, state="issued"); save(unconsumed); reject(); save(producer)
     other = record("oci-live-data-continue-held-handoff", 79, new, dispatch, "issued")
-    save(other); reject(); (directory / "79.json").unlink()
+    with patch.object(m, "pre_lock_failed_held_continuation",
+                      side_effect=lambda repo, run_id, held_value, label:
+                      m.fail(f"{label} did not stop in its read-only admission")):
+        save(other); reject(); (directory / "79.json").unlink()
     unknown = directory / "unexplained.json"; unknown.write_text("{}"); unknown.chmod(0o600)
     reject(); unknown.unlink()
     intent = directory / ("request-" + "b" * 64 + ".json")
@@ -5823,6 +5929,54 @@ with patch.dict(os.environ, {"COPILOT_CLI_AUTHORITY_DIR": str(directory), "GITHU
         save(dict(receiver, approvals=producer["approvals"])); reject()
         (directory / "90.json").unlink()
     read()
+    # An ungated continuation of this held handoff that failed its read-only
+    # admission at another master SHA stays issued; it is history only with
+    # native proof that it stopped before the lock and binds this held run.
+    mid = "3" * 40
+    continuation_inputs = dict(dispatch, approved_sha=mid)
+    continuation = record("oci-live-data-continue-held-handoff", 92, mid, continuation_inputs, "issued")
+    continuation_run = dict(native_run(continuation, "completed", "failure"), html_url=continuation["runUrl"])
+    continuation_calls, continuation_change = [], {}
+    def continuation_proof(repo, run_id, held_value, label):
+        continuation_calls.append((repo, run_id, held_value["id"]))
+        if "fail" in continuation_change:
+            m.fail(f"{label} continuation did not stop in its read-only admission")
+        if "save" in continuation_change:
+            save(continuation_change["save"])
+        return (dict(copy.deepcopy(continuation_run), **continuation_change.get("run", {})),
+                dict(copy.deepcopy(continuation_inputs), **continuation_change.get("inputs", {})))
+    with patch.object(m, "pre_lock_failed_held_continuation", side_effect=continuation_proof), \
+            patch.object(m, "pre_runtime_held_receiver",
+                         side_effect=AssertionError("continuation routed as a deploy receiver")):
+        save(continuation)
+        before = {path.name: path.read_bytes() for path in directory.iterdir()}
+        read()
+        assert continuation_calls == [(repository, 92, 77)]
+        assert {path.name: path.read_bytes() for path in directory.iterdir()} == before
+        for change, reason in (
+            ({"fail": True}, "did not stop in its read-only admission"),
+            ({"inputs": {"build_run_id": "29"}}, "substituted its issued dispatch tuple"),
+            ({"inputs": {"approved_sha": new}}, "substituted its issued dispatch tuple"),
+            ({"run": {"html_url": url(93)}}, "substituted its issued dispatch tuple"),
+            ({"save": dict(continuation, state="claimed")}, "changed during native qualification"),
+        ):
+            continuation_change.clear(); continuation_change.update(change)
+            refuse(reason); save(continuation)
+        continuation_change.clear(); continuation_change["run"] = {"head_sha": new}
+        reject(); continuation_change.clear()
+        for bad in (
+            record("oci-live-data-continue-held-handoff", 92, mid,
+                   dict(continuation_inputs, prerequisite_run_id="78"), "issued"),
+            record("oci-live-data-continue-held-handoff", 92, mid,
+                   dict(continuation_inputs, held_handoff_run_id="78"), "issued"),
+            record("oci-live-data-continue-held-handoff", 92, mid,
+                   dict(continuation_inputs, held_handoff_run_id="76", prerequisite_run_id="77"),
+                   "issued"),
+        ):
+            save(bad); refuse("historical issued transport binds the current handoff")
+        save(dict(continuation, approvals=producer["approvals"])); reject()
+        (directory / "92.json").unlink()
+    read()
 PY
 ok "fresh private authority and immutable pre-producer issued history; reruns, partial jobs, pending gates, drift and unresolved owners reject without ledger mutation; ungated owners need exact issued dispatch records; only authority live at producer creation is qualified within its bound; run and attempt timestamps may differ only by native 1s rounding"
 
@@ -5897,6 +6051,156 @@ for change, reason in (
     state = change; refuse(reason)
 PY
 ok "a failed deploy receiver of a held handoff is history only with two equal native proofs that it stopped before runtime, uploaded nothing and binds that handoff"
+
+PYTHONDONTWRITEBYTECODE=1 python3 -I - "$VALIDATOR" "$ROOT_DIR/.github/workflows/oci-live-data-rollout.yml" <<'PY'
+import contextlib, copy, importlib.util, io, re, sys
+from unittest.mock import patch
+spec = importlib.util.spec_from_file_location("pre_lock_continuation", sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+workflow = open(sys.argv[2]).read()
+repository, source, held_source = "example/repo", "3" * 40, "1" * 40
+held = {"id": 77, "head_sha": held_source, "created_at": "2026-10-07T08:00:00Z"}
+names = re.findall(r"(?m)^      - name: (.+)$", workflow.partition("\n  rollout:\n")[2])
+admission = names.index(m.HELD_CONTINUATION_ADMISSION)
+always = {"Upload exact sanitized data evidence", "Upload protected rollout baselines",
+          "Remove isolated OCI client state"}
+def conclusion(offset, name):
+    if name in always: return "success"
+    return "success" if offset < admission else "failure" if offset == admission else "skipped"
+steps = (
+    [{"number": 1, "name": "Set up job", "status": "completed", "conclusion": "success"}]
+    + [{"number": offset + 2, "name": name, "status": "completed",
+        "conclusion": conclusion(offset, name)} for offset, name in enumerate(names)]
+    + [{"number": len(names) + 2, "name": "Post Checkout approved current master commit",
+        "status": "completed", "conclusion": "success"},
+       {"number": len(names) + 3, "name": "Complete job", "status": "completed", "conclusion": "success"}]
+)
+job = {"id": 9201, "run_id": 92, "name": "rollout", "status": "completed",
+       "conclusion": "failure", "steps": steps}
+fixture = {}
+def check():
+    jobs = fixture.get("jobs", [copy.deepcopy(job)])
+    with patch.object(m, "held_source_bytes", side_effect=lambda *args: fixture.get("workflow", workflow)), \
+            patch.object(m, "jobs_for_run", return_value=jobs), \
+            patch.object(m, "artifact_inventory", return_value=fixture.get("artifacts", [])):
+        m.admission_failed_continuation_jobs(repository, 92, source, "fixture continuation")
+def refuse_jobs(reason):
+    stderr = io.StringIO()
+    with contextlib.redirect_stderr(stderr):
+        try:
+            check()
+        except SystemExit:
+            assert reason in stderr.getvalue(), (reason, stderr.getvalue())
+            return
+    raise AssertionError(f"continuation jobs accepted: {reason}")
+check()
+assert admission == 3 and names[:admission] == [
+    "Validate dispatch phase and confirmation routing", "Initialize isolated OCI data paths",
+    "Checkout approved current master commit"]
+def mutated(step_name, **change):
+    value = copy.deepcopy(job)
+    next(item for item in value["steps"] if item["name"] == step_name).update(change)
+    return [value]
+stopped = "did not stop in its read-only admission"
+inventory = "job/step inventory differs"
+for jobs, reason in (
+    (mutated("Acquire database operation lock", conclusion="success"), stopped),
+    (mutated("Reject competing production activity", conclusion="success"), stopped),
+    (mutated(m.HELD_CONTINUATION_ADMISSION, conclusion="success"), stopped),
+    (mutated("Checkout approved current master commit", conclusion="failure"), stopped),
+    (mutated("Upload protected rollout baselines", conclusion="skipped"), stopped),
+    (mutated("Complete job", status="in_progress"), stopped),
+    (mutated("Remove isolated OCI client state", name="Unknown later step"), inventory),
+    (mutated("Complete job", number=2), inventory),
+    ([dict(copy.deepcopy(job), conclusion="success")], inventory),
+    ([dict(copy.deepcopy(job), run_id=93)], inventory),
+    ([copy.deepcopy(job), dict(copy.deepcopy(job), id=9202, name="other")], inventory),
+    ([dict(copy.deepcopy(job), steps=list(reversed(job["steps"])))], inventory),
+    ([dict(copy.deepcopy(job), steps=job["steps"][:-1])], inventory),
+):
+    fixture = {"jobs": jobs}; refuse_jobs(reason)
+fixture = {"artifacts": [{"name": "oci-live-data-baselines-92-1"}]}
+refuse_jobs("must have zero artifacts")
+fixture = {"workflow": workflow.replace("\n  rollout:\n", "\n  rollout:\n    name: x\n  extra:\n", 1)}
+refuse_jobs("job inventory changed")
+fixture = {"workflow": workflow.replace(
+    "      - name: Initialize isolated OCI data paths\n",
+    "      - name: Initialize isolated OCI data paths\n      - name: Acquire early lock\n", 1)}
+refuse_jobs("pre-admission inventory changed")
+fixture = {}
+
+run = dict(
+    id=92, workflow_id=313, path=".github/workflows/oci-live-data-rollout.yml", head_sha=source,
+    head_branch="master", event="workflow_dispatch", head_repository={"full_name": repository},
+    run_attempt=1, status="completed", conclusion="failure",
+    display_title=f"oci-live-data apply-slip-index {source}",
+    created_at="2026-10-07T09:40:00Z", updated_at="2026-10-07T09:41:00Z",
+    html_url=f"https://github.com/{repository}/actions/runs/92")
+native = {"approved_sha": source, "confirmation": m.HELD_HANDOFF_CONFIRMATION,
+          "held_handoff_run_id": "77", "held_handoff_source_sha": held_source}
+state, latest_reads, job_calls, native_calls = {}, [], [], []
+def api(endpoint):
+    if endpoint.endswith("/pending_deployments"):
+        return copy.deepcopy(state.get("pending", []))
+    first = endpoint.endswith("/attempts/1")
+    if not first:
+        latest_reads.append(endpoint)
+    value = dict(copy.deepcopy(run), **state.get("first" if first else "latest", {}))
+    if state.get("drift") and len(latest_reads) > 1:
+        value["updated_at"] = "2026-10-07T09:41:01Z"
+    return value
+def jobs_proof(repo, run_id, sha, label):
+    job_calls.append((repo, run_id, sha))
+    if state.get("jobs"):
+        m.fail(f"{label} continuation did not stop in its read-only admission")
+def native_inputs(repo, run_id, sha, label, **flags):
+    native_calls.append((repo, run_id, sha, flags))
+    return copy.deepcopy(state.get("native", native))
+def call():
+    latest_reads.clear(); job_calls.clear(); native_calls.clear()
+    with patch.object(m, "gh_api", side_effect=api), \
+            patch.object(m, "admission_failed_continuation_jobs", side_effect=jobs_proof), \
+            patch.object(m, "failed_deploy_native_inputs", side_effect=native_inputs):
+        return m.pre_lock_failed_held_continuation(repository, 92, held, "fixture continuation")
+def refuse(reason):
+    stderr = io.StringIO()
+    with contextlib.redirect_stderr(stderr):
+        try:
+            call()
+        except SystemExit:
+            assert reason in stderr.getvalue(), (reason, stderr.getvalue())
+            return
+    raise AssertionError(f"continuation accepted: {reason}")
+latest, inputs = call()
+assert latest == run and inputs == native
+assert job_calls == [(repository, 92, source)] * 2
+assert native_calls == [(repository, "92", source,
+                         {"resume_dispatch": True, "admission_failed": True})] * 2
+not_continuation = "is not an exact failed first-attempt continuation"
+for change in (
+    {"conclusion": "success"}, {"conclusion": "cancelled"}, {"status": "in_progress"},
+    {"run_attempt": 2}, {"run_attempt": True}, {"id": 91}, {"id": True}, {"event": "workflow_run"},
+    {"path": ".github/workflows/oci-production-deploy.yml"}, {"head_branch": "dev"},
+    {"head_repository": {"full_name": "other/repo"}}, {"head_sha": "abc"},
+    {"created_at": "2026-10-07T07:59:59Z"},
+):
+    state = {"latest": change, "first": change}; refuse(not_continuation)
+state = {"first": {"updated_at": "2026-10-07T09:41:01Z"}}
+refuse("first-attempt observations disagree")
+for change, reason in (
+    ({"pending": [{"environment": {"name": "oci-migration"}}]}, "retains pending deployment authority"),
+    ({"pending": None}, "retains pending deployment authority"),
+    ({"jobs": True}, "did not stop in its read-only admission"),
+    ({"native": dict(native, held_handoff_run_id="78")}, "does not bind the held handoff"),
+    ({"native": dict(native, held_handoff_source_sha="f" * 40)}, "does not bind the held handoff"),
+    ({"native": dict(native, confirmation="RESUME APPLIED LIVE DATA EXACT SHA")},
+     "does not bind the held handoff"),
+    ({"native": None}, "does not bind the held handoff"),
+    ({"drift": True}, "changed between complete collections"),
+):
+    state = change; refuse(reason)
+PY
+ok "a continuation of a held handoff that failed only its read-only admission is history only with two equal native proofs: earlier steps succeeded, later production steps skipped, zero artifacts, no pending gate and the exact held binding"
 
 PYTHONDONTWRITEBYTECODE=1 python3 -I - "$VALIDATOR" "$WORK" <<'PY'
 import contextlib
@@ -7660,6 +7964,13 @@ cutoff_job = {
 history_mutation = ""
 pre_runtime_row, pre_runtime_drift, pre_runtime_calls = {}, {}, []
 pre_runtime_failure = False
+pre_lock_row, pre_lock_drift, pre_lock_calls = {}, {}, []
+pre_lock_failure = False
+def pre_lock_proof(repository, run_id, held, label):
+    pre_lock_calls.append((repository, run_id, held["id"]))
+    if pre_lock_failure:
+        m.fail(f"{label} continuation did not stop in its read-only admission")
+    return dict(copy.deepcopy(pre_lock_row), **pre_lock_drift), {"held_handoff_run_id": "77"}
 def pre_runtime_proof(repository, run_id, held, label):
     pre_runtime_calls.append((repository, run_id, held["id"]))
     if pre_runtime_failure:
@@ -7744,6 +8055,15 @@ def history_pages(endpoint):
             rows = rows[:1]
         if history_mutation == "duplicated-successor":
             rows.append(copy.deepcopy(rows[-1]))
+        if history_mutation.startswith("pre-lock"):
+            failed = dict(
+                copy.deepcopy(successor_observations["inventory"]), id=74, conclusion="failure",
+                created_at="2026-10-07T09:10:00Z", updated_at="2026-10-07T09:12:00Z",
+            )
+            if history_mutation == "pre-lock-late": failed["updated_at"] = "2026-10-07T10:00:01Z"
+            if history_mutation == "pre-lock-foreign-sha": failed["head_sha"] = "f" * 40
+            rows.insert(1, failed)
+            pre_lock_row.clear(); pre_lock_row.update(copy.deepcopy(failed))
     if name == "oci-production-deploy.yml":
         rows = [{
             "id": 76, "path": ".github/workflows/" + name,
@@ -7780,13 +8100,13 @@ def history_pages(endpoint):
         return [{"total_count": total, "workflow_runs": rows[:1]},
                 {"total_count": total + (history_mutation == "incoherent-pages"), "workflow_runs": rows[1:]}]
     return [{"total_count": total, "workflow_runs": rows}]
-def history_call(successor_id="78", overrides=None, final_api_failure=False):
+def history_call(successor_id="78", overrides=None, final_api_failure=False, **options):
     global successor_observation_overrides, successor_final_api_failure
     successor_observation_overrides = {} if overrides is None else overrides
     successor_final_api_failure = final_api_failure
     prepare_successor_observations()
     try:
-        return m.held_handoff_history("example/repo", history_held, source, successor_id)
+        return m.held_handoff_history("example/repo", history_held, source, successor_id, **options)
     finally:
         successor_observation_overrides = {}
         successor_final_api_failure = False
@@ -7873,6 +8193,48 @@ with patch.object(m, "gh_api", side_effect=history_api), \
         pre_runtime_failure = True; reject(history_call); pre_runtime_failure = False
         for history_mutation in ("pre-runtime-late", "pre-runtime-success", "pre-runtime-foreign-sha"):
             reject(history_call)
+    with patch.object(m, "pre_lock_failed_held_continuation", side_effect=pre_lock_proof):
+        # A failed continuation of this held handoff at another master SHA is
+        # history only when native evidence proves only its read-only admission
+        # failed, before the lock and before the successor cutoff.
+        history_mutation = "pre-lock"
+        pre_lock_expected = copy.deepcopy(proof)
+        pre_lock_expected["workflow_counts"]["oci-live-data-rollout.yml"] += 1
+        assert history_call() == pre_lock_expected
+        assert pre_lock_calls == [("example/repo", 74, 77)]
+        for drift in ({"updated_at": "2026-10-07T09:12:01Z"}, {"event": "workflow_run"},
+                      {"run_attempt": True}, {"head_sha": "f" * 40}):
+            pre_lock_drift.update(drift); reject(history_call); pre_lock_drift.clear()
+        pre_lock_failure = True; reject(history_call); pre_lock_failure = False
+        for history_mutation in ("pre-lock-late", "pre-lock-foreign-sha"):
+            reject(history_call)
+        # In a recovery with a qualified receiver, the native admission step
+        # routes a failed run: failed admission takes the pre-lock proof, a
+        # passed admission takes the provenance-read proof.
+        history_mutation = "pre-lock"
+        def receiver_jobs(conclusion):
+            def jobs(repository, run_id, label):
+                if run_id != "74":
+                    return [cutoff_job]
+                return [{"id": 1240, "run_id": 74, "name": "rollout", "status": "completed",
+                         "steps": [{"name": m.HELD_CONTINUATION_ADMISSION,
+                                    "conclusion": conclusion}]}]
+            return jobs
+        pre_lock_calls.clear()
+        with patch.object(m, "jobs_for_run", side_effect=receiver_jobs("failure")):
+            assert history_call(qualified_ancestral_receiver_run_id="76") == pre_lock_expected
+        assert pre_lock_calls == [("example/repo", 74, 77)]
+        pre_lock_calls.clear()
+        with patch.object(m, "jobs_for_run", side_effect=receiver_jobs("success")), \
+                patch.object(m, "provenance_read_authority", return_value=object()), \
+                patch.object(m, "collect_provenance_read_observation",
+                             side_effect=SystemExit("provenance-read routed")) as provenance:
+            reject(lambda: history_call(qualified_ancestral_receiver_run_id="76"))
+        assert provenance.call_count == 1 and pre_lock_calls == []
+        with patch.object(m, "jobs_for_run", side_effect=receiver_jobs(None)):
+            reject(lambda: history_call(qualified_ancestral_receiver_run_id="76"))
+        assert pre_lock_calls == []
+        print("PASS receiver recovery routes a failed run by its native admission outcome")
     history_mutation = ""
     reject(lambda: history_call("99"))
     immutable_wrong = (
@@ -11517,6 +11879,7 @@ def route(
              side_effect=generic_effect,
          ) as generic, \
          patch.object(m, "provenance_read_authority", return_value=object()), \
+         patch.object(m, "failed_live_data_admission", return_value=False), \
          patch.object(
              m, "expired_handoff_native_inputs",
              return_value=expired_qualification,
@@ -19111,6 +19474,17 @@ else:
         "total_count": original_history["total_count"] + 1,
         "workflow_runs": [*original_history["workflow_runs"], failed157],
     })
+    # A provenance-read failure passed its read-only admission.
+    jobs157 = f"{prefix}/actions/runs/157/attempts/1/jobs?per_page=100"
+    write(jobs157, {"total_count": 1, "jobs": [{
+        "id": 15700, "run_id": 157, "name": "rollout", "status": "completed",
+        "conclusion": "failure", "steps": [
+            {"name": "Validate exact SHA phase and trusted upstream runs",
+             "status": "completed", "conclusion": "success"},
+            {"name": "Verify immutable release and phase provenance",
+             "status": "completed", "conclusion": "failure"},
+        ],
+    }]})
     provenance_observation = {
         "run": copy.deepcopy(failed157),
         "attempts": [{"run": copy.deepcopy(failed157)}],
@@ -19181,6 +19555,7 @@ else:
             )
     finally:
         write(history_endpoint, original_history)
+        path(jobs157).unlink(missing_ok=True)
     print(
         "PASS nested current held owner accepts only its authenticated ancestral "
         "provenance-read failure"
