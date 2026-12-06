@@ -101,6 +101,8 @@ if (args[0] === 'get' && args[1] === 'configmap') {
     FIXTURE_LOCK_FILE: lockFile, PATH: `${path.join(directory, 'bin')}:${process.env.PATH}`,
   };
   if (kind === 'wrong-source') env.GITHUB_SHA = 'b'.repeat(40);
+  if (kind === 'oci-release-workflow') env.GITHUB_WORKFLOW = 'oci-release';
+  if (kind === 'foreign-workflow') env.GITHUB_WORKFLOW = 'oci-production-deploy';
   let releasedReads = 0;
   const spawnSync = (command, args, options) => {
     state.calls.push({ command: path.basename(command), args: [...args] });
@@ -271,7 +273,7 @@ async function main() {
   assert.equal(steps.find((step) => step.id === 'commit').run, './infra/oci/scripts/live-betting-control-stan.sh');
   const recoveryAction = cleanup.run.split(' ').at(-1);
   cases += 1;
-  for (const kind of ['healthy', 'acquire-lost-response', 'release-lost-response', 'post-release-read-failure', 'pause-lost-response']) {
+  for (const kind of ['healthy', 'oci-release-workflow', 'acquire-lost-response', 'release-lost-response', 'post-release-read-failure', 'pause-lost-response']) {
     const current = fixture(kind);
     const result = await current.interrupt(async () => {
       assert.equal(current.state.deployment.spec.replicas, 0);
@@ -304,7 +306,7 @@ async function main() {
   assert.equal(uncommitted.state.deployment.spec.replicas, 1);
   assert.equal(uncommitted.lock().data.state, 'released');
   cases += 1;
-  for (const kind of ['wrong-source', 'foreign-initial', 'foreign-initial-expired']) {
+  for (const kind of ['wrong-source', 'foreign-workflow', 'foreign-initial', 'foreign-initial-expired']) {
     const current = fixture(kind);
     await assert.rejects(() => current.interrupt(async () => ({})));
     assert.equal(current.state.deployment.spec.replicas, 1);

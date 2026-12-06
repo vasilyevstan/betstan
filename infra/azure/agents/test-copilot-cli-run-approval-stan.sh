@@ -430,6 +430,7 @@ workflow_id_for() {
     oci-migration-recovery.yml) echo 315 ;;
     common-package-publish.yml) echo 316 ;;
     oci-restore-held-runtime.yml) echo 317 ;;
+    oci-release.yml) echo 318 ;;
     *) return 1 ;;
   esac
 }

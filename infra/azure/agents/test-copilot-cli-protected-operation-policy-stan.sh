@@ -16,8 +16,8 @@ bash -n "$POLICY"
 "$POLICY" all >"$policy_file"
 
 operation_count="$("$POLICY" operations | wc -l | tr -d ' ')"
-[[ "$operation_count" = "44" ]] || {
-  echo "expected 44 protected operations, got $operation_count" >&2
+[[ "$operation_count" = "45" ]] || {
+  echo "expected 45 protected operations, got $operation_count" >&2
   exit 1
 }
 

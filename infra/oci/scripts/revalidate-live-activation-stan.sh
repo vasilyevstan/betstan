@@ -91,11 +91,13 @@ verify_run() {
   local workflow_file="$2"
   local expected_event="$3"
   local expected_head_sha="$4"
+  local expected_status="${5:-completed}"
+  local expected_conclusion="${6:-success}"
   local path event head_sha head_branch repository status conclusion attempt
 
   read -r path event head_sha head_branch repository status conclusion attempt <<<"$(
     gh api "repos/$REPOSITORY/actions/runs/$run_id" \
-      --jq '[.path,.event,.head_sha,.head_branch,.head_repository.full_name,.status,.conclusion,.run_attempt] | @tsv'
+      --jq '[.path,.event,.head_sha,.head_branch,.head_repository.full_name,.status,(.conclusion // "none"),.run_attempt] | @tsv'
   )"
   if [[ "$workflow_file" == oci-production-deploy.yml && "$event" == workflow_run ]]; then
     expected_event="$(
@@ -109,8 +111,8 @@ verify_run() {
     [[ "$head_sha" == "$expected_head_sha" ]] &&
     [[ "$head_branch" == "master" ]] &&
     [[ "$repository" == "$REPOSITORY" ]] &&
-    [[ "$status" == "completed" ]] &&
-    [[ "$conclusion" == "success" ]] &&
+    [[ "$status" == "$expected_status" ]] &&
+    [[ "$conclusion" == "$expected_conclusion" ]] &&
     [[ "$attempt" == "1" ]]
 }
 
@@ -130,11 +132,14 @@ verify_run \
     echo "infrastructure run no longer matches the original checkpoint source" >&2
     exit 1
   }
-verify_run \
-  "$DEPLOYMENT_RUN_ID" \
-  oci-production-deploy.yml \
-  workflow_dispatch \
-  "$SOURCE_SHA" || {
+# oci-release deploys and activates in one run, so its deployment is the
+# current, still-running workflow run rather than a completed earlier one.
+if [[ "$DEPLOYMENT_RUN_ID" == "${GITHUB_RUN_ID:-}" ]]; then
+  deployment_verification=(oci-release.yml workflow_dispatch "$SOURCE_SHA" in_progress none)
+else
+  deployment_verification=(oci-production-deploy.yml workflow_dispatch "$SOURCE_SHA")
+fi
+verify_run "$DEPLOYMENT_RUN_ID" "${deployment_verification[@]}" || {
     echo "deployment run no longer matches current master" >&2
     exit 1
   }

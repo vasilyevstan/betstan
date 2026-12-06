@@ -23,6 +23,7 @@ OCI_WORKFLOWS = %w[
   oci-production-build
   oci-production-deploy
   oci-production-rollback
+  oci-release
   oci-restore-held-runtime
 ].freeze
 PACKAGE_WORKFLOWS = %w[
@@ -44,6 +45,7 @@ PROTECTED_ENVIRONMENTS = {
   "oci-production-build" => "oci-build",
   "oci-production-deploy" => "oci-production",
   "oci-production-rollback" => "oci-production",
+  "oci-release" => "oci-production",
   "oci-restore-held-runtime" => "oci-migration"
 }.freeze
 ROLLBACK_ACTION_PINS = {
@@ -81,6 +83,13 @@ ROLLBACK_ACTION_PINS = {
   "oci-live-betting-disable" => {
     "actions/checkout" => "fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
     "actions/download-artifact" => "37930b1c2abaa49bbe596cd826c3c89aef350131",
+    "actions/upload-artifact" => "b7c566a772e6b6bfb58ed0dc250532a479d7789f",
+    "oracle-actions/configure-kubectl-oke" => "77a733d79446dabe7bf0e58eb56197d33ce4dc58"
+  },
+  "oci-release" => {
+    "actions/checkout" => "fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+    "actions/download-artifact" => "37930b1c2abaa49bbe596cd826c3c89aef350131",
+    "actions/setup-node" => "a0853c24544627f65ddf259abe73b1d18a591444",
     "actions/upload-artifact" => "b7c566a772e6b6bfb58ed0dc250532a479d7789f",
     "oracle-actions/configure-kubectl-oke" => "77a733d79446dabe7bf0e58eb56197d33ce4dc58"
   }
@@ -2149,6 +2158,23 @@ def normalized_native_deploy_binding!(name, document, content)
   [normalized, normalized_content]
 end
 
+def validate_single_job_release_workflow!(name, document, content)
+  validate_manual_oci_workflow!(name, document, content)
+  validate_expected_action_pins!(name, content)
+  jobs = document["jobs"]
+  unless jobs.is_a?(Hash) && jobs.keys == ["release"]
+    fail_inventory("#{name} must use one release job")
+  end
+  unless document["concurrency"] == { "group" => "oci-control-plane", "cancel-in-progress" => false }
+    fail_inventory("#{name} must serialize on the non-cancelling oci-control-plane group")
+  end
+  reject_content(
+    content,
+    /upstream_run_binding_stan|gh\s+workflow\s+(?:enable|disable)|copilot[-_]cli/,
+    "#{name} must not use cross-run binding, workflow toggling or the CLI authority layer"
+  )
+end
+
 def validate_oci_workflow!(name, file, document, content)
   expected_file = "#{name}.yml"
   unless File.basename(file) == expected_file
@@ -2231,6 +2257,8 @@ def validate_oci_workflow!(name, file, document, content)
     validate_oci_production_deploy_binding!(name, *(native_deploy || [document, content]))
   elsif name == "oci-ghcr-cache-recovery"
     validate_ghcr_cache_recovery_workflow!(name, document, content)
+  elsif name == "oci-release"
+    validate_single_job_release_workflow!(name, document, content)
   else
     validate_manual_oci_workflow!(name, document, content)
   end
