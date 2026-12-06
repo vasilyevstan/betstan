@@ -173,6 +173,15 @@ A workflow whose policy `approvalWorkflowState` is `active` (for example
 active; the runner dispatches and approves it without enabling or disabling it.
 With `--chain`, starting from an `apply-slip-index` live-data request without
 a recovery baseline, it derives and runs the deploy and activation requests.
+It also plans the 5,000-reads/hour REST quota: live data costs about 3,300
+reads and the deploy's history proofs about 1,800, more than one window, yet
+the deploy must be admitted within about 29 minutes of live data completing.
+Unless both fit now, live data starts 25 to 35 minutes before a quota reset.
+The deploy waits for a reset only inside `RELEASE_CHAIN_HANDOFF_WAIT_SECONDS`
+(1,200); otherwise it exits `2` with `reason=quota-reset-too-late` before its
+dispatch, and that live-data run needs a held-handoff continuation. Activation
+waits for a reset when short. The `RELEASE_CHAIN_*_READS` and
+`RELEASE_CHAIN_ALIGN_*_SECONDS` variables override the measured defaults.
 Run it from a clean checkout at the request's `controlSha`, which must be the
 `master` tip:
 

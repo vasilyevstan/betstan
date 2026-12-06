@@ -70,6 +70,15 @@ count() {
 }
 case "$1 $2" in
   "api repos/example/repo/commits/master") echo "$STUB_MASTER" ;;
+  "api rate_limit")
+    # STUB_QUOTAS: "<remaining>:<seconds to reset> ..." consumed per call; the
+    # last entry repeats.
+    read -ra quotas <<<"${STUB_QUOTAS:-5000:1800}"
+    index="$(count quota-calls)"
+    ((index <= ${#quotas[@]})) || index=${#quotas[@]}
+    entry="${quotas[index - 1]}"
+    [[ "$entry" == *:* ]] || { echo "$entry"; exit 0; }
+    echo "${entry%%:*} $(($(date +%s) + ${entry##*:}))" ;;
   "workflow enable"|"workflow disable")
     echo "gh $1 $2 $3" >>"$STUB_LOG"
     if [[ "$2" == disable ]]; then
@@ -120,7 +129,13 @@ case "$1 $2" in
     fi ;;
 esac
 EOF
-chmod +x "$AGENTS"/*.sh "$BIN/gh"
+cat >"$BIN/sleep" <<'EOF'
+#!/usr/bin/env bash
+# Quota waits are recorded, not slept; short polls sleep for real.
+if [[ "$1" =~ ^[0-9]+$ ]] && (($1 >= 10)); then echo "sleep $1" >>"$STUB_LOG"; exit 0; fi
+exec /bin/sleep "$@"
+EOF
+chmod +x "$AGENTS"/*.sh "$BIN/gh" "$BIN/sleep"
 
 git -C "$CHECKOUT" init -q
 git -C "$CHECKOUT" -c user.name=test -c user.email=test@example.invalid add -A
@@ -200,6 +215,26 @@ PY
 run_case 1 "result=FAILED conclusion=failure failed=\"job/failing step\"" STUB_FAIL_RUNS=202 \
   "$RUN" "$REQUESTS/live-data.json" --chain
 [[ "$(calls)" != *"oci-live-betting-activate"* ]] || { echo "activation ran after a failed deploy" >&2; exit 1; }
+
+# REST quota: live data waits for a reset when it is too close (600 s) and
+# then until 35 minutes before the next one (3,000 -> 2,100 s), because live
+# data and deploy do not fit one window; the deploy waits for a reset that
+# falls inside the handoff window. Waits may be one second shorter.
+run_case 0 "result=SUCCESS control_sha=$CONTROL" STUB_QUOTAS="4000:600 5000:3000 5000:2000 1000:600 5000:3600" \
+  "$RUN" "$REQUESTS/live-data.json" --chain
+[[ "$(calls)" == "exclusivity exclude=none;sleep "6[01]?";sleep "[89]??";dispatcher oci-live-data-"*";approve 101 --approve op=oci-live-data-resume-activation-released auto=true;sleep "6[01]?";gh workflow enable oci-production-deploy.yml;"* ]] ||
+  { echo "quota alignment calls: $(calls)" >&2; exit 1; }
+[[ "$(grep -c '^sleep ' "$LOG")" == 3 ]] || { echo "unexpected quota waits: $(calls)" >&2; exit 1; }
+
+# A deploy reset past the handoff window stops before the deploy dispatch.
+run_case 2 "reason=quota-reset-too-late stage=oci-production-deploy remaining=1000 need=1800" \
+  STUB_QUOTAS="5000:1800 1000:3000" "$RUN" "$REQUESTS/live-data.json" --chain
+[[ "$(calls)" != *"oci-production-deploy"* && "$(calls)" != *sleep* ]] ||
+  { echo "deploy started without quota: $(calls)" >&2; exit 1; }
+
+# An unreadable quota stops the chain before live data starts.
+run_case 2 "reason=quota-unreadable stage=live-data" STUB_QUOTAS="unavailable" "$RUN" "$REQUESTS/live-data.json" --chain
+expect_calls "exclusivity exclude=none;"
 
 # An unconfirmed dispatch is never replayed and the workflow is disabled again.
 run_case 2 "reason=dispatch-unconfirmed operation=oci-production-deploy" STUB_DISPATCH_FAIL=oci-production-deploy \

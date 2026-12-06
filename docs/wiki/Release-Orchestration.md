@@ -38,6 +38,12 @@ active by policy and is never enabled or disabled.
 A disabled-by-policy workflow is disabled as soon as its new run starts, while
 the dispatcher is still verifying its record. That verification can take
 several minutes, longer than the live-data guard's 180 seconds.
+Live data (about 3,300 API reads) and the deploy (about 1,800) do not fit one
+hourly 5,000-read quota, and the deploy must be admitted within about 29
+minutes of live data completing. `--chain` therefore starts live data 25 to 35
+minutes before a quota reset, so the deploy uses the fresh window. If the reset
+would come too late, it stops before the deploy, and the live-data run then
+needs a held-handoff continuation.
 The activation browser journey treats only an explicitly reported
 `net::ERR_ABORTED` API GET as an expected navigation cancellation; failed API
 writes and other unexpected request failures remain release blockers. A

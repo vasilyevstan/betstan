@@ -8,7 +8,11 @@
 # One request runs one stage. --chain starts from an oci-live-data-* request and
 # then derives the oci-production-deploy and oci-live-betting-activate requests
 # from its inputs and the previous run ID (written beside it, mode 600), so the
-# deploy is dispatched well inside the 1,800-second handoff lease.
+# deploy is dispatched well inside the 1,800-second handoff lease. It also
+# plans the 5,000-reads/hour REST quota: live data starts 25-35 minutes before
+# a quota reset unless live data and deploy fit together, the deploy waits for
+# a reset only inside the handoff window (else exit 2 before its dispatch), and
+# activation waits for a reset when short.
 # Each stage: prepare disabled ghosts for the two frozen transition workflows,
 # enable the workflow, dispatch with the canonical dispatcher, disable the
 # workflow once the exact run reaches its pending environment gate, starts a
@@ -42,6 +46,14 @@ START_SECONDS="${RELEASE_CHAIN_START_SECONDS:-600}"
 RUN_SECONDS="${RELEASE_CHAIN_RUN_SECONDS:-3600}"
 EXCLUSIVE_SECONDS="${RELEASE_CHAIN_EXCLUSIVE_SECONDS:-2700}"
 HEARTBEAT_SECONDS="${RELEASE_CHAIN_HEARTBEAT_SECONDS:-300}"
+# --chain REST-quota planning (reads of the 5,000/hour core quota, measured in
+# the December 2026 restore): see align_live_data and wait_quota.
+LIVE_DATA_READS="${RELEASE_CHAIN_LIVE_DATA_READS:-3600}"
+DEPLOY_READS="${RELEASE_CHAIN_DEPLOY_READS:-1800}"
+ACTIVATE_READS="${RELEASE_CHAIN_ACTIVATE_READS:-2700}"
+ALIGN_EARLIEST_SECONDS="${RELEASE_CHAIN_ALIGN_EARLIEST_SECONDS:-2100}"
+ALIGN_LATEST_SECONDS="${RELEASE_CHAIN_ALIGN_LATEST_SECONDS:-1500}"
+HANDOFF_WAIT_SECONDS="${RELEASE_CHAIN_HANDOFF_WAIT_SECONDS:-1200}"
 
 REQUEST="${1:-}"
 MODE="${2:-}"
@@ -107,6 +119,57 @@ started_run() {
     --jq "[.[] | select(.headSha == \"$control_sha\" and .createdAt >= \"$2\"
       and (.status == \"in_progress\" or .status == \"waiting\" or .status == \"completed\"))]
       | if length == 1 then .[0].databaseId else empty end" 2>/dev/null || true
+}
+
+# Prints "<remaining reads> <seconds until reset>" of the REST core quota, or
+# nothing when unreadable.
+quota_now() {
+  local remaining="" reset=""
+  read -r remaining reset < <(gh api rate_limit \
+    --jq '"\(.resources.core.remaining) \(.resources.core.reset)"' 2>/dev/null) || true
+  if [[ "$remaining" =~ ^[0-9]+$ && "$reset" =~ ^[0-9]+$ ]]; then
+    echo "$remaining $((reset - $(date +%s)))"
+  fi
+}
+
+# A live-data stage (~3,300 reads) plus the deploy's history proofs (~1,800)
+# exceed one hourly quota, yet the deploy must be admitted within ~29 minutes
+# of live data completing (the handoff deadline). Unless both fit now, start
+# live data 25-35 minutes before a reset: its proofs spend the old window and
+# it completes close to the reset, so the deploy draws on the fresh one.
+align_live_data() {
+  local remaining until wait
+  while :; do
+    read -r remaining until <<<"$(quota_now)"
+    [[ -n "$until" ]] || stop 2 "reason=quota-unreadable stage=live-data"
+    ((remaining >= LIVE_DATA_READS + DEPLOY_READS)) && return 0
+    ((remaining >= LIVE_DATA_READS && until >= ALIGN_LATEST_SECONDS &&
+      until <= ALIGN_EARLIEST_SECONDS)) && return 0
+    if ((remaining >= LIVE_DATA_READS && until > ALIGN_EARLIEST_SECONDS)); then
+      wait=$((until - ALIGN_EARLIEST_SECONDS))
+    else
+      wait=$((until > 0 ? until + 10 : 10))
+    fi
+    log "waiting=quota-alignment stage=live-data remaining=$remaining reset_in=${until}s sleep=${wait}s"
+    sleep "$wait"
+  done
+}
+
+# wait_quota <stage> <reads> <max seconds>: wait for the hourly reset when
+# fewer reads remain; stop before the stage (no authority) if it is too late.
+wait_quota() {
+  local stage="$1" need="$2" limit="$3" remaining until wait
+  while :; do
+    read -r remaining until <<<"$(quota_now)"
+    [[ -n "$until" ]] || stop 2 "reason=quota-unreadable stage=$stage"
+    ((remaining >= need)) && return 0
+    wait=$((until > 0 ? until + 10 : 10))
+    ((wait <= limit)) || stop 2 "reason=quota-reset-too-late stage=$stage remaining=$remaining" \
+      "need=$need reset_in=${until}s"
+    log "waiting=quota-reset stage=$stage remaining=$remaining need=$need sleep=${wait}s"
+    sleep "$wait"
+    limit=$((limit - wait))
+  done
 }
 
 derive_request() {
@@ -288,14 +351,18 @@ master_sha="$(gh api "repos/$REPO/commits/master" --jq .sha)" || stop 2 "reason=
 [[ "$master_sha" == "$control_sha" ]] || stop 2 "reason=control-sha-not-master-tip master=$master_sha"
 
 wait_exclusive
+[[ "$MODE" != "--chain" ]] || align_live_data
 run_stage "$REQUEST"
 if [[ "$MODE" == "--chain" ]]; then
   request_dir="$(dirname "$REQUEST")"
   deploy_request="$request_dir/oci-production-deploy-$LAST_RUN_ID.json"
   derive_request "$REQUEST" "$LAST_RUN_ID" oci-production-deploy "$deploy_request"
+  # Past the handoff window the live-data run needs a held-handoff continuation.
+  wait_quota oci-production-deploy "$DEPLOY_READS" "$HANDOFF_WAIT_SECONDS"
   run_stage "$deploy_request"
   activate_request="$request_dir/oci-live-betting-activate-$LAST_RUN_ID.json"
   derive_request "$deploy_request" "$LAST_RUN_ID" oci-live-betting-activate "$activate_request"
+  wait_quota oci-live-betting-activate "$ACTIVATE_READS" 3700
   run_stage "$activate_request"
 fi
 log "result=SUCCESS control_sha=$control_sha"
