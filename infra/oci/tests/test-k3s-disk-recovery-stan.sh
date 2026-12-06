@@ -2091,6 +2091,9 @@ case "$action" in
     [[ -n "${STUB_MONGO_STORAGE:-}" ]] || exit 1
     cat "$STUB_MONGO_STORAGE"
     ;;
+  application-images)
+    cat "${STUB_APPLICATION_IMAGES:?}"
+    ;;
   snapshot|snapshot-held)
     if [[ "${STUB_POST_CAPTURE_STATUS:-0}" != "0" &&
           "$(awk '$1 == "snapshot" {count++} END {print count+0}' "$STUB_REMOTE_LOG")" == "2" ]]; then
@@ -2440,6 +2443,55 @@ cmp "$candidate_cases/actual.json" "$work_dir/preload-wrapper-transport.json" ||
 if grep -Eq 'snapshot|mongo-storage|diagnos|reclaim' "$work_dir/remote.log" ||
    [[ -e "$preload_wrapper_output" || -e "$preload_wrapper_checkpoint" ]]; then
   fail "preload wrapper performed diagnosis, reclaim, snapshot, Mongo, or output work"
+fi
+
+# A fenced production cannot pass public reads; infrastructure finalize then
+# writes a held checkpoint that only fresh node revalidation can consume.
+held_checkpoint="$work_dir/held-wrapper-checkpoint.json"
+jq '{applicationImages}' "$checkpoint_runtime" >"$work_dir/held-wrapper-application-images.json"
+held_checkpoint_env=(
+  STUB_CURRENT_RUNTIME="$held_runtime"
+  STUB_APPLICATION_IMAGES="$work_dir/held-wrapper-application-images.json"
+  STUB_CAPACITY_SUMMARY="$work_dir/access-capacity-summary.json"
+  CONTROL_SHA="$SOURCE_SHA"
+  CHECKPOINT_OUTPUT_FILE="$held_checkpoint"
+)
+: >"$work_dir/remote.log"
+env "${common_env[@]}" "${held_checkpoint_env[@]}" GITHUB_RUN_ID=400 \
+  "$ORCHESTRATOR" checkpoint-held >"$work_dir/held-wrapper.log" 2>&1 || {
+    cat "$work_dir/held-wrapper.log" >&2
+    fail "held checkpoint wrapper rejected a fenced runtime with resident images"
+  }
+[[ "$(cut -f1 "$work_dir/remote.log" | paste -sd, -)" == "snapshot-held,application-images" ]] ||
+  fail "held checkpoint wrapper used more than the held snapshot and image read"
+jq -e '
+  .disposition == "READY_NO_RECLAIM" and .publicStateStatus == "HELD" and
+  .producerRunId == "400" and .infrastructureRunId == "400" and
+  .diagnosisRunId == "400" and (.rollbackResidency | length) == 10 and
+  (.candidateResidency | length) == 10 and
+  (.stableIdentity | has("mongoVolumeIdSha256"))
+' "$held_checkpoint" >/dev/null || fail "held checkpoint is incomplete"
+: >"$work_dir/remote.log"
+env "${common_env[@]}" STUB_CURRENT_RUNTIME="$held_runtime" \
+  STUB_CAPACITY_SUMMARY="$work_dir/access-capacity-summary.json" \
+  GITHUB_RUN_ID=710 CONTROL_SHA="$SOURCE_SHA" \
+  CHECKPOINT_FILE="$held_checkpoint" DISK_CHECKPOINT_RUN_ID=400 \
+  REVALIDATION_PROFILE=held \
+  "$ORCHESTRATOR" revalidate >"$work_dir/held-wrapper-revalidate.log" 2>&1 || {
+    cat "$work_dir/held-wrapper-revalidate.log" >&2
+    fail "held checkpoint was not accepted by held-profile revalidation"
+  }
+rm -f "$held_checkpoint"
+if env "${common_env[@]}" "${held_checkpoint_env[@]}" GITHUB_RUN_ID=401 \
+    "$ORCHESTRATOR" checkpoint-held >"$work_dir/held-wrapper-authority.log" 2>&1 ||
+   [[ -e "$held_checkpoint" ]]; then
+  fail "held checkpoint was written outside the current infrastructure run"
+fi
+if env "${common_env[@]}" "${held_checkpoint_env[@]}" GITHUB_RUN_ID=400 \
+    CONTROL_SHA="$RECLAIM_SOURCE_SHA" \
+    "$ORCHESTRATOR" checkpoint-held >"$work_dir/held-wrapper-historical.log" 2>&1 ||
+   [[ -e "$held_checkpoint" ]]; then
+  fail "historical observation wrote a held checkpoint"
 fi
 
 : >"$work_dir/remote.log"
@@ -3524,6 +3576,10 @@ case "${0##*/}:$*" in
   "k3s:kubectl get deployments,statefulsets,daemonsets,replicasets,jobs,cronjobs -A -o json")
     cat "$STUB_WORKLOADS"
     ;;
+  "k3s:kubectl --request-timeout=10s get deployments -n betstan-oci -o json")
+    jq '.items |= map(select(.kind == "Deployment" and .metadata.namespace == "betstan-oci"))' \
+      "$STUB_WORKLOADS"
+    ;;
   "k3s:kubectl exec -n betstan-oci fixture-rabbitmq -- rabbitmqctl list_queues --quiet name messages_ready messages_unacknowledged consumers")
     [[ "${STUB_QUEUE_FAILURE:-0}" != "1" ]] || exit 42
     cat "$STUB_QUEUES"
@@ -3927,6 +3983,13 @@ snapshot_diagnostic deployed-telemetry-backlog-consumer-missing \
 printf '%s\ntelemetry:events:v1\t0\t0\t1\n' "$active_queues" >"$work_dir/snapshot-queues.tsv"
 snapshot_case deployed-telemetry-healthy pass \
   '.queue == {queueCount:4,backlog:3,consumersHealthy:true}'
+env "${snapshot_env[@]}" "$REMOTE" application-images \
+  >"$work_dir/remote-application-images.json"
+jq -e --slurpfile public "$work_dir/snapshot-deployed-telemetry-healthy-work/runtime-before.json" '
+  keys == ["applicationImages"] and (.applicationImages | length) >= 9 and
+  .applicationImages == $public[0].applicationImages
+' "$work_dir/remote-application-images.json" >/dev/null ||
+  fail "held application image read differs from the public snapshot"
 jq '.items += [{kind:"Deployment",metadata:{namespace:"other",name:"gaming-telemetry-depl"}}]' \
   "$work_dir/snapshot-workloads-base.json" >"$work_dir/snapshot-workloads.json"
 printf '%s\n%s\n' "$active_queues" "$idle_telemetry" >"$work_dir/snapshot-queues.tsv"

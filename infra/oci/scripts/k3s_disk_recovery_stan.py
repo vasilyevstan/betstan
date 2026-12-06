@@ -390,23 +390,7 @@ def validate_runtime(runtime, expected_profile=None):
     ):
         fail("Kubernetes image reference evidence is invalid")
     if application_version:
-        application_images = runtime["applicationImages"]
-        if not isinstance(application_images, list):
-            fail("application image evidence is malformed")
-        services = set()
-        for item in application_images:
-            if (
-                not isinstance(item, dict)
-                or set(item) != {"service", "imageRef"}
-                or item["service"] not in CURRENT_SERVICES
-                or item["service"] in services
-                or not isinstance(item["imageRef"], str)
-                or REPOSITORY_DIGEST.fullmatch(item["imageRef"]) is None
-            ):
-                fail("application image evidence is invalid")
-            services.add(item["service"])
-        if not (CURRENT_SERVICES - {"telemetry"}).issubset(services):
-            fail("application image evidence is missing a rollback service")
+        validate_application_images(runtime["applicationImages"])
     workload = runtime["workload"]
     if (
         not isinstance(workload, dict)
@@ -439,6 +423,25 @@ def validate_runtime(runtime, expected_profile=None):
     )
     if not public_valid:
         fail("public read baseline is unhealthy or malformed")
+
+
+def validate_application_images(application_images):
+    if not isinstance(application_images, list):
+        fail("application image evidence is malformed")
+    services = set()
+    for item in application_images:
+        if (
+            not isinstance(item, dict)
+            or set(item) != {"service", "imageRef"}
+            or item["service"] not in CURRENT_SERVICES
+            or item["service"] in services
+            or not isinstance(item["imageRef"], str)
+            or REPOSITORY_DIGEST.fullmatch(item["imageRef"]) is None
+        ):
+            fail("application image evidence is invalid")
+        services.add(item["service"])
+    if not (CURRENT_SERVICES - {"telemetry"}).issubset(services):
+        fail("application image evidence is missing a rollback service")
 
 
 def crosscheck_filesystem(runtime, capacity):
@@ -1686,9 +1689,16 @@ def validate_release_checkpoint(value):
         or value["disposition"] not in {"READY_NO_RECLAIM", "READY_RECLAIMED"}
         or value["terminalStatus"] != "RELEASE_ELIGIBLE"
         or value["thresholdPercent"] != THRESHOLD
-        or value["publicStateStatus"] != "PASS"
+        or value["publicStateStatus"] not in {"PASS", "HELD"}
     ):
         fail("k3s release checkpoint identity is invalid")
+    # HELD: produced while production was fenced, so public reads and queue
+    # consumers were not observed; consumers revalidate fresh node state.
+    if value["publicStateStatus"] == "HELD" and (
+        value["disposition"] != "READY_NO_RECLAIM"
+        or value["producerRunId"] != value["infrastructureRunId"]
+    ):
+        fail("held release checkpoint lineage is invalid")
     require_sha(value["sourceSha"], "release checkpoint source SHA")
     require_sha(value["controlSha"], "release checkpoint control SHA")
     if value["sourceSha"] != value["controlSha"]:
@@ -1937,6 +1947,80 @@ def write_release_checkpoint(args):
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(canonical(checkpoint) + "\n", encoding="utf-8")
     print(f"k3s_release_disk_checkpoint={disposition}")
+
+
+def write_held_release_checkpoint(args):
+    output = Path(args.output)
+    output.unlink(missing_ok=True)
+    runtime = load_json(args.runtime, "held release runtime snapshot")
+    application_evidence = load_json(
+        args.application_images, "held release application images"
+    )
+    if set(application_evidence) != {"applicationImages"}:
+        fail("held release application image evidence has an unexpected schema")
+    application_images = application_evidence["applicationImages"]
+    capacity = load_json(args.capacity, "held release kubelet capacity")
+    validate_runtime(runtime, "held")
+    validate_application_images(application_images)
+    validate_capacity(capacity)
+    crosscheck_filesystem(runtime, capacity)
+    candidates = parse_candidate_images(args.candidate_images)
+    producer_run_id = require_positive(args.producer_run_id, "checkpoint producer run")
+    infrastructure_run_id = require_positive(
+        args.infrastructure_run_id, "checkpoint infrastructure run"
+    )
+    if (
+        args.control_sha != args.source_sha
+        or producer_run_id != infrastructure_run_id
+        or capacity["withinLimit"] is not True
+        or not raw_root_within_limit(runtime)
+    ):
+        print("k3s_release_disk_checkpoint=INELIGIBLE")
+        return
+    try:
+        candidate_residency, rollback_residency = checkpoint_residency(
+            runtime, candidates, application_images
+        )
+    except ValueError:
+        print("k3s_release_disk_checkpoint=INELIGIBLE")
+        return
+    checkpoint = add_checksum(
+        {
+            "schemaVersion": "k3s-release-disk-checkpoint.v1",
+            "sourceSha": require_sha(args.source_sha, "checkpoint source SHA"),
+            "controlSha": require_sha(args.control_sha, "checkpoint control SHA"),
+            "infrastructureRunId": infrastructure_run_id,
+            "ghcrBuildRunId": require_positive(
+                args.ghcr_build_run_id, "checkpoint GHCR build run"
+            ),
+            "producerRunId": producer_run_id,
+            "producerRunAttempt": "1",
+            "runtimeMode": "k3s",
+            "disposition": "READY_NO_RECLAIM",
+            "terminalStatus": "RELEASE_ELIGIBLE",
+            "thresholdPercent": THRESHOLD,
+            "root": checkpoint_root(capacity),
+            "stableIdentity": checkpoint_stable_identity(runtime, capacity),
+            "candidateResidency": candidate_residency,
+            "rollbackResidency": rollback_residency,
+            "publicStateStatus": "HELD",
+            "diagnosisRunId": producer_run_id,
+            "diagnosisChecksumSha256": checksum(
+                {
+                    "runtime": runtime,
+                    "applicationImages": application_images,
+                    "capacity": capacity,
+                }
+            ),
+            "reclaimRunId": "0",
+            "reclaimChecksumSha256": "none",
+            "reclaimCategory": "none",
+        }
+    )
+    validate_release_checkpoint(checkpoint)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(canonical(checkpoint) + "\n", encoding="utf-8")
+    print("k3s_release_disk_checkpoint=READY_NO_RECLAIM public_state=HELD")
 
 
 def write_not_applicable_checkpoint(args):
@@ -2281,6 +2365,19 @@ def main():
     checkpoint.add_argument("--producer-run-id", required=True)
     checkpoint.add_argument("--output", required=True)
     checkpoint.set_defaults(handler=write_release_checkpoint)
+
+    held_checkpoint = subparsers.add_parser("write-held-release-checkpoint")
+    held_checkpoint.add_argument("--runtime", required=True)
+    held_checkpoint.add_argument("--application-images", required=True)
+    held_checkpoint.add_argument("--capacity", required=True)
+    held_checkpoint.add_argument("--candidate-images", required=True)
+    held_checkpoint.add_argument("--source-sha", required=True)
+    held_checkpoint.add_argument("--control-sha", required=True)
+    held_checkpoint.add_argument("--infrastructure-run-id", required=True)
+    held_checkpoint.add_argument("--ghcr-build-run-id", required=True)
+    held_checkpoint.add_argument("--producer-run-id", required=True)
+    held_checkpoint.add_argument("--output", required=True)
+    held_checkpoint.set_defaults(handler=write_held_release_checkpoint)
 
     not_applicable = subparsers.add_parser("write-not-applicable-checkpoint")
     not_applicable.add_argument("--source-sha", required=True)
