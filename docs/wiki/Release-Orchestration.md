@@ -44,6 +44,14 @@ minutes of live data completing. `--chain` therefore starts live data 25 to 35
 minutes before a quota reset, so the deploy uses the fresh window. If the reset
 would come too late, it stops before the deploy, and the live-data run then
 needs a held-handoff continuation.
+When the deployment environment has no required reviewers, a dispatched
+deploy starts before its workflow can be disabled and fails its receiver
+timing check. `--chain` detects this before any stage and uses the native
+receiver: it enables the deployment workflow when live data starts, keeps it
+active until live data completes so GitHub creates the chained deploy, watches
+that deploy, disables the workflow and continues to activation. The deploy is
+never dispatched, needs no approval and spends no local API quota. Failure
+paths disable the workflow, unless a receiver is still running.
 The activation browser journey treats only an explicitly reported
 `net::ERR_ABORTED` API GET as an expected navigation cancellation; failed API
 writes and other unexpected request failures remain release blockers. A

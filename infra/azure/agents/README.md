@@ -182,6 +182,19 @@ The deploy waits for a reset only inside `RELEASE_CHAIN_HANDOFF_WAIT_SECONDS`
 dispatch, and that live-data run needs a held-handoff continuation. Activation
 waits for a reset when short. The `RELEASE_CHAIN_*_READS` and
 `RELEASE_CHAIN_ALIGN_*_SECONDS` variables override the measured defaults.
+When the deploy policy's environment has no required reviewers, a dispatched
+deploy job starts seconds after creation, before its workflow can return to
+`disabled_manually`, so its in-run receiver validation fails. `--chain` then
+uses the designed native receiver instead (`deploy=native` in the log): it
+requires `oci-production-deploy.yml` to be `disabled_manually`, enables it as
+soon as the live-data run starts (`stage=native-deploy`), keeps it enabled
+until that run completes so GitHub creates `oci-deploy <sha> data-<run>`
+(event `workflow_run`), observes that run, disables the workflow and derives
+activation from the deploy run. Nothing dispatches or approves the deploy, its
+history proofs use the workflow's own token rather than the local quota, and
+every failure exit disables the workflow unless the receiver is still running.
+A missing receiver exits `2` with `reason=native-deploy-not-created`. This
+applies equally to a held-handoff continuation request.
 Run it from a clean checkout at the request's `controlSha`, which must be the
 `master` tip:
 

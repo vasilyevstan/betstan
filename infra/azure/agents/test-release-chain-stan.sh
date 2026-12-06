@@ -23,7 +23,7 @@ cat >"$AGENTS/copilot-cli-protected-operation-policy-stan.sh" <<'EOF'
 #!/usr/bin/env bash
 case "$2" in
   oci-live-data-*) echo '{"workflow":"oci-live-data-rollout.yml"}' ;;
-  oci-production-deploy) echo '{"workflow":"oci-production-deploy.yml"}' ;;
+  oci-production-deploy) echo '{"workflow":"oci-production-deploy.yml","environment":"oci-production"}' ;;
   oci-live-betting-activate) echo '{"workflow":"oci-live-betting-activate.yml"}' ;;
   ghcr-package-validate) echo '{"workflow":"ghcr-package-management.yml","approvalWorkflowState":"active"}' ;;
   *) exit 1 ;;
@@ -87,12 +87,23 @@ case "$1 $2" in
       touch "$STUB_STATE/disabled-$3"
     else
       rm -f "$STUB_STATE/disabled-$3"
+      touch "$STUB_STATE/enabled-$3"
     fi
     [[ "$2" != enable || -z "${STUB_ENABLE_FAIL:-}" ]] ;;
   "run list")
-    filter=""
-    while (($#)); do [[ "$1" == --jq ]] && filter="$2"; shift; done
+    filter="" event=""
+    while (($#)); do [[ "$1" == --jq ]] && filter="$2"; [[ "$1" == --event ]] && event="$2"; shift; done
     now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    if [[ "$event" == workflow_run ]]; then
+      # GitHub creates the native receiver only while its workflow is enabled.
+      runs='[{"databaseId":9,"displayTitle":"oci-deploy '"$STUB_MASTER"' data-100","headSha":"'"$STUB_MASTER"'"}'
+      if [[ -z "${STUB_NO_NATIVE:-}" && -f "$STUB_STATE/enabled-oci-production-deploy.yml" &&
+        ! -f "$STUB_STATE/disabled-oci-production-deploy.yml" ]]; then
+        runs+=',{"databaseId":202,"displayTitle":"oci-deploy '"$STUB_MASTER"' data-101","headSha":"'"$STUB_MASTER"'"}'
+      fi
+      jq -r "$filter" <<<"$runs]"
+      exit 0
+    fi
     runs='[{"databaseId":7,"status":"completed","headSha":"'"$STUB_MASTER"'","createdAt":"2000-01-01T00:00:00Z"},
       {"databaseId":8,"status":"in_progress","headSha":"ffffffffffffffffffffffffffffffffffffffff","createdAt":"'"$now"'"}'
     for file in "$STUB_STATE"/created-*; do
@@ -111,11 +122,14 @@ case "$1 $2" in
         conclusion=success
         [[ " ${STUB_FAIL_RUNS:-} " == *" $run "* ]] && conclusion=failure
         calls="$(count "status-$run")"
+        if [[ " ${STUB_HANG_RUNS:-} " == *" $run "* ]]; then echo "in_progress||Step $run"; exit 0; fi
         if [[ " ${STUB_FLAKY_RUNS:-} " == *" $run "* && "$calls" == 1 ]]; then echo "HTTP 502" >&2; exit 1; fi
         if [[ "$calls" -le 2 ]]; then echo "in_progress||Step $run"; else echo "completed|$conclusion|"; fi ;;
     esac ;;
   *)
-    if [[ "$2" == repos/example/repo/actions/workflows/* ]]; then
+    if [[ "$2" == repos/example/repo/environments/* ]]; then
+      echo "${STUB_DEPLOY_REVIEWERS:-1}"
+    elif [[ "$2" == repos/example/repo/actions/workflows/* ]]; then
       echo "${STUB_WORKFLOW_STATE:-disabled_manually}"
     elif [[ "$2" == */pending_deployments ]]; then
       run="${2%/pending_deployments}"; run="${run##*/}"
@@ -210,6 +224,47 @@ assert activate["inputs"] == {
     "approved_sha": control, "build_run_id": "11", "infrastructure_run_id": "12",
     "deployment_run_id": "202", "confirmation": "ACTIVATE OCI LIVE BETTING"}, activate["inputs"]
 PY
+
+# Without deploy reviewers a dispatched deploy starts before it can be
+# disabled, so the chain uses the native receiver: the deploy workflow is
+# enabled once live data starts, GitHub creates "oci-deploy <sha> data-101",
+# nothing dispatches or approves it, and it is disabled after it completes.
+LIVE_START="exclusivity exclude=none;dispatcher oci-live-data-resume-activation-released --prepare-disabled-ghosts;gh workflow enable oci-live-data-rollout.yml;dispatcher oci-live-data-resume-activation-released --dispatch-prepared;gh workflow disable oci-live-data-rollout.yml;"
+run_case 0 "stage=oci-production-deploy run_id=202 native=workflow_run data_run_id=101" \
+  STUB_DEPLOY_REVIEWERS=0 STUB_UNGATED_RUNS="101 202 303" "$RUN" "$REQUESTS/live-data.json" --chain
+expect_calls "${LIVE_START}gh workflow enable oci-production-deploy.yml;gh workflow disable oci-production-deploy.yml;dispatcher oci-live-betting-activate --prepare-disabled-ghosts;gh workflow enable oci-live-betting-activate.yml;dispatcher oci-live-betting-activate --dispatch-prepared;gh workflow disable oci-live-betting-activate.yml;"
+[[ ! -e "$REQUESTS/oci-production-deploy-101.json" ]] || { echo "native chain derived a dispatch request" >&2; exit 1; }
+python3 - "$REQUESTS" "$CONTROL" <<'PY2'
+import json, os, sys
+folder, control = sys.argv[1:3]
+activate = json.load(open(os.path.join(folder, "oci-live-betting-activate-202.json")))
+assert activate["inputs"] == {
+    "approved_sha": control, "build_run_id": "11", "infrastructure_run_id": "12",
+    "deployment_run_id": "202", "confirmation": "ACTIVATE OCI LIVE BETTING"}, activate["inputs"]
+PY2
+
+# The receiver is armed as soon as live data starts, while the dispatcher is
+# still verifying its record; a failed native deploy disables the workflow and
+# stops before activation.
+run_case 1 "stage=oci-production-deploy run_id=202 result=FAILED" STUB_DEPLOY_REVIEWERS=0 \
+  STUB_UNGATED_RUNS="101 202" STUB_FAIL_RUNS=202 STUB_SLOW_DISPATCH=oci-live-data-resume-activation-released \
+  "$RUN" "$REQUESTS/live-data.json" --chain
+expect_calls "${LIVE_START}gh workflow enable oci-production-deploy.yml;dispatcher-returned oci-live-data-resume-activation-released;gh workflow disable oci-production-deploy.yml;"
+
+# Failed live data creates no deployable receiver: the workflow is disabled.
+run_case 1 "stage=oci-live-data-resume-activation-released run_id=101 result=FAILED" STUB_DEPLOY_REVIEWERS=0 \
+  STUB_UNGATED_RUNS=101 STUB_FAIL_RUNS=101 "$RUN" "$REQUESTS/live-data.json" --chain
+expect_calls "${LIVE_START}gh workflow enable oci-production-deploy.yml;gh workflow disable oci-production-deploy.yml;"
+
+# A receiver that never appears is reported (exit 2) and the workflow disabled.
+run_case 2 "reason=native-deploy-not-created data_run_id=101" STUB_DEPLOY_REVIEWERS=0 STUB_UNGATED_RUNS=101 \
+  STUB_NO_NATIVE=1 RELEASE_CHAIN_START_SECONDS=0 "$RUN" "$REQUESTS/live-data.json" --chain
+expect_calls "${LIVE_START}gh workflow enable oci-production-deploy.yml;gh workflow disable oci-production-deploy.yml;"
+
+# A receiver still running is never stranded: its workflow stays enabled.
+run_case 1 "warning=workflow-left-enabled workflow=oci-production-deploy.yml run_id=202" STUB_DEPLOY_REVIEWERS=0 \
+  STUB_UNGATED_RUNS="101 202" STUB_HANG_RUNS=202 RELEASE_CHAIN_RUN_SECONDS=1 "$RUN" "$REQUESTS/live-data.json" --chain
+expect_calls "${LIVE_START}gh workflow enable oci-production-deploy.yml;"
 
 # The chain stops at the first failed run and dispatches nothing after it.
 run_case 1 "result=FAILED conclusion=failure failed=\"job/failing step\"" STUB_FAIL_RUNS=202 \
