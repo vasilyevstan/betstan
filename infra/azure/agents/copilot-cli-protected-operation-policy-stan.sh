@@ -811,6 +811,16 @@ POLICIES = {
         subject_input="approved_sha",
         subject_relation="current",
     ),
+    "oci-release": dispatch(
+        "oci-release",
+        "oci-release.yml",
+        "oci-production",
+        "oci-release {subject_sha}",
+        ["approved_sha"],
+        full_shas=["approved_sha"],
+        subject_input="approved_sha",
+        subject_relation="current",
+    ),
     "oci-capacity-acquire": dispatch(
         "oci-capacity-acquire",
         "oci-capacity-acquire.yml",

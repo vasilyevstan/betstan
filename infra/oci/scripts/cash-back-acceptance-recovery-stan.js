@@ -22,7 +22,8 @@ function recovery(outputDir) {
   const runId = env.GITHUB_RUN_ID;
   const namespace = env.OCI_K8S_NAMESPACE;
   if (
-    env.GITHUB_ACTIONS !== 'true' || env.GITHUB_WORKFLOW !== 'oci-live-betting-activate'
+    env.GITHUB_ACTIONS !== 'true'
+    || !['oci-live-betting-activate', 'oci-release'].includes(env.GITHUB_WORKFLOW)
     || env.GITHUB_REF_NAME !== 'master' || env.GITHUB_RUN_ATTEMPT !== '1'
     || env.GITHUB_SHA !== sourceSha || !/^[a-f0-9]{40}$/.test(sourceSha ?? '')
     || !/^[1-9][0-9]*$/.test(runId ?? '')
