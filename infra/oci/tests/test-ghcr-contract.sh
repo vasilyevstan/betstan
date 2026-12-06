@@ -1090,6 +1090,7 @@ assert_oci_scope() {
   : >"$output"
   env \
     PATH="$WORK_DIR/bin:$PATH" \
+    BASE_REF="${BASE_REF:-dev}" \
     BASE_SHA="$CURRENT_SHA" \
     HEAD_SHA="$DEPLOYED_SHA" \
     GITHUB_OUTPUT="$output" \
@@ -1108,6 +1109,7 @@ assert_oci_scope full "infra/azure/agents/copilot-cli-dispatch-stan.sh"
 assert_oci_scope full "infra/ci/suite_gate.py"
 assert_oci_scope full ".github/workflows/branch-policy.yml"
 assert_oci_scope full $'infra/oci/scripts/deploy.sh\ninfra/oci/agents/health-check-stan.sh'
+BASE_REF=master assert_oci_scope none $'infra/oci/scripts/deploy.sh\n.github/workflows/oci-release.yml'
 for moved_contract in \
   test-deploy-validation-loop-stan.sh \
   test-live-data-maintenance-stan.sh \

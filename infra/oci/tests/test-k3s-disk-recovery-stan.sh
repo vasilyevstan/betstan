@@ -2468,12 +2468,16 @@ cmp "$candidate_cases/actual.json" "$work_dir/prune-held-transport.json" ||
   fail "held prune wrapper did not transport the canonical candidate payload"
 grep -qx 'k3s_disk_recovery=prune-held status=COMPLETE' "$work_dir/prune-held.log" ||
   fail "held prune wrapper did not report completion"
+# oci-release prunes from its own run against the latest finalized instance.
 : >"$work_dir/remote.log"
-if env "${common_env[@]}" GITHUB_RUN_ID=401 CONTROL_SHA="$SOURCE_SHA" \
-    "$ORCHESTRATOR" prune-held >"$work_dir/prune-held-authority.log" 2>&1 ||
-   [[ -s "$work_dir/remote.log" ]]; then
-  fail "held prune ran outside the current infrastructure run"
-fi
+env "${common_env[@]}" GITHUB_RUN_ID=401 CONTROL_SHA="$SOURCE_SHA" \
+  "$ORCHESTRATOR" prune-held >"$work_dir/prune-held-release.log" 2>&1 || {
+    cat "$work_dir/prune-held-release.log" >&2
+    fail "held prune rejected a release run against the finalized instance"
+  }
+[[ "$(cut -f1 "$work_dir/remote.log" | paste -sd, -)" == "prune-unreferenced-images" ]] ||
+  fail "release prune issued work beyond one remote prune"
+: >"$work_dir/remote.log"
 if env "${common_env[@]}" GITHUB_RUN_ID=400 CONTROL_SHA="$RECLAIM_SOURCE_SHA" \
     "$ORCHESTRATOR" prune-held >"$work_dir/prune-held-historical.log" 2>&1 ||
    [[ -s "$work_dir/remote.log" ]]; then
@@ -2610,9 +2614,8 @@ for authority_case in \
 done
 
 for provenance_override in \
-  "source_sha=2222222222222222222222222222222222222222" \
   "infrastructure_run_id=401" \
-  "ghcr_build_run_id=301" \
+  "infrastructure_run_attempt=2" \
   "infrastructure_finalized=false" \
   "instance_fingerprint=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"; do
   preload_provenance="$work_dir/preload-provenance.env"
@@ -2631,6 +2634,32 @@ for provenance_override in \
      ! -s "$work_dir/remote.log" ]] ||
     fail "preload wrapper accepted mismatched finalized provenance: $provenance_override"
 done
+
+# A release run preloads its own candidates onto an instance finalized at an
+# earlier source by an earlier image build.
+release_provenance="$work_dir/release-preload-provenance.env"
+cp "$work_dir/infrastructure.env" "$release_provenance"
+printf '%s\n' \
+  "source_sha=2222222222222222222222222222222222222222" \
+  "ghcr_build_run_id=301" >>"$release_provenance"
+: >"$work_dir/remote.log"
+env "${common_env[@]}" \
+  GITHUB_RUN_ID=402 \
+  CONTROL_SHA="$SOURCE_SHA" \
+  INFRA_PROVENANCE_FILE="$release_provenance" \
+  "$ORCHESTRATOR" preload >"$work_dir/preload-wrapper-release.log" 2>&1 || {
+    cat "$work_dir/preload-wrapper-release.log" >&2
+    fail "preload wrapper rejected a release run against the finalized instance"
+  }
+[[ "$(cut -f1 "$work_dir/remote.log" | paste -sd, -)" == "preload-candidate-images" ]] ||
+  fail "release preload issued work beyond one remote preload"
+rm -f "$held_checkpoint"
+if env "${common_env[@]}" "${held_checkpoint_env[@]}" GITHUB_RUN_ID=400 \
+    INFRA_PROVENANCE_FILE="$release_provenance" \
+    "$ORCHESTRATOR" checkpoint-held >"$work_dir/held-wrapper-release.log" 2>&1 ||
+   [[ -e "$held_checkpoint" ]]; then
+  fail "held checkpoint accepted an earlier finalized source"
+fi
 
 for session_override in \
   "instance_ocid=ocid1.instance.oc1..other" \

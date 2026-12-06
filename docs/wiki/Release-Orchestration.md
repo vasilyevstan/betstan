@@ -133,45 +133,38 @@ receiver. It takes one input, `approved_sha`, which must equal the current
 `master` head, and runs in the `oci-production` environment under the
 non-cancelling `oci-control-plane` concurrency group.
 
-Before dispatching it, the `oci-infrastructure` finalize run and the
-attempt-1 `oci-production-build` run must have succeeded for that SHA.
+Before dispatching it, the attempt-1 `oci-production-build` run must have
+succeeded for that SHA. `oci-release` binds the **latest** successful
+`oci-infrastructure finalize` run on `master`, whose source must be an
+ancestor of the release SHA. Run a new finalize only when the infrastructure
+itself changes, or when its provenance artifact (kept 90 days)
+has expired; the release fails early saying so.
 
-**Held checkpoint for a fenced production.** A normal disk checkpoint needs
-healthy public reads and active queue consumers. Production that a failed
-release left fenced cannot provide either, so without a different checkpoint
-`oci-release` could never start, which is exactly the state the release is
-meant to repair. When `live-data-maintenance-stan.sh fence-status` reports
-`fence=true`, infrastructure finalize therefore runs `checkpoint-held`
-instead of `diagnose`. That step:
+**Disk.** Instead of a separate disk checkpoint, `oci-release` makes room and
+loads the candidates inline, against the bound finalized instance:
 
-- reads the held node snapshot and the deployed application images;
-- proves stable identity, disk headroom and complete candidate and rollback
-  image residency; and
-- writes a `READY_NO_RECLAIM` checkpoint with `publicStateStatus=HELD`.
+- `prune-held` removes only application-repository images that no container,
+  pod, workload template or candidate references (see
+  [Infrastructure](Infrastructure.md#bounded-k3s-root-disk-recovery));
+- `preload` pulls the ten candidate images and fails closed (status `20`)
+  when the raw root filesystem would exceed 70%.
 
-Before the candidate preload, the same fenced finalize runs `prune-held`,
-which removes only unreferenced application-repository images (see
-[Infrastructure](Infrastructure.md#bounded-k3s-root-disk-recovery)), because
-the governed disk reclaim also needs public health and would otherwise leave
-no way to make room for the candidates.
-
-Only the current infrastructure run can prune or write the held checkpoint,
-never a historical observation. `oci-release` then revalidates disk with the held profile while
-fenced. Any public-profile revalidation takes fresh public reads, so a held
-checkpoint never stands in for public health.
+The checksum of that step's output is the release's disk evidence
+(`READY_NO_RECLAIM`; `NOT_APPLICABLE` on OKE). A fenced production can
+therefore release without healthy public reads.
 
 **Phase A, with the database operation lock held:**
 
-1. Verify the exact `master`, build, infrastructure and disk evidence.
-2. Read the fence state, precheck disk and acquire the lock. An expired lease
-   left by a failed run is reclaimed.
+1. Verify the exact `master`, its image build and the finalized
+   infrastructure.
+2. Read the fence state, prune and preload, and acquire the lock. An expired
+   lease left by a failed run is reclaimed.
 3. Upload the running deployment set as the `oci-release-baseline-<run>-1`
    artifact (images and replicas only).
-4. Hold the fence (or enter it), apply backfills and the slip index, and
-   revalidate disk.
+4. Hold the fence (or enter it) and apply backfills and the slip index.
 5. Deploy the digests, bind the release evidence to the deployment
    provenance and run the fenced dark validation loop.
-6. Revalidate disk, release the lock and release the fence.
+6. Release the lock and release the fence.
 
 **Phase B, unfenced and dark:**
 

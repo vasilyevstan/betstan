@@ -78,7 +78,7 @@ case "$run_id" in
   101)
     path=".github/workflows/oci-production-build.yml"
     event="workflow_run"
-    run_sha="${STUB_CHECKPOINT_RUN_SHA:?}"
+    run_sha="${STUB_BUILD_RUN_SHA:-${STUB_CHECKPOINT_RUN_SHA:?}}"
     ;;
   102)
     path=".github/workflows/oci-infrastructure.yml"
@@ -154,6 +154,32 @@ for same_run_case in path status; do
   fi
   unset STUB_SAME_RUN_PATH STUB_SAME_RUN_STATUS STUB_SAME_RUN_CONCLUSION
 done
+
+# oci-release builds images at the release SHA and deploys them onto
+# infrastructure finalized at an ancestor, so application changes after the
+# finalize source are expected; the build must be the release SHA's own build.
+RELEASE_INFRA_SHA="eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+for evidence in same-run-deployment live-schema; do
+  sed "s/checkpoint_source_sha=$SOURCE_SHA/checkpoint_source_sha=$RELEASE_INFRA_SHA/" \
+    "$WORK_DIR/$evidence.env" >"$WORK_DIR/$evidence-release-infra.env"
+done
+release_infra_run() {
+  CHECKPOINT_SOURCE_SHA="$RELEASE_INFRA_SHA" \
+  DEPLOYMENT_RUN_ID_OVERRIDE=104 \
+  DEPLOYMENT_PROVENANCE_FILE_OVERRIDE="$WORK_DIR/same-run-deployment-release-infra.env" \
+  LIVE_SCHEMA_EVIDENCE_FILE="$WORK_DIR/live-schema-release-infra.env" \
+  STUB_DIFF_PATH=client/src/App.jsx \
+    run_revalidation "$@"
+}
+STUB_BUILD_RUN_SHA="$SOURCE_SHA" release_infra_run >/dev/null ||
+  fail "release run rejected its own build on ancestor infrastructure"
+if release_infra_run >/dev/null 2>&1; then
+  fail "release run accepted a build from the infrastructure source"
+fi
+if STUB_BUILD_RUN_SHA="$SOURCE_SHA" STUB_CHECKPOINT_RUN_SHA="$SOURCE_SHA" \
+    release_infra_run >/dev/null 2>&1; then
+  fail "release run accepted infrastructure from another source"
+fi
 
 ruby -ryaml -rjson - "$WORKFLOW" >"$WORK_DIR/caller-environments.json" <<'RUBY'
 job = YAML.load_file(ARGV.fetch(0)).fetch("jobs").fetch("activate-and-validate")

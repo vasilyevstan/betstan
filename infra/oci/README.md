@@ -508,6 +508,9 @@ concurrent retirement fixture isolation without masking failed suites.
    and repository digests, `publicStateStatus=PASS`, and flat
    `diagnosisChecksumSha256`/`reclaimChecksumSha256` lineage; missing or extra
    keys and any substitution fail closed.
+   `oci-release` does not need this checkpoint: it binds the latest finalized
+   infrastructure (an ancestor source) and runs `prune-held` and `preload`
+   inline against that instance, with the same 70% raw-root limit.
 6. Before every OCI application deploy, produce a successful final
    `apply-slip-index` data handoff for the same exact current master SHA,
    first-attempt OCI build, finalized infrastructure run, and bound release
