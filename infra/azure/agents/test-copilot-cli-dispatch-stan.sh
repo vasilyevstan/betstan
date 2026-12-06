@@ -6363,7 +6363,8 @@ b.gh_api = lambda endpoint: (
     else [] if endpoint.endswith("/runs/99/pending_deployments")
     else (_ for _ in ()).throw(AssertionError("unexpected portable metadata endpoint"))
 )
-b.jobs_for_run = lambda *args: copy.deepcopy(interferer_jobs) if str(args[1]) == "99" else [{
+b.jobs_for_run = lambda *args: copy.deepcopy(interferer_jobs) if str(args[1]) == "99" else [
+    copy.deepcopy(job)] if str(args[1]) == "100" else [{
     "id": 1010, "run_id": 101, "name": "rollout", "status": "in_progress",
     "started_at": "2026-01-01T00:12:00Z",
     "steps": [{"name": "Validate exact SHA phase and trusted upstream runs",

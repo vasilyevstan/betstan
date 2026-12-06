@@ -2005,7 +2005,9 @@ def _native_json_value(outcome, path, paginated=False):
     stdout = _native_text(outcome.stdout)
     _native_text(outcome.stderr)
     if outcome.returncode != 0:
-        return None, f"unable to read {'all pages of ' if paginated else ''}{path}"
+        status = _native_failure_status(outcome)
+        detail = f" (HTTP {status})" if status is not None else ""
+        return None, f"unable to read {'all pages of ' if paginated else ''}{path}{detail}"
     try:
         payload = json.loads(stdout)
     except json.JSONDecodeError:
@@ -2026,6 +2028,65 @@ def _native_json(outcome, path, paginated=False):
     if failure is not None:
         fail(failure)
     return payload
+
+
+NATIVE_RATE_LIMIT_WAIT_SECONDS = 3900
+NATIVE_RATE_LIMIT_LOCK = threading.Lock()
+NATIVE_RATE_LIMIT_STARTED = [None]
+
+
+def _native_failure_status(outcome):
+    if not isinstance(outcome, subprocess.CompletedProcess) or outcome.returncode == 0:
+        return None
+    stderr = outcome.stderr
+    if isinstance(stderr, str):
+        stderr = stderr.encode("utf-8", errors="replace")
+    _, status, _ = _classify_artifact_download_failure(outcome.returncode, stderr)
+    return status
+
+
+def _native_rate_limited(outcome):
+    if _native_failure_status(outcome) not in {403, 429}:
+        return False
+    stderr = outcome.stderr
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode("utf-8", errors="replace")
+    return "rate limit" in stderr.lower()
+
+
+def _native_rate_limit_delay():
+    outcome = native_window([(["gh", "api", "rate_limit"], 30)])[0]
+    try:
+        core = json.loads(_native_text(outcome.stdout))["resources"]["core"]
+        remaining, reset = core["remaining"], core["reset"]
+        if outcome.returncode == 0 and type(remaining) is int and type(reset) is int:
+            if remaining == 0:
+                return max(1, reset - int(time.time()) + 1)
+    except Exception:
+        pass
+    return 60
+
+
+def _await_native_rate_limit(path):
+    delay = _native_rate_limit_delay()
+    now = time.monotonic()
+    with NATIVE_RATE_LIMIT_LOCK:
+        if NATIVE_RATE_LIMIT_STARTED[0] is None:
+            NATIVE_RATE_LIMIT_STARTED[0] = now
+        if now + delay - NATIVE_RATE_LIMIT_STARTED[0] > NATIVE_RATE_LIMIT_WAIT_SECONDS:
+            fail(
+                f"GitHub API rate limit for {path} outlasts the "
+                f"{NATIVE_RATE_LIMIT_WAIT_SECONDS}-second wait budget"
+            )
+    print(
+        f"GitHub API rate limit reached reading {path}; retrying in {delay} seconds",
+        file=sys.stderr,
+    )
+    native = NATIVE_CONTEXT.get()
+    if native is None:
+        time.sleep(delay)
+    elif native.cancelled.wait(delay):
+        native.check_cancelled()
 
 
 def native_api_batch(requests):
@@ -2049,6 +2110,7 @@ def native_api_batch(requests):
         wave = native_window([(commands[index], None) for index in pending])
         next_pending = []
         eligible_retry = False
+        rate_limited = []
         blocked = False
         for index, outcome in zip(pending, wave):
             if outcome is None:
@@ -2074,6 +2136,11 @@ def native_api_batch(requests):
                 results[index] = payload
                 completed[index] = True
                 continue
+            if _native_rate_limited(outcome):
+                attempts[index] -= 1
+                rate_limited.append(index)
+                next_pending.append(index)
+                continue
             _, _, retryable = _classify_artifact_download_failure(
                 outcome.returncode, outcome.stderr
             )
@@ -2082,7 +2149,9 @@ def native_api_batch(requests):
                 next_pending.append(index)
             else:
                 blocked = True
-        if not blocked and eligible_retry:
+        if not blocked and (eligible_retry or rate_limited):
+            if rate_limited:
+                _await_native_rate_limit(requests[rate_limited[0]][0])
             pending = next_pending
             continue
         for index, (path, paginated) in enumerate(requests):
@@ -2096,24 +2165,22 @@ def native_api_batch(requests):
         return results
 
 
+def _native_read(path, paginated):
+    command = ["gh", "api", path] + (["--paginate", "--slurp"] if paginated else [])
+    while True:
+        result = _native_run(command, capture_output=True, text=True, check=False)
+        if result.returncode != 0 and _native_rate_limited(result):
+            _await_native_rate_limit(path)
+            continue
+        return _native_json(result, path, paginated)
+
+
 def gh_api(path):
-    result = _native_run(
-        ["gh", "api", path],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return _native_json(result, path)
+    return _native_read(path, False)
 
 
 def gh_api_pages(path):
-    result = _native_run(
-        ["gh", "api", path, "--paginate", "--slurp"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return _native_json(result, path, True)
+    return _native_read(path, True)
 
 
 def _classify_artifact_download_failure(returncode, stderr):
@@ -5150,6 +5217,7 @@ def failed_deploy_native_inputs(
     repository, run_id, source_sha, label, *, resume_dispatch=False,
     expected_step_conclusion="failure", prove_expired_handoff=False,
     native_jobs=None, native_log_files=None, deployment_consumer=False,
+    admission_failed=False,
 ):
     """Read only runner-generated environment in the exact failed step log.
 
@@ -5167,6 +5235,8 @@ def failed_deploy_native_inputs(
         or deployment_consumer and (
             resume_dispatch or prove_expired_handoff or expected_step_conclusion != "success"
         )
+        or type(admission_failed) is not bool
+        or admission_failed and not resume_dispatch
     ):
         fail(f"{label} native deployment step expectation is invalid")
     jobs = (
@@ -5202,7 +5272,8 @@ def failed_deploy_native_inputs(
     if len(step) != 1:
         fail(f"{label} native provenance step is ambiguous")
     if step[0].get("conclusion") != (
-        "success" if resume_dispatch else expected_step_conclusion
+        ("failure" if admission_failed else "success") if resume_dispatch
+        else expected_step_conclusion
     ):
         fail(f"{label} native input step outcome differs")
     files = (
@@ -7119,6 +7190,126 @@ def pre_runtime_held_receiver(repository, run_id, held, label):
     return latest, native
 
 
+HELD_CONTINUATION_ADMISSION = "Validate exact SHA phase and trusted upstream runs"
+
+
+def admission_failed_continuation_jobs(repository, run_id, source_sha, label):
+    """Require the executed workflow to show that only the read-only exact-SHA
+    admission failed: every earlier step succeeded, every later production step
+    was skipped and only fixed cleanup and empty evidence uploads ran.
+    """
+    workflow = held_source_bytes(
+        repository, source_sha, ".github/workflows/oci-live-data-rollout.yml", label,
+    )
+    if re.findall(
+        r"(?m)^  ([a-z][a-z-]*):$", workflow.partition("\njobs:\n")[2],
+    ) != ["rollout"]:
+        fail(f"{label} trusted continuation job inventory changed")
+    names = re.findall(r"(?m)^      - name: (.+)$", workflow.partition("\n  rollout:\n")[2])
+    if len(names) != len(set(names)) or names.count(HELD_CONTINUATION_ADMISSION) != 1:
+        fail(f"{label} trusted continuation step inventory is ambiguous")
+    index = names.index(HELD_CONTINUATION_ADMISSION)
+    if set(names[:index]) != {
+        "Validate dispatch phase and confirmation routing",
+        "Initialize isolated OCI data paths",
+        "Checkout approved current master commit",
+    }:
+        fail(f"{label} trusted continuation pre-admission inventory changed")
+    always = {
+        "Upload exact sanitized data evidence", "Upload protected rollout baselines",
+        "Remove isolated OCI client state",
+    }
+    if not always <= set(names[index + 1:]):
+        fail(f"{label} trusted continuation cleanup inventory changed")
+    expected = {
+        name: "success" if offset < index else
+        "failure" if offset == index else "skipped"
+        for offset, name in enumerate(names)
+    }
+    expected.update({name: "success" for name in always | {
+        "Set up job", "Post Checkout approved current master commit", "Complete job",
+    }})
+    jobs = jobs_for_run(repository, str(run_id), label)
+    rollout = exact_job(jobs, "rollout", label)
+    actual_names = [item.get("name") for item in rollout["steps"]]
+    numbers = [item.get("number") for item in rollout["steps"]]
+    if (
+        len(jobs) != 1 or rollout.get("run_id") != int(run_id)
+        or rollout.get("status") != "completed" or rollout.get("conclusion") != "failure"
+        or len(actual_names) != len(set(actual_names))
+        or set(actual_names) != set(expected)
+        or [name for name in actual_names if name in names] != names
+        or not all(type(number) is int and number > 0 for number in numbers)
+        or numbers != sorted(set(numbers))
+    ):
+        fail(f"{label} pre-lock continuation job/step inventory differs")
+    for step in rollout["steps"]:
+        if step.get("status") != "completed" or step["conclusion"] != expected[step["name"]]:
+            fail(f"{label} continuation did not stop in its read-only admission")
+    if artifact_inventory(repository, str(run_id), label):
+        fail(f"{label} pre-lock failed continuation must have zero artifacts")
+
+
+def failed_live_data_admission(repository, run_id):
+    """Route a failed live-data run by the native outcome of its read-only
+    admission step; the selected proof then validates the whole run."""
+    label = f"held-handoff failed live-data run {run_id}"
+    rollout = exact_job(jobs_for_run(repository, str(run_id), label), "rollout", label)
+    return step_conclusion(rollout, HELD_CONTINUATION_ADMISSION, label) == "failure"
+
+
+def pre_lock_failed_held_continuation(repository, run_id, held, label):
+    """Return the native inputs of a failed continuation of this held handoff
+    that stopped in its read-only exact-SHA admission. It never acquired the
+    lock, entered maintenance or touched runtime and uploaded nothing, so the
+    held lock, fence and runtime are unchanged and the handoff can still be
+    continued at a later master SHA.
+    """
+    endpoint = f"repos/{repository}/actions/runs/{run_id}"
+    keys = (
+        "id", "workflow_id", "path", "head_sha", "head_branch", "event", "run_attempt",
+        "status", "conclusion", "display_title", "created_at", "updated_at",
+    )
+    lower = parse_timestamp(held.get("created_at"), label)
+    observations = []
+    for _ in range(2):
+        latest, first = gh_api(endpoint), gh_api(endpoint + "/attempts/1")
+        for run in (latest, first):
+            if (
+                not isinstance(run, dict) or any(key not in run for key in keys)
+                or type(run["id"]) is not int or run["id"] != int(run_id)
+                or run["path"] != ".github/workflows/oci-live-data-rollout.yml"
+                or run["head_branch"] != "master" or run["event"] != "workflow_dispatch"
+                or (run.get("head_repository") or {}).get("full_name") != repository
+                or type(run["run_attempt"]) is not int or run["run_attempt"] != 1
+                or run["status"] != "completed" or run["conclusion"] != "failure"
+                or not isinstance(run["head_sha"], str)
+                or FULL_SHA.fullmatch(run["head_sha"]) is None
+                or parse_timestamp(run["created_at"], label) < lower
+            ):
+                fail(f"{label} is not an exact failed first-attempt continuation of the held handoff")
+        if any(latest[key] != first[key] for key in keys):
+            fail(f"{label} continuation first-attempt observations disagree")
+        if gh_api(endpoint + "/pending_deployments") != []:
+            fail(f"{label} continuation retains pending deployment authority")
+        admission_failed_continuation_jobs(repository, run_id, latest["head_sha"], label)
+        native = failed_deploy_native_inputs(
+            repository, str(run_id), latest["head_sha"], label,
+            resume_dispatch=True, admission_failed=True,
+        )
+        if (
+            not isinstance(native, dict)
+            or native.get("confirmation") != HELD_HANDOFF_CONFIRMATION
+            or native.get("held_handoff_run_id") != str(held["id"])
+            or native.get("held_handoff_source_sha") != held.get("head_sha")
+        ):
+            fail(f"{label} continuation does not bind the held handoff")
+        observations.append(({key: latest[key] for key in keys}, native))
+    if observations[0] != observations[1]:
+        fail(f"{label} continuation native evidence changed between complete collections")
+    return latest, native
+
+
 def held_handoff_authority(repository, held, subject_sha, dispatch_inputs, successor_run_id, label):
     authority = provenance_read_authority()
     current_reader_sha = _CURRENT_READER_SHA_CONTEXT.get()
@@ -7255,30 +7446,50 @@ def held_handoff_authority(repository, held, subject_sha, dispatch_inputs, succe
             & {str(value) for value in record["inputs"].values()}
         )
         if bound:
-            # An ungated dispatched receiver stays issued; it may only be history
-            # when native evidence proves it stopped before runtime.
+            # An ungated dispatched receiver or a continuation that failed its
+            # read-only admission stays issued; it may only be history when
+            # native evidence proves it stopped before runtime or the lock.
+            continuation = (
+                record["operation"] == "oci-live-data-continue-held-handoff"
+                and record["workflow"] == "oci-live-data-rollout.yml"
+                and record["inputs"].get("held_handoff_run_id") == str(held["id"])
+            )
             if (
-                bound != {str(held["id"])} or record["operation"] != "oci-production-deploy"
-                or record["workflow"] != "oci-production-deploy.yml" or record["approvals"] != []
-                or record["inputs"].get("data_run_id") != str(held["id"])
+                bound != {str(held["id"])} or record["approvals"] != []
+                or not continuation and (
+                    record["operation"] != "oci-production-deploy"
+                    or record["workflow"] != "oci-production-deploy.yml"
+                    or record["inputs"].get("data_run_id") != str(held["id"])
+                )
             ):
                 fail(f"{label} historical issued transport binds the current handoff")
             source = record["controlSha"]
             raw = held_source_bytes(
-                repository, source, ".github/workflows/oci-production-deploy.yml", label,
+                repository, source, f".github/workflows/{record['workflow']}", label,
             ).encode()
+            policy = policy_at(source, record["operation"])
             authority.verify_record(
-                record, policy_at(source, record["operation"]), repository, source,
+                record, policy, repository, source,
                 record["workflowId"], hashlib.sha1(f"blob {len(raw)}\0".encode() + raw).hexdigest(),
                 retirement_only=True,
             )
-            run, native = pre_runtime_held_receiver(
-                repository, record["runId"], held, f"{label} issued receiver {record['runId']}",
-            )
+            if continuation:
+                run, native = pre_lock_failed_held_continuation(
+                    repository, record["runId"], held,
+                    f"{label} issued continuation {record['runId']}",
+                )
+                expected = live_data_native_inputs(
+                    {"approved_sha": source, **record["inputs"]}, policy["inputNames"],
+                )
+            else:
+                run, native = pre_runtime_held_receiver(
+                    repository, record["runId"], held, f"{label} issued receiver {record['runId']}",
+                )
+                expected = record["inputs"]
             authority.validate_run_against_record(run, record)
             if (
                 run["head_sha"] != source or run.get("html_url") != record["runUrl"]
-                or native != record["inputs"]
+                or native != expected
             ):
                 fail(f"{label} pre-runtime receiver substituted its issued dispatch tuple")
             if authority.load_record(directory, str(record["runId"])) != record:
@@ -10699,6 +10910,23 @@ def _held_handoff_history(
             fail(f"{label} native proof changed between complete collections")
         validate_descendant_scope(identity["controlSha"], subject_sha)
 
+    def validate_pre_lock_continuation(row):
+        label = f"held-handoff failed continuation run {row['id']}"
+        latest, _ = pre_lock_failed_held_continuation(repository, row["id"], held, label)
+        for key in (
+            "id", "workflow_id", "path", "head_sha", "head_branch", "event",
+            "run_attempt", "status", "conclusion", "display_title",
+            "created_at", "updated_at",
+        ):
+            if (
+                key not in row or type(row[key]) is not type(latest[key])
+                or row[key] != latest[key]
+            ):
+                fail(f"{label} native detail differs from the complete history inventory")
+        if cutoff is not None and parse_timestamp(row["updated_at"], label) >= cutoff:
+            fail(f"{label} terminalized after the immutable successor cutoff")
+        validate_descendant_scope(row["head_sha"], subject_sha)
+
     def validate_pre_runtime_receiver(row):
         label = f"held-handoff receiver run {row['id']}"
         latest, _ = pre_runtime_held_receiver(repository, row["id"], held, label)
@@ -11089,7 +11317,17 @@ def _held_handoff_history(
                     and row.get("status") == "completed" and row.get("conclusion") == "failure"
                 ):
                     proofs.join()
-                    validate_provenance_read_failure(row)
+                    # A continuation that failed its read-only admission before
+                    # the lock is history in any recovery. A failed run that
+                    # passed admission is history only as the provenance-read
+                    # failure of a qualified expired-handoff recovery.
+                    if (
+                        expired_receiver is None and not qualified_ancestral_receiver_run_id
+                        or failed_live_data_admission(repository, row["id"])
+                    ):
+                        validate_pre_lock_continuation(row)
+                    else:
+                        validate_provenance_read_failure(row)
                 elif (
                     workflow == "oci-production-deploy.yml"
                     and row.get("status") == "completed" and row.get("conclusion") == "failure"
