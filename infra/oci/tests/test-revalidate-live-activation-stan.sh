@@ -90,10 +90,18 @@ case "$run_id" in
     event="workflow_dispatch"
     run_sha="${STUB_RUN_SHA:?}"
     ;;
+  104)
+    path="${STUB_SAME_RUN_PATH:-.github/workflows/oci-release.yml}"
+    event="workflow_dispatch"
+    run_sha="${STUB_RUN_SHA:?}"
+    status="${STUB_SAME_RUN_STATUS:-in_progress}"
+    conclusion="${STUB_SAME_RUN_CONCLUSION:-none}"
+    ;;
   *) echo "unexpected run ID: $run_id" >&2; exit 1 ;;
 esac
-printf '%s\t%s\t%s\tmaster\texample/repo\tcompleted\tsuccess\t%s\n' \
-  "$path" "$event" "$run_sha" "${STUB_RUN_ATTEMPT:-1}"
+printf '%s\t%s\t%s\tmaster\texample/repo\t%s\t%s\t%s\n' \
+  "$path" "$event" "$run_sha" "${status:-completed}" "${conclusion:-success}" \
+  "${STUB_RUN_ATTEMPT:-1}"
 STUB
 chmod +x "$WORK_DIR/bin/git" "$WORK_DIR/bin/gh"
 
@@ -111,7 +119,7 @@ run_revalidation() {
   SOURCE_SHA="$SOURCE_SHA" \
   BUILD_RUN_ID=101 \
   INFRASTRUCTURE_RUN_ID=102 \
-  DEPLOYMENT_RUN_ID=103 \
+  DEPLOYMENT_RUN_ID="${DEPLOYMENT_RUN_ID_OVERRIDE:-103}" \
   CHECKPOINT_SOURCE_SHA="$CHECKPOINT_SOURCE_SHA" \
   DISK_CHECKPOINT_RUN_ID="$DISK_CHECKPOINT_RUN_ID" \
   DISK_CHECKPOINT_SHA256="$DISK_CHECKPOINT_SHA256" \
@@ -126,6 +134,26 @@ run_revalidation() {
 }
 
 run_revalidation >/dev/null
+
+# oci-release deploys and activates in one run: its deployment is the current run.
+sed 's/^deployment_run_id=103$/deployment_run_id=104/' "$WORK_DIR/deployment.env" \
+  >"$WORK_DIR/same-run-deployment.env"
+DEPLOYMENT_RUN_ID_OVERRIDE=104 \
+DEPLOYMENT_PROVENANCE_FILE_OVERRIDE="$WORK_DIR/same-run-deployment.env" \
+  run_revalidation >/dev/null || fail "same-run oci-release deployment was rejected"
+for same_run_case in path status; do
+  if [[ "$same_run_case" == path ]]; then
+    export STUB_SAME_RUN_PATH=.github/workflows/oci-production-deploy.yml
+  else
+    export STUB_SAME_RUN_STATUS=completed STUB_SAME_RUN_CONCLUSION=success
+  fi
+  if DEPLOYMENT_RUN_ID_OVERRIDE=104 \
+    DEPLOYMENT_PROVENANCE_FILE_OVERRIDE="$WORK_DIR/same-run-deployment.env" \
+    run_revalidation >/dev/null 2>&1; then
+    fail "same-run deployment accepted with wrong $same_run_case"
+  fi
+  unset STUB_SAME_RUN_PATH STUB_SAME_RUN_STATUS STUB_SAME_RUN_CONCLUSION
+done
 
 ruby -ryaml -rjson - "$WORKFLOW" >"$WORK_DIR/caller-environments.json" <<'RUBY'
 job = YAML.load_file(ARGV.fetch(0)).fetch("jobs").fetch("activate-and-validate")

@@ -123,33 +123,53 @@ Release consequences:
   deployment or restoration, and public wiki publication waits for accepted
   merged source.
 
-## Single-job release (stage 1)
+## Single-job release
 
-`oci-release` (`.github/workflows/oci-release.yml`) is an additive,
-manually dispatched alternative to the three-workflow production chain. It
-takes one input, `approved_sha`, which must equal the current `master` head,
-and runs one job in the `oci-production` environment under the non-cancelling
-`oci-control-plane` concurrency group.
+`oci-release` (`.github/workflows/oci-release.yml`) releases one exact
+`master` SHA in a single job. It replaces the three-workflow
+`oci-live-data-rollout` → `oci-production-deploy` → `oci-live-betting-activate`
+chain, whose `workflow_run` hand-off could leave production fenced with no
+receiver. It takes one input, `approved_sha`, which must equal the current
+`master` head, and runs in the `oci-production` environment under the
+non-cancelling `oci-control-plane` concurrency group.
 
-The job reuses the existing scripts in order: confirm the successful
-`oci-infrastructure` finalize run and its attempt-1 `oci-production-build`
-run for that SHA (two API reads, no cross-run provenance validator), verify
-the image digests and disk checkpoint, revalidate disk capacity, acquire the
-shared Mongo operation lock for the whole job, record the running digest set,
-enter maintenance, apply backfills and the slip index, deploy the digests,
-run the dark validation loop, release the fence, check dark readiness,
-activate live betting, check activate readiness and commit activation.
+Before dispatching it, the `oci-infrastructure` finalize run and the
+attempt-1 `oci-production-build` run must have succeeded for that SHA.
 
-On failure or cancellation after the fence was entered, it disables live
-betting if activation began, keeps the fence held, redeploys the recorded
-previous digests if the deploy step started, and verifies the held state. The
-lock is always released at the end; the fence stays held for operator review.
-It never toggles workflow enablement, calls the upstream-run binding validator
-or uses the Copilot CLI authority layer.
+**Phase A, with the database operation lock held:**
 
-The legacy `oci-live-data-rollout` → `oci-production-deploy` →
-`oci-live-betting-activate` chain remains the documented release path until
-stage 3 retires it. Use one path per release, never both.
+1. Verify the exact `master`, build, infrastructure and disk evidence.
+2. Read the fence state, precheck disk and acquire the lock. An expired lease
+   left by a failed run is reclaimed.
+3. Upload the running deployment set as the `oci-release-baseline-<run>-1`
+   artifact (images and replicas only).
+4. Hold the fence (or enter it), apply backfills and the slip index, and
+   revalidate disk.
+5. Deploy the digests, bind the release evidence to the deployment
+   provenance and run the fenced dark validation loop.
+6. Revalidate disk, release the lock and release the fence.
+
+**Phase B, unfenced and dark:**
+
+1. Run public validation.
+2. Run the reviewed live-activation acceptance: dark readiness, activate,
+   activated readiness, protected journey, runtime checks, then commit. Any
+   failed gate disables new kickoffs.
+
+**Failure handling:**
+
+| Failure point | Resulting state | Recovery |
+|---|---|---|
+| Phase A | The fence is held again and verified; writers are held; the lock is released only after that verification. | Fix forward with a new `master` SHA and a new `oci-release` run, which starts from the held state. |
+| Phase B | The new version stays deployed, unfenced and dark. | Fix forward. |
+
+There is no automatic image rollback. The baseline artifact is the evidence
+for a deliberate recovery. The workflow never toggles workflow enablement,
+never calls the upstream-run binding validator and never uses the Copilot CLI
+authority layer.
+
+Use one path per release, never both. The legacy chain stays in the
+repository until a later change retires it.
 
 ## Branch flow
 

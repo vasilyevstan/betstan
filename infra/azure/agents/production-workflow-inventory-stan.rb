@@ -89,6 +89,7 @@ ROLLBACK_ACTION_PINS = {
   "oci-release" => {
     "actions/checkout" => "fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
     "actions/download-artifact" => "37930b1c2abaa49bbe596cd826c3c89aef350131",
+    "actions/setup-node" => "a0853c24544627f65ddf259abe73b1d18a591444",
     "actions/upload-artifact" => "b7c566a772e6b6bfb58ed0dc250532a479d7789f",
     "oracle-actions/configure-kubectl-oke" => "77a733d79446dabe7bf0e58eb56197d33ce4dc58"
   }

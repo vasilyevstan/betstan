@@ -1,12 +1,19 @@
 name: oci-release
 run-name: oci-release ${{ inputs.approved_sha }}
 
-# Single-job production release (stage 1 of the release simplification).
-# One serialized job holds the database operation lock throughout and runs:
-# verify -> disk precheck -> lock -> fence -> migrations -> deploy -> smoke ->
-# activate. On failure it re-fences production and, once the deploy has
-# started, puts the previous image digests back. The legacy three-workflow
-# chain stays in place until it is retired.
+# Single-job production release: one serialized run replaces the legacy
+# live-data -> deploy -> activate chain.
+#   Phase A (database operation lock held): verify exact master and its
+#   build, infrastructure and disk evidence; precheck; lock; snapshot the
+#   deployment baseline; fence; migrate; deploy; validate fenced; revalidate
+#   disk; release the lock; release the fence.
+#   Phase B (unfenced, dark): public validation, then the reviewed live
+#   activation acceptance (activate, protected journey, commit).
+# A Phase A failure keeps production fenced with writers held and releases
+# the lock only after verify-held, so the next run fixes forward from the
+# fenced state. A Phase B failure leaves the new version deployed, unfenced
+# and dark. There is no automatic image rollback; the uploaded baseline is
+# the evidence for a deliberate recovery.
 
 on:
   workflow_dispatch:
@@ -28,7 +35,7 @@ jobs:
   release:
     if: github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 165
     environment:
       name: oci-production
     env:
@@ -70,6 +77,11 @@ jobs:
       IMAGE_PROVENANCE_FILE: artifacts/oci-deploy/images.tsv
       SESSION_STATE_FILE: artifacts/release/k3s-access.env
       STATE_FILE: artifacts/release/maintenance-state.tsv
+      DEPLOYMENT_RUN_ID: ${{ github.run_id }}
+      DEPLOYMENT_PROVENANCE_FILE: artifacts/oci-deploy/provenance.txt
+      LIVE_SCHEMA_EVIDENCE_FILE: artifacts/oci-deploy/live-schema.env
+      LIVE_ACTIVATION_LEASE_SECONDS: "1800"
+      LIVE_ACCEPTANCE_USERNAME: betstan-e2e-protected-v2
 
     steps:
       - name: Initialize isolated OCI paths
@@ -224,6 +236,7 @@ jobs:
             echo "DIAGNOSTIC_URL=https://$diagnostic_host"
           } >> "$GITHUB_ENV"
 
+
       - name: Install pinned OCI CLI
         id: oci_cli
         run: ./infra/oci/scripts/install-cli.sh
@@ -257,6 +270,7 @@ jobs:
           ./infra/oci/scripts/authorize-github-runner.sh authorize
 
       - name: Configure kubectl from exact cluster OCID
+        id: oke_access
         if: env.OCI_RUNTIME_MODE == 'oke'
         uses: oracle-actions/configure-kubectl-oke@77a733d79446dabe7bf0e58eb56197d33ce4dc58 # v1.5.0
         env:
@@ -265,6 +279,7 @@ jobs:
           cluster: ${{ steps.provenance.outputs.cluster_ocid }}
 
       - name: Open ephemeral OCI Bastion access to k3s
+        id: k3s_access
         if: env.OCI_RUNTIME_MODE == 'k3s'
         env:
           OCI_CLI_KEY_CONTENT: ${{ secrets.OCI_CI_PRIVATE_KEY_PEM }}
@@ -277,6 +292,20 @@ jobs:
           export RUNNER_PUBLIC_IPV4
           ./infra/oci/scripts/configure-k3s-access.sh open
 
+      # ---------------------------------------------------------------
+      # Phase A: database operation lock held; fenced migrate and deploy.
+      # ---------------------------------------------------------------
+
+      - name: Read the maintenance fence state
+        run: |
+          set -euo pipefail
+          status="$(./infra/oci/scripts/live-data-maintenance-stan.sh fence-status)"
+          case "$status" in
+            *" fence=false") echo "FENCE_AT_START=false" >> "$GITHUB_ENV" ;;
+            *" fence=true") echo "FENCE_AT_START=true" >> "$GITHUB_ENV" ;;
+            *) echo "unrecognized fence status: $status" >&2; exit 1 ;;
+          esac
+
       - name: Disk and capacity precheck
         if: env.OCI_RUNTIME_MODE == 'k3s'
         env:
@@ -285,41 +314,66 @@ jobs:
           CHECKPOINT_FILE: artifacts/disk-checkpoint/checkpoint.json
           WORK_DIR: ${{ runner.temp }}/release-disk-precheck
         run: |
+          set -euo pipefail
+          # A fenced production (writers at zero) cannot pass the public
+          # consumer profile, so it is checked with the held profile.
+          profile=public
+          if [ "$FENCE_AT_START" = "true" ]; then
+            profile=held
+          fi
           CONTROL_SHA="$SOURCE_SHA" \
           GHCR_BUILD_RUN_ID="$BUILD_RUN_ID" \
-          REVALIDATION_PROFILE=public \
+          REVALIDATION_PROFILE="$profile" \
             ./infra/oci/scripts/k3s-node-disk-recovery-stan.sh revalidate
 
-      - name: Acquire the database operation lock for the whole release
+      - name: Acquire the database operation lock
         id: lock
         run: |
           NAMESPACE="$OCI_K8S_NAMESPACE" \
             ./infra/oci/scripts/shared-mongo-operation-lock-stan.sh acquire
 
-      - name: Record the previous digest set for rollback
-        id: previous
+      - name: Snapshot the pre-release deployment baseline
+        id: baseline
         run: |
           set -euo pipefail
+          dir=artifacts/release/baseline
+          mkdir -p "$dir"
+          # Only names, replicas and immutable image digests: deployment
+          # specs can carry configuration that must not reach an artifact.
           kubectl get deployments -n "$OCI_K8S_NAMESPACE" -o json |
             jq -r '.items[] | .metadata.name as $deployment |
+              (.spec.replicas // 0) as $replicas |
               .spec.template.spec.containers[] |
-              select(.image | test("^ghcr\\.io/vasilyevstan/betstan-images@sha256:[0-9a-f]{64}$")) |
-              [$deployment, .name, .image] | @tsv' |
-            sort > artifacts/release/previous-images.tsv
-          [ -s artifacts/release/previous-images.tsv ]
-          echo "BASELINE_SHA256=$(sha256sum artifacts/release/previous-images.tsv | awk '{print $1}')" >> "$GITHUB_ENV"
+              [$deployment, .name, .image, ($replicas | tostring)] | @tsv' |
+            sort > "$dir/deployments.tsv"
+          grep -Eq $'\tghcr\\.io/vasilyevstan/betstan-images@sha256:[0-9a-f]{64}\t' "$dir/deployments.tsv"
+          (cd "$dir" && sha256sum deployments.tsv > SHA256SUMS)
+          echo "BASELINE_SHA256=$(sha256sum "$dir/SHA256SUMS" | awk '{print $1}')" >> "$GITHUB_ENV"
 
-      - name: Upload the previous digest set
+      - name: Upload the pre-release deployment baseline
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: oci-release-previous-images-${{ github.run_id }}-1
-          path: artifacts/release/previous-images.tsv
+          name: oci-release-baseline-${{ github.run_id }}-1
+          path: artifacts/release/baseline
           if-no-files-found: error
           retention-days: 30
 
-      - name: Turn the maintenance fence on
-        id: enter
-        run: ./infra/oci/scripts/live-data-maintenance-stan.sh enter
+      - name: Hold the maintenance fence
+        id: fence
+        run: |
+          set -euo pipefail
+          status="$(./infra/oci/scripts/live-data-maintenance-stan.sh fence-status)"
+          case "$status" in
+            *" fence=$FENCE_AT_START") ;;
+            *) echo "fence state changed before the lock was held: $status" >&2; exit 1 ;;
+          esac
+          if [ "$FENCE_AT_START" = "true" ]; then
+            # An interrupted earlier release left production fenced; keep
+            # writers held, the deploy re-creates them from the manifests.
+            ./infra/oci/scripts/live-data-maintenance-stan.sh hold
+          else
+            ./infra/oci/scripts/live-data-maintenance-stan.sh enter
+          fi
 
       - name: Run idempotent data migrations
         id: migrate
@@ -339,7 +393,6 @@ jobs:
           PHASE=apply-slip-index RUNTIME_HELD_FOR_DEPLOY=true OPERATION_LOCK_HANDOFF=true \
           OUTPUT_DIR=artifacts/release/data-slip-index \
             ./infra/oci/scripts/live-betting-data-rollout-stan.sh
-          cp artifacts/release/data-slip-index/schema.env artifacts/oci-deploy/live-schema.env
 
       - name: Revalidate disk before deploy
         if: env.OCI_RUNTIME_MODE == 'k3s'
@@ -362,8 +415,32 @@ jobs:
           OUTPUT_DIR: artifacts/oci-deploy
         run: ./infra/oci/scripts/deploy.sh
 
-      - name: Smoke test the fenced deployment
-        id: smoke
+      - name: Bind release evidence to the deployment provenance
+        id: bind
+        run: |
+          set -euo pipefail
+          {
+            printf 'release_workflow=oci-release\n'
+            printf 'build_run_id=%s\n' "$BUILD_RUN_ID"
+            printf 'data_run_id=%s\n' "$GITHUB_RUN_ID"
+            printf 'data_run_attempt=1\n'
+            printf 'data_evidence_sha256=%s\n' "$(
+              sha256sum artifacts/release/data-slip-index/SHA256SUMS | awk '{print $1}'
+            )"
+            printf 'infrastructure_run_id=%s\n' "$INFRASTRUCTURE_RUN_ID"
+            printf 'infrastructure_run_attempt=1\n'
+            printf 'infrastructure_provenance_sha256=%s\n' "$(
+              sha256sum "$INFRA_PROVENANCE_FILE" | awk '{print $1}'
+            )"
+            printf 'checkpoint_source_sha=%s\n' "$CHECKPOINT_SOURCE_SHA"
+            printf 'disk_checkpoint_run_id=%s\n' "$DISK_CHECKPOINT_RUN_ID"
+            printf 'disk_checkpoint_sha256=%s\n' "$DISK_CHECKPOINT_SHA256"
+            printf 'disk_checkpoint_disposition=%s\n' "$DISK_CHECKPOINT_DISPOSITION"
+          } >> "$DEPLOYMENT_PROVENANCE_FILE"
+          cp artifacts/release/data-slip-index/schema.env "$LIVE_SCHEMA_EVIDENCE_FILE"
+
+      - name: Validate the fenced deployment
+        id: health
         env:
           OCI_CLI_KEY_CONTENT: ${{ secrets.OCI_CI_PRIVATE_KEY_PEM }}
           OCI_RABBITMQ_BASELINE_FILE: artifacts/oci-deploy/rabbitmq-baseline.txt
@@ -380,12 +457,107 @@ jobs:
           LIVE_BETTING_READINESS_MODE: dark
           LIVE_READINESS_REQUEST_TIMEOUT: "15"
           LIVE_READINESS_SSE_TIMEOUT: "20"
-          OUTPUT_DIR: artifacts/release/smoke
+          OUTPUT_DIR: artifacts/release/fenced-validation
         run: ./infra/oci/agents/deploy-validation-loop-stan.sh
 
-      - name: Turn the maintenance fence off
+      - name: Revalidate held disk after the deployment
+        id: post_checkpoint
+        if: env.OCI_RUNTIME_MODE == 'k3s'
+        env:
+          OCI_CLI_KEY_CONTENT: ${{ secrets.OCI_CI_PRIVATE_KEY_PEM }}
+          CANDIDATE_IMAGES_FILE: ${{ env.IMAGE_PROVENANCE_FILE }}
+          CHECKPOINT_FILE: artifacts/disk-checkpoint/checkpoint.json
+          WORK_DIR: ${{ runner.temp }}/release-disk-post-deploy
+        run: |
+          CONTROL_SHA="$SOURCE_SHA" \
+          GHCR_BUILD_RUN_ID="$BUILD_RUN_ID" \
+          REVALIDATION_PROFILE=held \
+            ./infra/oci/scripts/k3s-node-disk-recovery-stan.sh revalidate
+
+      - name: Release the database operation lock
+        id: release_lock
+        run: |
+          set -euo pipefail
+          NAMESPACE="$OCI_K8S_NAMESPACE" \
+            ./infra/oci/scripts/shared-mongo-operation-lock-stan.sh release
+          NAMESPACE="$OCI_K8S_NAMESPACE" \
+            ./infra/oci/scripts/shared-mongo-operation-lock-stan.sh verify-released
+
+      - name: Release the maintenance fence
         id: unfence
+        env:
+          # No authenticated baseline: release checks the deployed writers.
+          STATE_FILE: artifacts/release/unused-maintenance-state.tsv
         run: ./infra/oci/scripts/live-data-maintenance-stan.sh release
+
+      # Phase A failure path: once the fence was held, keep production fenced
+      # with writers at zero, and release the lock only after verify-held so
+      # the next oci-release run can fix forward from the fenced state.
+      - name: Keep production fenced after an incomplete release
+        id: rehold
+        if: >-
+          always() &&
+          steps.fence.outcome == 'success' &&
+          steps.unfence.outcome != 'success'
+        env:
+          STATE_FILE: artifacts/release/unused-maintenance-state.tsv
+        run: |
+          set -euo pipefail
+          ./infra/oci/scripts/live-data-maintenance-stan.sh hold
+          ./infra/oci/scripts/live-data-maintenance-stan.sh verify-held
+          echo "::error::Release incomplete: production is fenced with writers held (deploy=${{ steps.deploy.outcome }}). Fix forward with a new oci-release run."
+
+      - name: Release the lock after a held failure
+        if: >-
+          always() &&
+          steps.lock.outcome == 'success' &&
+          steps.release_lock.outcome != 'success' &&
+          (steps.fence.outcome != 'success' || steps.rehold.outcome == 'success')
+        run: |
+          set -euo pipefail
+          NAMESPACE="$OCI_K8S_NAMESPACE" \
+            ./infra/oci/scripts/shared-mongo-operation-lock-stan.sh release
+          NAMESPACE="$OCI_K8S_NAMESPACE" \
+            ./infra/oci/scripts/shared-mongo-operation-lock-stan.sh verify-released
+
+      # ---------------------------------------------------------------
+      # Phase B: unfenced and dark. Public validation, then the reviewed
+      # live-activation acceptance. A failure leaves the new version
+      # deployed, unfenced and dark (new live kickoffs disabled).
+      # ---------------------------------------------------------------
+
+      - name: Install browser validation dependencies
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: "24.22.3"
+
+      - name: Install locked client and Chromium
+        run: |
+          npm ci --prefix client --no-audit --no-fund
+          ./client/node_modules/.bin/playwright install --with-deps chromium
+
+      - name: Run public validation
+        env:
+          OCI_PUBLIC_URL: ${{ env.PUBLIC_URL }}
+          OCI_REDIRECT_URL: ${{ env.REDIRECT_URL }}
+          OCI_DIAGNOSTIC_URL: ${{ env.DIAGNOSTIC_URL }}
+          LIVE_ACCEPTANCE_PASSWORD: ${{ secrets.LIVE_ACCEPTANCE_PASSWORD }}
+          OCI_CLUSTER_CHECKS_ALREADY_PASSED: "1"
+          MAX_LOOPS: "3"
+          SLEEP_SECONDS: "20"
+          OUTPUT_DIR: artifacts/release/public-validation
+        run: ./infra/oci/agents/validation-loop-stan.sh
+
+      - name: Capture pre-activation pod restart baseline
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/release/live
+          kubectl get pods -n "$OCI_K8S_NAMESPACE" -o json |
+            jq '[
+              .items[] as $pod |
+              $pod.status.containerStatuses[]? |
+              {pod: $pod.metadata.name, name: .name, restarts: .restartCount}
+            ]' > artifacts/release/live/restarts-before.json
 
       - name: Verify dark activation preconditions
         env:
@@ -394,23 +566,33 @@ jobs:
           SECONDARY_PUBLIC_URL: ${{ env.REDIRECT_URL }}
           DIAGNOSTIC_URL: ${{ env.DIAGNOSTIC_URL }}
           NAMESPACE: ${{ env.OCI_K8S_NAMESPACE }}
-          EXACT_MASTER_PROVENANCE_FILE: artifacts/oci-deploy/provenance.txt
-          LIVE_SCHEMA_EVIDENCE_FILE: artifacts/oci-deploy/live-schema.env
-          EXPECTED_OPERATION_LOCK_HOLDER: ${{ env.LOCK_TOKEN }}
-          EXPECTED_OPERATION_LOCK_ID: ${{ env.OPERATION_ID }}
-          EXPECTED_OPERATION_LOCK_SOURCE_SHA: ${{ env.SOURCE_SHA }}
-          OUTPUT_DIR: artifacts/release/readiness-dark
+          EXACT_MASTER_PROVENANCE_FILE: ${{ env.DEPLOYMENT_PROVENANCE_FILE }}
+          OUTPUT_DIR: artifacts/release/live/readiness-before
         run: ./infra/oci/agents/live-betting-readiness-stan.sh
 
-      - name: Enable new live kickoffs
+      - name: Revalidate current master before live mutation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: ./infra/oci/scripts/revalidate-live-activation-stan.sh
+
+      - name: Arm owner-bound activation abort
+        id: cash_back_abort
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          OUTPUT_DIR: artifacts/release/live/abort
+        run: node ./infra/oci/scripts/cash-back-acceptance-recovery-stan.js arm
+
+      - name: Activate new live kickoffs
         id: activate
         env:
           ACTION: activate
           CONTROL_RUN_ID: ${{ github.run_id }}
           CONFIRMATION: ACTIVATE OCI LIVE BETTING
           NAMESPACE: ${{ env.OCI_K8S_NAMESPACE }}
-          LEASE_DURATION_SECONDS: "1800"
-          OUTPUT_DIR: artifacts/release/activate
+          LEASE_DURATION_SECONDS: ${{ env.LIVE_ACTIVATION_LEASE_SECONDS }}
+          OUTPUT_DIR: artifacts/release/live/activate
         run: ./infra/oci/scripts/live-betting-control-stan.sh
 
       - name: Verify activated runtime
@@ -420,81 +602,390 @@ jobs:
           SECONDARY_PUBLIC_URL: ${{ env.REDIRECT_URL }}
           DIAGNOSTIC_URL: ${{ env.DIAGNOSTIC_URL }}
           NAMESPACE: ${{ env.OCI_K8S_NAMESPACE }}
-          EXACT_MASTER_PROVENANCE_FILE: artifacts/oci-deploy/provenance.txt
-          LIVE_SCHEMA_EVIDENCE_FILE: artifacts/oci-deploy/live-schema.env
-          ROLLBACK_BASELINE_FILE: artifacts/release/readiness-dark/summary.env
-          EXPECTED_OPERATION_LOCK_HOLDER: ${{ env.LOCK_TOKEN }}
-          EXPECTED_OPERATION_LOCK_ID: ${{ env.OPERATION_ID }}
-          EXPECTED_OPERATION_LOCK_SOURCE_SHA: ${{ env.SOURCE_SHA }}
-          OUTPUT_DIR: artifacts/release/readiness-activated
+          EXACT_MASTER_PROVENANCE_FILE: ${{ env.DEPLOYMENT_PROVENANCE_FILE }}
+          ROLLBACK_BASELINE_FILE: artifacts/release/live/readiness-before/summary.env
+          OUTPUT_DIR: artifacts/release/live/readiness-activated
         run: ./infra/oci/agents/live-betting-readiness-stan.sh
 
-      - name: Commit live activation
+      - name: Resolve reusable validation account
+        id: account
+        env:
+          BASE_URL: ${{ env.PUBLIC_URL }}
+          LIVE_ACCEPTANCE_PASSWORD: ${{ secrets.LIVE_ACCEPTANCE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          username="$LIVE_ACCEPTANCE_USERNAME"
+          password="$LIVE_ACCEPTANCE_PASSWORD"
+          [ -n "$password" ] || {
+            echo "LIVE_ACCEPTANCE_PASSWORD is not configured" >&2
+            exit 1
+          }
+          [ "${#password}" -ge 4 ] && [ "${#password}" -le 20 ] || {
+            echo "LIVE_ACCEPTANCE_PASSWORD must satisfy the 4-20 character signup contract" >&2
+            exit 1
+          }
+          echo "::add-mask::$password"
+          response_file="$RUNNER_TEMP/live-acceptance-account.json"
+          cookie_jar="$RUNNER_TEMP/live-acceptance.cookies"
+          status="$(
+            jq -n --arg email "$username" --arg password "$password" \
+              '{email:$email,password:$password}' |
+              curl --silent --show-error \
+                --output "$response_file" \
+                --write-out '%{http_code}' \
+                --cookie-jar "$cookie_jar" \
+                --header 'Content-Type: application/json' \
+                --data-binary @- \
+                "$BASE_URL/api/auth/login"
+          )"
+          if [ "$status" = "400" ]; then
+            rm -f "$cookie_jar"
+            status="$(
+              jq -n --arg email "$username" --arg password "$password" \
+                '{email:$email,password:$password}' |
+                curl --fail-with-body --silent --show-error \
+                  --output "$response_file" \
+                  --write-out '%{http_code}' \
+                  --cookie-jar "$cookie_jar" \
+                  --header 'Content-Type: application/json' \
+                  --data-binary @- \
+                  "$BASE_URL/api/auth/new"
+            )"
+            [ "$status" = "201" ]
+          else
+            [ "$status" = "200" ]
+          fi
+          user_id="$(jq -er '.id | select(test("^[0-9a-f]{24}$"))' "$response_file")"
+          {
+            echo "LIVE_ACCEPTANCE_USER_ID=$user_id"
+            echo "LIVE_ACCEPTANCE_COOKIE_JAR=$cookie_jar"
+          } >> "$GITHUB_ENV"
+          printf 'user_id=%s\n' "$user_id" >> "$GITHUB_OUTPUT"
+          rm -f "$response_file"
+
+      - name: Grant and verify reusable administrator role
+        env:
+          BASE_URL: ${{ env.PUBLIC_URL }}
+          LIVE_ACCEPTANCE_PASSWORD: ${{ secrets.LIVE_ACCEPTANCE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          kubectl exec -n "$OCI_K8S_NAMESPACE" \
+            deployment/gaming-auth-depl \
+            -c gaming-auth -- \
+            env \
+              "USER_ID=$LIVE_ACCEPTANCE_USER_ID" \
+              USER_ROLE=ADMIN \
+              "USER_ROLE_CHANGE_CONFIRMATION=SET_ROLE:$LIVE_ACCEPTANCE_USER_ID:ADMIN" \
+              node dist/scripts/SetUserRole.js
+          status="$(
+            jq -n \
+              --arg email "$LIVE_ACCEPTANCE_USERNAME" \
+              --arg password "$LIVE_ACCEPTANCE_PASSWORD" \
+              '{email:$email,password:$password}' |
+              curl --fail-with-body --silent --show-error \
+                --output /dev/null \
+                --write-out '%{http_code}' \
+                --cookie-jar "$LIVE_ACCEPTANCE_COOKIE_JAR" \
+                --header 'Content-Type: application/json' \
+                --data-binary @- \
+                "$BASE_URL/api/auth/login"
+          )"
+          [ "$status" = "200" ]
+
+      - name: Verify declared cash-back generation mode
+        run: |
+          set -euo pipefail
+          source ./infra/oci/scripts/lib.sh
+          declared="$(oci_cash_back_source_flag "$SOURCE_SHA" bet)"
+          [ "$declared" = "$(oci_cash_back_source_flag "$SOURCE_SHA" resulting)" ]
+          [[ "$declared" == true || "$declared" == false ]]
+          oci_verify_cash_back_source_flags "$SOURCE_SHA" "$OCI_K8S_NAMESPACE" running
+          if [ "$declared" = true ]; then
+            echo "CASH_BACK_ACCEPTANCE_MODE=active" >> "$GITHUB_ENV"
+          else
+            echo "CASH_BACK_ACCEPTANCE_MODE=compatibility" >> "$GITHUB_ENV"
+          fi
+
+      - name: Exercise complete production live journey
+        id: journey
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          E2E_BASE_URL: ${{ env.PUBLIC_URL }}
+          LIVE_ACCEPTANCE_RUN_ID: ${{ github.run_id }}
+          LIVE_ACCEPTANCE_EVIDENCE_FILE: ${{ github.workspace }}/artifacts/release/live/acceptance/evidence.json
+          OCI_E2E_OUTPUT_DIR: ${{ github.workspace }}/artifacts/release/live/playwright
+          LIVE_ACCEPTANCE_PASSWORD: ${{ secrets.LIVE_ACCEPTANCE_PASSWORD }}
+        run: |
+          NODE_PATH="$GITHUB_WORKSPACE/client/node_modules" \
+            ./client/node_modules/.bin/playwright test \
+              --config infra/oci/agents/playwright-live-acceptance.config.js
+
+      - name: Reconcile protected cash-back worker interruption
+        id: cash_back_recovery
+        if: >-
+          always() &&
+          (steps.cash_back_abort.outcome == 'success' ||
+           steps.cash_back_abort.outcome == 'failure' ||
+           steps.cash_back_abort.outcome == 'cancelled')
+        env:
+          OUTPUT_DIR: artifacts/release/live/acceptance
+        run: node ./infra/oci/scripts/cash-back-acceptance-recovery-stan.js recover
+
+      - name: Revoke and clean reusable validation account
+        if: always() && steps.account.outcome == 'success'
+        env:
+          BASE_URL: ${{ env.PUBLIC_URL }}
+          LIVE_ACCEPTANCE_PASSWORD: ${{ secrets.LIVE_ACCEPTANCE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          cleanup_failed=0
+          if ! kubectl exec -n "$OCI_K8S_NAMESPACE" \
+              deployment/gaming-auth-depl \
+              -c gaming-auth -- \
+              env \
+                "USER_ID=$LIVE_ACCEPTANCE_USER_ID" \
+                USER_ROLE=USER \
+                "USER_ROLE_CHANGE_CONFIRMATION=SET_ROLE:$LIVE_ACCEPTANCE_USER_ID:USER" \
+                node dist/scripts/SetUserRole.js; then
+            cleanup_failed=1
+          fi
+          if NAMESPACE="$OCI_K8S_NAMESPACE" \
+              FAILED_ACTIVATION_RUN_ID="$GITHUB_RUN_ID" \
+              FAILED_ACTIVATION_USER_ID="$LIVE_ACCEPTANCE_USER_ID" \
+              CONFIRMATION="DELETE_FAILED_LIVE_DRAFT:$GITHUB_RUN_ID:$LIVE_ACCEPTANCE_USER_ID" \
+              EXPECTED_AUTH_USER_COUNT=1 \
+              ALLOWED_BET_KINDS=LIVE,PRE_MATCH \
+              MAX_ACTIVE_SLIPS=2 \
+              OUTPUT_FILE=artifacts/release/live/cleanup/active-slips.json \
+              ./infra/oci/scripts/cleanup-live-acceptance-slips-stan.sh; then
+            :
+          else
+            cleanup_failed=1
+          fi
+          if [ -s "$LIVE_ACCEPTANCE_COOKIE_JAR" ]; then
+            if status="$(
+              curl --silent --show-error \
+                --output /dev/null \
+                --write-out '%{http_code}' \
+                --cookie "$LIVE_ACCEPTANCE_COOKIE_JAR" \
+                "$BASE_URL/api/auth/admin/verify"
+            )"; then
+              [ "$status" = "401" ] || cleanup_failed=1
+            else
+              cleanup_failed=1
+            fi
+          fi
+          retained_response_file="$RUNNER_TEMP/live-acceptance-retained-login.json"
+          if status="$(
+            jq -n \
+              --arg email "$LIVE_ACCEPTANCE_USERNAME" \
+              --arg password "$LIVE_ACCEPTANCE_PASSWORD" \
+              '{email:$email,password:$password}' |
+              curl --silent --show-error \
+                --output "$retained_response_file" \
+                --write-out '%{http_code}' \
+                --header 'Content-Type: application/json' \
+                --data-binary @- \
+                "$BASE_URL/api/auth/login"
+          )"; then
+            [ "$status" = "200" ] || cleanup_failed=1
+            if [ "$status" = "200" ]; then
+              jq -e \
+                --arg user_id "$LIVE_ACCEPTANCE_USER_ID" \
+                --arg username "$LIVE_ACCEPTANCE_USERNAME" \
+                '.id == $user_id and .email == $username and .role == "USER"' \
+                "$retained_response_file" >/dev/null || cleanup_failed=1
+            fi
+          else
+            cleanup_failed=1
+          fi
+          rm -f "$LIVE_ACCEPTANCE_COOKIE_JAR" "$retained_response_file"
+          [ "$cleanup_failed" = "0" ]
+
+      - name: Verify settled queues and runtime
+        env:
+          MODE: monitor
+          BASE_URL: ${{ env.PUBLIC_URL }}
+          SECONDARY_PUBLIC_URL: ${{ env.REDIRECT_URL }}
+          DIAGNOSTIC_URL: ${{ env.DIAGNOSTIC_URL }}
+          NAMESPACE: ${{ env.OCI_K8S_NAMESPACE }}
+          EXACT_MASTER_PROVENANCE_FILE: ${{ env.DEPLOYMENT_PROVENANCE_FILE }}
+          OUTPUT_DIR: artifacts/release/live/readiness-final
+        run: ./infra/oci/agents/live-betting-readiness-stan.sh
+
+      - name: Verify no runtime errors or pod restarts
+        env:
+          SINCE: 20m
+        run: |
+          set -euo pipefail
+          kubectl get pods -n "$OCI_K8S_NAMESPACE" -o json |
+            jq '[
+              .items[] as $pod |
+              $pod.status.containerStatuses[]? |
+              {pod: $pod.metadata.name, name: .name, restarts: .restartCount}
+            ]' > artifacts/release/live/restarts-after.json
+          jq -e \
+            --slurpfile before artifacts/release/live/restarts-before.json '
+              all(.[];
+                . as $after |
+                (
+                  $before[0]
+                  | map(select(.pod == $after.pod and .name == $after.name))
+                  | if length == 0
+                    then $after.restarts == 0
+                    else $after.restarts <= .[0].restarts
+                    end
+                )
+              )
+            ' artifacts/release/live/restarts-after.json >/dev/null
+          ./infra/oci/agents/service-ops-stan.sh \
+            > artifacts/release/live/service-ops.txt
+          if grep -Eq '^pod=' artifacts/release/live/service-ops.txt; then
+            echo "redacted runtime error logs were detected" >&2
+            exit 1
+          fi
+
+      - name: Revalidate release head before acceptance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          CASH_BACK_ACCEPTANCE_EVIDENCE_FILE: artifacts/release/live/acceptance/evidence.json
+        run: ./infra/oci/scripts/revalidate-live-activation-stan.sh
+
+      - name: Write accepted activation lease evidence
+        id: accepted
+        run: |
+          set -euo pipefail
+          acceptance_sha256="$(
+            sha256sum artifacts/release/live/acceptance/evidence.json | awk '{print $1}'
+          )"
+          control_sha256="$(
+            sha256sum artifacts/release/live/activate/control.env | awk '{print $1}'
+          )"
+          activation_lease_until_epoch="$(
+            awk -F= '$1 == "after_lease_until_epoch" {print $2}' \
+              artifacts/release/live/activate/control.env
+          )"
+          [[ "$activation_lease_until_epoch" =~ ^[1-9][0-9]*$ ]]
+          [ "$activation_lease_until_epoch" -gt "$(date +%s)" ]
+          printf '%s\n' \
+            "source_sha=$SOURCE_SHA" \
+            "build_run_id=$BUILD_RUN_ID" \
+            "infrastructure_run_id=$INFRASTRUCTURE_RUN_ID" \
+            "deployment_run_id=$DEPLOYMENT_RUN_ID" \
+            "activation_run_id=$GITHUB_RUN_ID" \
+            "activation_run_attempt=$GITHUB_RUN_ATTEMPT" \
+            "control_sha256=$control_sha256" \
+            "acceptance_sha256=$acceptance_sha256" \
+            "live_kickoffs_enabled=true" \
+            "activation_state=leased" \
+            "activation_lease_until_epoch=$activation_lease_until_epoch" \
+            > artifacts/release/live/accepted.env
+
+      - name: Upload protected accepted activation evidence
+        id: accepted_evidence_upload
+        if: >-
+          always() &&
+          !cancelled() &&
+          steps.accepted.outcome == 'success'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: oci-release-accepted-${{ github.run_id }}-1
+          path: |
+            artifacts/release/live/acceptance
+            artifacts/release/live/activate
+            artifacts/release/live/accepted.env
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Disable new kickoffs after any failed activation gate
+        id: failure_disable
+        if: >-
+          always() &&
+          steps.cash_back_abort.outcome == 'success' &&
+          ((env.OCI_RUNTIME_MODE == 'oke' &&
+            steps.oke_access.outcome == 'success') ||
+           (env.OCI_RUNTIME_MODE == 'k3s' &&
+            steps.k3s_access.outcome == 'success')) &&
+          (steps.accepted.outcome != 'success' ||
+            steps.accepted_evidence_upload.outcome != 'success')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          ACTION: disable
+          CONTROL_RUN_ID: ${{ github.run_id }}
+          CONFIRMATION: DISABLE OCI LIVE BETTING
+          NAMESPACE: ${{ env.OCI_K8S_NAMESPACE }}
+          OUTPUT_DIR: artifacts/release/live/failure-disable
+        run: node ./infra/oci/scripts/cash-back-acceptance-recovery-stan.js disable
+
+      - name: Revalidate release head before permanent activation
+        id: commit_preflight
+        if: >-
+          always() &&
+          !cancelled() &&
+          steps.accepted.outcome == 'success' &&
+          steps.accepted_evidence_upload.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          CASH_BACK_ACCEPTANCE_EVIDENCE_FILE: artifacts/release/live/acceptance/evidence.json
+        run: ./infra/oci/scripts/revalidate-live-activation-stan.sh
+
+      - name: Commit accepted live activation
         id: commit
+        if: >-
+          always() &&
+          !cancelled() &&
+          steps.commit_preflight.outcome == 'success'
         env:
           ACTION: commit
           CONTROL_RUN_ID: ${{ github.run_id }}
           CONFIRMATION: COMMIT OCI LIVE BETTING
           NAMESPACE: ${{ env.OCI_K8S_NAMESPACE }}
-          OUTPUT_DIR: artifacts/release/commit
+          OUTPUT_DIR: artifacts/release/live/commit
         run: ./infra/oci/scripts/live-betting-control-stan.sh
 
-      - name: Disable new kickoffs after a failed activation
+      - name: Enforce dark mode unless activation committed
+        id: final_disable
         if: >-
-          (failure() || cancelled()) &&
-          steps.activate.outcome != 'skipped' &&
-          steps.commit.outcome != 'success'
+          always() &&
+          steps.cash_back_abort.outcome == 'success' &&
+          ((env.OCI_RUNTIME_MODE == 'oke' &&
+            steps.oke_access.outcome == 'success') ||
+           (env.OCI_RUNTIME_MODE == 'k3s' &&
+            steps.k3s_access.outcome == 'success')) &&
+          (steps.accepted.outcome != 'success' ||
+            steps.accepted_evidence_upload.outcome != 'success' ||
+            steps.commit_preflight.outcome != 'success' ||
+            steps.commit.outcome != 'success')
         env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
           ACTION: disable
           CONTROL_RUN_ID: ${{ github.run_id }}
           CONFIRMATION: DISABLE OCI LIVE BETTING
           NAMESPACE: ${{ env.OCI_K8S_NAMESPACE }}
-          OUTPUT_DIR: artifacts/release/failure-disable
-        run: ./infra/oci/scripts/live-betting-control-stan.sh
+          OUTPUT_DIR: artifacts/release/live/final-failure-disable
+        run: node ./infra/oci/scripts/cash-back-acceptance-recovery-stan.js disable
 
-      - name: Keep fenced and restore the previous digest set
-        id: rollback
-        if: >-
-          (failure() || cancelled()) &&
-          steps.enter.outcome == 'success' &&
-          steps.commit.outcome != 'success'
-        env:
-          DEPLOY_STARTED: ${{ steps.deploy.outcome != 'skipped' }}
-        run: |
-          set -euo pipefail
-          ./infra/oci/scripts/live-data-maintenance-stan.sh hold
-          if [ "$DEPLOY_STARTED" = "true" ]; then
-            while IFS=$'\t' read -r deployment container image; do
-              kubectl set image "deployment/$deployment" -n "$OCI_K8S_NAMESPACE" \
-                "$container=$image"
-            done < artifacts/release/previous-images.tsv
-            cut -f1 artifacts/release/previous-images.tsv | sort -u |
-              while read -r deployment; do
-                kubectl rollout status "deployment/$deployment" \
-                  -n "$OCI_K8S_NAMESPACE" --timeout=10m
-              done
-          fi
-          ./infra/oci/scripts/live-data-maintenance-stan.sh verify-held
-          echo "::error::Release failed: production is fenced (deploy_started=$DEPLOY_STARTED, previous digests restored when true). Recover deliberately before releasing the fence."
+      # ---------------------------------------------------------------
+      # Evidence and cleanup.
+      # ---------------------------------------------------------------
 
       - name: Capture sanitized failure diagnostics
         if: failure() || cancelled()
         env:
           OCI_CLI_KEY_CONTENT: ${{ secrets.OCI_CI_PRIVATE_KEY_PEM }}
+          SINCE: 30m
         run: |
           mkdir -p artifacts/release/diagnostics
           ./infra/oci/agents/service-ops-stan.sh \
             > artifacts/release/diagnostics/service-ops.txt 2>&1 || true
           ./infra/oci/agents/node-logs-stan.sh \
             > artifacts/release/diagnostics/node-logs.txt 2>&1 || true
-
-      - name: Release the database operation lock
-        if: always() && steps.lock.outcome == 'success'
-        run: |
-          NAMESPACE="$OCI_K8S_NAMESPACE" \
-            ./infra/oci/scripts/shared-mongo-operation-lock-stan.sh release
-          NAMESPACE="$OCI_K8S_NAMESPACE" \
-            ./infra/oci/scripts/shared-mongo-operation-lock-stan.sh verify-released
 
       - name: Upload release evidence
         if: always()
