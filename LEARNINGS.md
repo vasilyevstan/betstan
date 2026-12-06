@@ -5,7 +5,7 @@ Working guide, not policy: [CONTRIBUTING.md](CONTRIBUTING.md) owns rules, [agent
 ## Delivery and CI
 
 - Report source, deploy, activation and health separately; a merged fix or green build is not restored production.
-- Wait with bounded `wait-required-checks-stan.sh`, never `gh pr checks --watch`: the `trusted-quality-transition/*` ledger stays pending by design.
+- Wait with bounded polling, never `gh pr checks --watch`: the `trusted-quality-transition/*` ledger stays pending by design.
 - Re-read eventually consistent inventories (`total_count` vs rows) a bounded number of times before failing closed; never burn a one-use run on a transient read.
 - Route PR suites via `suite-gate`; keep `cancel-in-progress: false` and policy `queue: max`.
 - Fix a flaky test on first failure: a red `master` build leaves its SHA without OCI images.
@@ -17,7 +17,6 @@ Working guide, not policy: [CONTRIBUTING.md](CONTRIBUTING.md) owns rules, [agent
 - Persist publication intent; duplicates, delays and reordering are normal. Broker readiness is not consumer readiness.
 - A new listener needs its `oci_application_rabbitmq_queue_names` entry, or the deploy fails fenced.
 - Scope mutations atomically by identity, owner, state, revision and fingerprint; handle versionless rows and empty terminal aggregates.
-- [Legacy finance](docs/wiki/Release-Orchestration.md#legacy-accounting-bases).
 
 ## Betting integrity
 
@@ -38,7 +37,6 @@ Working guide, not policy: [CONTRIBUTING.md](CONTRIBUTING.md) owns rules, [agent
 - Validate every prerequisite before one-use authority and preserve lineage; a post-claim revalidation must not treat its own claim as foreign.
 - Test each emitted authority profile end-to-end with its real native-input parser.
 - File seals bind inode, never `st_dev`.
-- Disable `oci-live-data-rollout` once its run starts (180 s guard). Ungated deploys: `--chain` leaves `oci-production-deploy` enabled for `workflow_run`, never dispatched; a pre-runtime receiver failure never blocks continuation ([chain](docs/wiki/Release-Orchestration.md)).
 - Fenced data recovery stops every writer: use it only for data, never for an app, probe or telemetry fault.
 - Live acceptance tolerates legal transient states (resulted fixtures, retryable authority) via bounded reason-specific retries.
 - A withheld k3s checkpoint may recover via APT/journal at the same SHA; CRI reclaim needs a new SHA.

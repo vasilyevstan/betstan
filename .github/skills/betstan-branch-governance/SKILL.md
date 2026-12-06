@@ -13,16 +13,16 @@ Use for branches, commits, pushes, PRs, CI gates, merges and production dispatch
 - Use ancestry-preserving merges. Carry `origin/master` into the next real `dev`-bound branch, including an open one. Fetch protected refs and require `branch-policy-guard-stan.sh --before-open` on the intended head before routine PR creation (see CONTRIBUTING). No tree change means no routine PR or promotion. Governed fresh-generation recovery stays separate; the local guard is not a protected merge veto.
 - Require every strict, app-bound required status of the target branch on the current head, and the trusted base-scoped statuses on the unique current merge snapshot for `dev` and `master` alike; GitHub's clean merge state is not proof (currently `dev`: `publish-current-pr-snapshot`, `pr-quality-gates`, `oci-validate`; `master`: `branch-policy/master`, `pr-quality-gates/master`, `oci-validate`). Read live protection; this list is not authority.
 - PR body follows the [template](../../pull_request_template.md); add `session:`/`feature:` labels with `pr-context-labels-stan.sh` (informational only).
-- CLI-created, CLI-owned PRs (`copilot-cli-managed`) progress automatically via canonical helpers when gates pass. Every other PR needs `APPROVED_SHA` equal to its head; human promotions also `APPROVED_WORKFLOWS`.
-- Protected operations use the canonical dispatcher/approver; unknown outcomes are reconciled, never replayed.
+- CLI-created, CLI-owned PRs (`copilot-cli-managed`) merge on green required checks without manual approval. Human PRs need the owner's approval of the exact head.
+- Merge with `gh pr merge <n> --merge --match-head-commit <sha>` once required checks are green.
+- Release with `oci-release.yml` per [Release Orchestration](../../../docs/wiki/Release-Orchestration.md); unknown outcomes are reconciled, never replayed.
 
 ## Baseline before acting
 
 1. Inspect the worktree; preserve unrelated work.
 2. For a live decision, fetch refs and check protection, PR head/base, mergeability and trusted checks.
-3. Use ancestry, not tip equality. `pr-validation-stan.sh` binds head/base/merge snapshot and workflow IDs.
-4. Run `pr-merge-safety-stan.sh` in the correct mode immediately before merging.
-5. Wait for required checks with `wait-required-checks-stan.sh <pr>` (bounded; never `gh pr checks --watch`; `trusted-quality-transition/*` is a pending-by-design ledger, not a gate). Observe jobs and pending gates to terminal state; respect environment reviewers or timers only where configured. Report a definitive job failure immediately; never treat cancelled, skipped or stale results as success.
+3. Use ancestry, not tip equality.
+4. Wait for required checks with bounded polling (never `gh pr checks --watch`; `trusted-quality-transition/*` is a pending-by-design ledger, not a gate). Observe jobs and pending gates to terminal state; respect environment reviewers or timers only where configured. Report a definitive job failure immediately; never treat cancelled, skipped or stale results as success.
 
 ## Trust mechanics
 
