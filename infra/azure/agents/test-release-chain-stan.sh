@@ -36,6 +36,12 @@ echo "dispatcher $operation $2" >>"$STUB_LOG"
 [[ "$(pwd -P)" == "$STUB_ROOT" ]] || { echo "dispatch=REJECTED reason=not-repository-root"; exit 1; }
 [[ "$2" == "--prepare-disabled-ghosts" ]] && { echo "prepared=ok"; exit 0; }
 [[ "$operation" == "${STUB_DISPATCH_FAIL:-none}" ]] && { echo "dispatch=UNKNOWN next_action=reconcile"; exit 1; }
+if [[ "$operation" == "${STUB_SLOW_DISPATCH:-none}" ]]; then
+  # Like the real dispatcher, keep verifying the record after the run started.
+  touch "$STUB_STATE/created-${STUB_CREATED_RUN:-101}"
+  for _ in $(seq 100); do [[ -f "$STUB_STATE/disabled-oci-live-data-rollout.yml" ]] && break; sleep 0.1; done
+  echo "dispatcher-returned $operation" >>"$STUB_LOG"
+fi
 case "$operation" in
   oci-live-data-*) echo "dispatch=ACCEPTED run_id=101 next_action=observe-exact-run" ;;
   oci-production-deploy) echo "dispatch=ACCEPTED run_id=202 next_action=observe-exact-run" ;;
@@ -66,7 +72,24 @@ case "$1 $2" in
   "api repos/example/repo/commits/master") echo "$STUB_MASTER" ;;
   "workflow enable"|"workflow disable")
     echo "gh $1 $2 $3" >>"$STUB_LOG"
+    if [[ "$2" == disable ]]; then
+      # GitHub answers 403 when the workflow is already disabled.
+      [[ ! -f "$STUB_STATE/disabled-$3" ]] || { echo "HTTP 403: not active" >&2; exit 1; }
+      touch "$STUB_STATE/disabled-$3"
+    else
+      rm -f "$STUB_STATE/disabled-$3"
+    fi
     [[ "$2" != enable || -z "${STUB_ENABLE_FAIL:-}" ]] ;;
+  "run list")
+    filter=""
+    while (($#)); do [[ "$1" == --jq ]] && filter="$2"; shift; done
+    now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    runs='[{"databaseId":7,"status":"completed","headSha":"'"$STUB_MASTER"'","createdAt":"2000-01-01T00:00:00Z"},
+      {"databaseId":8,"status":"in_progress","headSha":"ffffffffffffffffffffffffffffffffffffffff","createdAt":"'"$now"'"}'
+    for file in "$STUB_STATE"/created-*; do
+      [[ -f "$file" ]] && runs+=',{"databaseId":'"${file##*-}"',"status":"in_progress","headSha":"'"$STUB_MASTER"'","createdAt":"'"$now"'"}'
+    done
+    jq -r "$filter" <<<"$runs]" ;;
   "run view")
     run="$3"
     case "$7" in
@@ -194,6 +217,17 @@ expect_calls "exclusivity exclude=none;gh workflow enable oci-production-deploy.
 run_case 0 "stage=oci-live-data-resume-activation-released run_id=101 result=SUCCESS" STUB_STARTED_RUNS=101 \
   RELEASE_CHAIN_START_SECONDS=0 "$RUN" "$REQUESTS/dry-run.json"
 expect_calls "exclusivity exclude=none;dispatcher oci-live-data-resume-activation-released --prepare-disabled-ghosts;gh workflow enable oci-live-data-rollout.yml;dispatcher oci-live-data-resume-activation-released --dispatch-prepared;gh workflow disable oci-live-data-rollout.yml;"
+
+# The dispatcher keeps verifying for minutes after the run starts (longer than
+# the live-data guard's 180 s): the workflow is disabled once, while the
+# dispatcher still runs, and not again after it returns.
+run_case 0 "stage=oci-live-data-resume-activation-released run_id=101 result=SUCCESS" \
+  STUB_UNGATED_RUNS=101 STUB_SLOW_DISPATCH=oci-live-data-resume-activation-released "$RUN" "$REQUESTS/dry-run.json"
+expect_calls "exclusivity exclude=none;dispatcher oci-live-data-resume-activation-released --prepare-disabled-ghosts;gh workflow enable oci-live-data-rollout.yml;dispatcher oci-live-data-resume-activation-released --dispatch-prepared;gh workflow disable oci-live-data-rollout.yml;dispatcher-returned oci-live-data-resume-activation-released;"
+
+# A started run that is not the dispatched one is reported, never adopted.
+run_case 2 "reason=unexpected-run workflow=oci-live-data-rollout.yml run_id=101 observed=999" \
+  STUB_SLOW_DISPATCH=oci-live-data-resume-activation-released STUB_CREATED_RUN=999 "$RUN" "$REQUESTS/dry-run.json"
 
 # A failed enable dispatches nothing, reports not started, and disables again.
 run_case 2 "reason=enable-failed workflow=oci-production-deploy.yml" STUB_ENABLE_FAIL=1 "$RUN" "$REQUESTS/deploy.json"

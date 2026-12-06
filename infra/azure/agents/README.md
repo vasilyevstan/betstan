@@ -160,7 +160,12 @@ the workflow once the exact run reaches its pending environment gate, starts a
 job (environments without required reviewers never show a gate, and the
 live-data guard fails if the workflow is still enabled 180 seconds after its
 job starts), or completes, approves eligible CLI-owned gates, and observes the run to its
-conclusion. Every other exit disables the workflow, except a dispatched run
+conclusion. The dispatcher keeps verifying its record for several minutes
+after the run starts, so the runner watches for the single new
+`workflow_dispatch` run at the control SHA while the dispatcher is still
+working and disables the workflow as soon as that run starts. After the
+dispatcher returns, that run must be the dispatched run (otherwise
+`reason=unexpected-run`). Every other exit disables the workflow, except a dispatched run
 that never materialized. Disabling that run could strand it, so the workflow
 stays enabled with a warning (no gate can be approved while it is enabled).
 A workflow whose policy `approvalWorkflowState` is `active` (for example

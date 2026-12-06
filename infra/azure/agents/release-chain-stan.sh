@@ -12,7 +12,9 @@
 # Each stage: prepare disabled ghosts for the two frozen transition workflows,
 # enable the workflow, dispatch with the canonical dispatcher, disable the
 # workflow once the exact run reaches its pending environment gate, starts a
-# job (environments without reviewers never gate), or completes, submit
+# job (environments without reviewers never gate), or completes -- watched
+# while the dispatcher is still verifying its record, because that can outlast
+# the live-data guard's 180 seconds -- submit
 # eligible CLI-owned gates through the canonical approval
 # helper, and wait for the conclusion. A workflow the policy keeps active
 # (approvalWorkflowState=active, e.g. ghcr-package-management.yml) is
@@ -95,6 +97,18 @@ wait_exclusive() {
   done
 }
 
+# Prints the single workflow_dispatch run of $1 at the control SHA created
+# since $2 whose job started, which waits at a gate, or which completed. The
+# workflow was disabled until just before $2, so no other run can match;
+# anything ambiguous prints nothing and the post-dispatch check decides.
+started_run() {
+  gh run list -R "$REPO" --workflow "$1" --event workflow_dispatch --limit 10 \
+    --json databaseId,status,headSha,createdAt \
+    --jq "[.[] | select(.headSha == \"$control_sha\" and .createdAt >= \"$2\"
+      and (.status == \"in_progress\" or .status == \"waiting\" or .status == \"completed\"))]
+      | if length == 1 then .[0].databaseId else empty end" 2>/dev/null || true
+}
+
 derive_request() {
   python3 - "$@" <<'PY'
 import json, os, sys
@@ -125,6 +139,7 @@ PY
 run_stage() {
   local request="$1" operation workflow expected_state output run_id mode deadline
   local state conclusion step began next_heartbeat next_approval=0 pending failed
+  local since="" output_file dispatcher_pid dispatch_status=0 early_run=""
   operation="$(json_field "$request" operation)"
   # The policy says whether the workflow is kept disabled between runs or, like
   # ghcr-package-management.yml, stays active and is approved while active.
@@ -148,9 +163,34 @@ run_stage() {
 
   if [[ "$expected_state" == disabled_manually ]]; then
     ACTIVE_WORKFLOW="$workflow"
+    # Two minutes of clock-skew margin: the workflow was disabled before this.
+    since="$(date -u -r "$(($(date +%s) - 120))" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null ||
+      date -u -d "@$(($(date +%s) - 120))" +%Y-%m-%dT%H:%M:%SZ)"
     gh workflow enable "$workflow" -R "$REPO" >/dev/null || stop 2 "reason=enable-failed workflow=$workflow"
   fi
-  output="$("$DISPATCHER" "$request" "$mode" 2>&1)" || {
+  output_file="$(mktemp)"
+  "$DISPATCHER" "$request" "$mode" >"$output_file" 2>&1 &
+  dispatcher_pid=$!
+  # The dispatcher keeps verifying its record for minutes after the run starts;
+  # disable as soon as the run materializes rather than when it returns.
+  while [[ -n "$since" && -z "$early_run" ]] && kill -0 "$dispatcher_pid" 2>/dev/null; do
+    early_run="$(started_run "$workflow" "$since")"
+    if [[ -n "$early_run" ]]; then
+      if gh workflow disable "$workflow" -R "$REPO" >/dev/null; then
+        ACTIVE_WORKFLOW=""
+        log "stage=$operation run_id=$early_run workflow=disabled-at-start"
+      fi
+      break
+    fi
+    sleep "$POLL_SECONDS"
+  done
+  # Let the dispatcher finish its record before any stop below.
+  wait "$dispatcher_pid" || dispatch_status=$?
+  output="$(cat "$output_file")"
+  rm -f "$output_file"
+  [[ -z "$early_run" || -z "$ACTIVE_WORKFLOW" ]] ||
+    stop 2 "reason=disable-failed-run-started workflow=$workflow run_id=$early_run"
+  ((dispatch_status == 0)) || {
     printf '%s\n' "$output" | tail -3
     stop 2 "reason=dispatch-unconfirmed operation=$operation"
   }
@@ -167,7 +207,10 @@ run_stage() {
   # disabled. Environments without required reviewers never show a pending
   # gate, and the live-data guard fails if the workflow is still enabled
   # 180 seconds after its job starts.
-  if [[ "$expected_state" == disabled_manually ]]; then
+  if [[ -n "$early_run" ]]; then
+    [[ "$early_run" == "$run_id" ]] ||
+      stop 2 "reason=unexpected-run workflow=$workflow run_id=$run_id observed=$early_run"
+  elif [[ "$expected_state" == disabled_manually ]]; then
     UNMATERIALIZED_RUN="$run_id"
     deadline=$((SECONDS + START_SECONDS))
     while :; do

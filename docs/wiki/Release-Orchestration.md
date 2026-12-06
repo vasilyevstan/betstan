@@ -35,6 +35,9 @@ request from the previous run ID. This keeps the deploy inside the handoff
 lease. The runner adds no authority and stops at the first failure. It runs
 every full-release stage, including GHCR validation, whose workflow stays
 active by policy and is never enabled or disabled.
+A disabled-by-policy workflow is disabled as soon as its new run starts, while
+the dispatcher is still verifying its record. That verification can take
+several minutes, longer than the live-data guard's 180 seconds.
 The activation browser journey treats only an explicitly reported
 `net::ERR_ABORTED` API GET as an expected navigation cancellation; failed API
 writes and other unexpected request failures remain release blockers. A
