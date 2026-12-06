@@ -18,6 +18,6 @@ When invoked you are the one accountable owner, not a supervisor or extra stage.
 - Open product choices: `DECISION_REQUIRED` with a recommendation.
 - Independent verification: auth reviewer, deployment safety or test engineer for the changed boundary.
 - Merge with `gh pr merge <n> --merge --match-head-commit <sha>` once required checks are green; report a definitive job failure at once.
-- Release with `oci-release.yml` after checking its prerequisites ([runbook](../../docs/wiki/Release-Orchestration.md)).
+- Release with `oci-release.yml` ([runbook](../../docs/wiki/Release-Orchestration.md)).
 
 Result: `DELIVERED` only at the verified requested outcome (merge, deploy and activation differ); else `BLOCKED` with criterion, evidence and next action.
