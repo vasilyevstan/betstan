@@ -1098,6 +1098,27 @@ jobs:
           ./infra/oci/scripts/configure-k3s-access.sh open
           unset OCI_K3S_SSH_PRIVATE_KEY
           ./infra/oci/scripts/finalize-k3s.sh
+          # A fenced production cannot pass public reads or the governed disk
+          # diagnosis, so finalize first evicts unreferenced repository images
+          # and later writes a held checkpoint that only fresh node
+          # revalidation can consume.
+          fence_held=false
+          if [ "$checkpoint_candidates_ready" = "true" ]; then
+            fence_status="$(./infra/oci/scripts/live-data-maintenance-stan.sh fence-status)" ||
+              fence_status=""
+            case "$fence_status" in
+              *" fence=true") fence_held=true ;;
+            esac
+          fi
+          if [ "$fence_held" = "true" ]; then
+            if ! CONTROL_SHA="$SOURCE_SHA" \
+                WORK_DIR="$RECOVERY_WORK_DIR" \
+                  ./infra/oci/scripts/k3s-node-disk-recovery-stan.sh prune-held; then
+              checkpoint_candidates_ready=false
+              rm -f "$CANDIDATE_IMAGES_FILE" "$CHECKPOINT_OUTPUT_FILE"
+              echo "k3s_release_disk_checkpoint=INELIGIBLE reason=held_prune"
+            fi
+          fi
           if [ "$checkpoint_candidates_ready" = "true" ]; then
             preload_status=0
             CONTROL_SHA="$SOURCE_SHA" \
@@ -1114,14 +1135,8 @@ jobs:
             fi
           fi
           if [ "$checkpoint_candidates_ready" = "true" ]; then
-            # A fenced production cannot pass public reads, so it gets a
-            # held checkpoint that only fresh node revalidation can consume.
             disk_action=diagnose
-            fence_status="$(./infra/oci/scripts/live-data-maintenance-stan.sh fence-status)" ||
-              fence_status=""
-            case "$fence_status" in
-              *" fence=true") disk_action=checkpoint-held ;;
-            esac
+            [ "$fence_held" != "true" ] || disk_action=checkpoint-held
             echo "k3s_release_disk_checkpoint_action=$disk_action"
             if ! CONTROL_SHA="$SOURCE_SHA" \
                 WORK_DIR="$RECOVERY_WORK_DIR" \

@@ -229,6 +229,27 @@ The preload sends the service-sorted immutable public references sequentially
 through the existing k3s CRI path. It uses no registry credentials, alternate
 client, fallback, image deletion, pruning, or APT cleanup.
 
+The one exception is fenced production. A failed release can leave production
+fenced, and the governed diagnosis and CRI reclaim then cannot run because they
+need healthy public reads. Never-deployed candidate images from earlier
+attempts would then fill the root filesystem with no way to free it. So, only
+when `fence-status` reports `fence=true`, finalize runs `prune-held` before the
+preload, under the preload's authority (current source and infrastructure run
+only, same finalized instance). `prune-held` removes CRI images that are:
+
+- owned only by `ghcr.io/vasilyevstan/betstan-images` (every tag and digest);
+- not pinned; and
+- not referenced by any container (any state), pod spec or status, workload
+  template, or the ten candidates. Digest-only matches count as references.
+
+Zero-replica ReplicaSets owned by a Deployment are rollout history and do not
+protect images. Each Deployment template still protects the deployed rollback
+generation. System and foreign images are never touched. It logs every removed
+image and the root bytes before and after (`k3s_held_prune=COMPLETE`). A failed
+removal is reported as `KEPT` and not retried. The unchanged 70-percent preload
+and the held checkpoint's residency proof remain the gates. A failed prune
+makes the checkpoint `INELIGIBLE reason=held_prune`.
+
 Every attempted pull has a fresh raw-root byte measurement immediately before
 and after it. Each measurement must satisfy the unchanged exact integer limit
 `usedBytes * 100 <= capacityBytes * 70`; equality passes, while one byte over

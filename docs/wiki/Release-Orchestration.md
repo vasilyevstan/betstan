@@ -149,8 +149,14 @@ instead of `diagnose`. That step:
   image residency; and
 - writes a `READY_NO_RECLAIM` checkpoint with `publicStateStatus=HELD`.
 
-Only the current infrastructure run can write it, never a historical
-observation. `oci-release` then revalidates disk with the held profile while
+Before the candidate preload, the same fenced finalize runs `prune-held`,
+which removes only unreferenced application-repository images (see
+[Infrastructure](Infrastructure.md#bounded-k3s-root-disk-recovery)), because
+the governed disk reclaim also needs public health and would otherwise leave
+no way to make room for the candidates.
+
+Only the current infrastructure run can prune or write the held checkpoint,
+never a historical observation. `oci-release` then revalidates disk with the held profile while
 fenced. Any public-profile revalidation takes fresh public reads, so a held
 checkpoint never stands in for public health.
 

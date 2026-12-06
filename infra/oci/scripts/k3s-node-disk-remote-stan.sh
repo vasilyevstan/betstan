@@ -77,6 +77,16 @@ case "$ACTION" in
         fail "candidate preload direct transport arguments are invalid"
     fi
     ;;
+  prune-unreferenced-images)
+    required_commands=(k3s df)
+    if [[ -n "${K3S_DISK_SELECTED_IMAGE_IDS_B64:-}" ]]; then
+      [[ "$#" == "1" ]] ||
+        fail "held prune encoded transport arguments are invalid"
+    else
+      [[ "$#" == "2" ]] ||
+        fail "held prune direct transport arguments are invalid"
+    fi
+    ;;
   reclaim-apt-package-cache)
     required_commands=(apt-get)
     ;;
@@ -243,6 +253,117 @@ preload_candidate_images() {
   done
 
   printf 'k3s_candidate_preload=COMPLETE images=%s\n' "${#image_refs[@]}"
+}
+
+# Used only while production is fenced, when the governed CRI reclaim cannot
+# run. Removes repository-owned images that nothing on the node references:
+# no container, pod, workload template or candidate. Zero-replica ReplicaSets
+# owned by a Deployment are rollout history only; the Deployment template
+# protects the deployed (rollback) generation.
+prune_unreferenced_images() {
+  local measurement capacity used_before used_after
+  local images containers pods workloads selection image_id image_bytes
+  local removed=0 kept=0
+
+  jq -e '
+    type == "array" and
+    length == 10 and
+    all(.[];
+      type == "string" and
+      test("^ghcr[.]io/vasilyevstan/betstan-images@sha256:[0-9a-f]{64}\\z")
+    )
+  ' <<<"$SELECTED_IMAGE_IDS" >/dev/null 2>&1 ||
+    fail "candidate image reference payload is invalid"
+
+  measurement="$(raw_root_measurement)" ||
+    fail "raw root measurement is unavailable"
+  IFS=$'\t' read -r capacity used_before <<<"$measurement"
+
+  images="$(cri images -o json)" || fail "unable to read CRI images"
+  containers="$(cri ps -a -o json)" || fail "unable to read CRI containers"
+  pods="$(k3s kubectl get pods -A -o json)" || fail "unable to read pod state"
+  workloads="$(
+    k3s kubectl get deployments,statefulsets,daemonsets,replicasets,jobs,cronjobs \
+      -A -o json
+  )" || fail "unable to read workload image references"
+
+  # Native inventories can exceed Linux's per-argument limit; keep JSON on stdin.
+  selection="$(
+    builtin printf '%s\n' \
+      "$images" "$containers" "$pods" "$workloads" "$SELECTED_IMAGE_IDS" |
+    jq -cs --arg repository "$APPLICATION_REPOSITORY" '
+      def variants:
+        (if startswith("docker-pullable://") then ltrimstr("docker-pullable://")
+         elif startswith("docker://") then ltrimstr("docker://")
+         else . end) as $value |
+        [$value] +
+        (if ($value | contains("@sha256:")) then [$value | split("@") | last]
+         else [] end);
+      def rollout_history:
+        .kind == "ReplicaSet" and
+        any(.metadata.ownerReferences[]?; .kind == "Deployment") and
+        (.spec.replicas // 0) == 0 and (.status.replicas // 0) == 0;
+      if length != 5 then error("prune requires exactly 5 JSON values") else . end |
+      . as [$images, $containers, $pods, $workloads, $candidates] |
+      if ($images.images | type) != "array" or
+         ($containers.containers | type) != "array" or
+         ($pods.items | type) != "array" or
+         ($workloads.items | type) != "array"
+      then error("runtime inventory is malformed") else . end |
+      (
+        [
+          ($containers.containers[] | (.imageRef, .image.image?)),
+          ($pods.items[] | (
+            .spec.initContainers[]?.image,
+            .spec.containers[]?.image,
+            .spec.ephemeralContainers[]?.image,
+            .status.initContainerStatuses[]?.imageID,
+            .status.containerStatuses[]?.imageID,
+            .status.ephemeralContainerStatuses[]?.imageID
+          )),
+          ($workloads.items[] | select(rollout_history | not) | (
+            .spec.template.spec.initContainers[]?.image,
+            .spec.template.spec.containers[]?.image,
+            .spec.jobTemplate.spec.template.spec.initContainers[]?.image,
+            .spec.jobTemplate.spec.template.spec.containers[]?.image
+          )),
+          $candidates[]
+        ] |
+        map(select(type == "string" and length > 0) | variants[]) |
+        map({key:., value:true}) | from_entries
+      ) as $referenced |
+      [
+        $images.images[] |
+        ((.repoTags // []) + (.repoDigests // [])) as $names |
+        select(
+          ((.id // "") | test("^sha256:[0-9a-f]{64}$")) and
+          (.pinned // false) != true and
+          (.repoDigests // []) != [] and
+          all($names[];
+            startswith($repository + ":") or
+            startswith($repository + "@sha256:")) and
+          (any(.id, ($names[] | variants[]); $referenced[.] == true) | not)
+        ) |
+        {id, sizeBytes:((.size // "0") | tostring | tonumber)}
+      ] | sort_by(.id)
+    '
+  )" || fail "unreferenced image selection failed"
+
+  while IFS=$'\t' read -r image_id image_bytes; do
+    [[ -n "$image_id" ]] || continue
+    if cri rmi "$image_id" >/dev/null; then
+      removed=$((removed + 1))
+      echo "k3s_held_prune_image id=$image_id sizeBytes=$image_bytes status=REMOVED"
+    else
+      kept=$((kept + 1))
+      echo "k3s_held_prune_image id=$image_id sizeBytes=$image_bytes status=KEPT"
+    fi
+  done < <(jq -r '.[] | [.id, (.sizeBytes | tostring)] | @tsv' <<<"$selection")
+
+  measurement="$(raw_root_measurement)" ||
+    fail "raw root measurement is unavailable"
+  IFS=$'\t' read -r capacity used_after <<<"$measurement"
+  echo "k3s_held_prune=COMPLETE removed=$removed kept=$kept rootCapacityBytes=$capacity rootUsedBytesBefore=$used_before rootUsedBytesAfter=$used_after"
 }
 
 public_read_checks() {
@@ -1015,6 +1136,9 @@ snapshot() {
 case "$ACTION" in
   preload-candidate-images)
     preload_candidate_images
+    ;;
+  prune-unreferenced-images)
+    prune_unreferenced_images
     ;;
   baseline-proof)
     baseline_proof
