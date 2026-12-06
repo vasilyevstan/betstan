@@ -663,12 +663,22 @@ cert_chart="$work_dir/cert-manager-${OCI_CERT_MANAGER_CHART_VERSION}.tgz"
   oci_die "ingress-nginx chart archive hash differs from the reviewed artifact"
 [[ "$(oci_sha256 < "$cert_chart")" == "$OCI_CERT_MANAGER_CHART_SHA256" ]] ||
   oci_die "cert-manager chart archive hash differs from the reviewed artifact"
+# The chart values carry the unfenced server-snippet, so the upgrade would
+# silently drop the HTTP write fence of a held production (writers at zero)
+# and leave a state oci-release cannot recover from. Restore it afterwards.
+writers_held=false
+if "$SCRIPT_DIR/live-data-maintenance-stan.sh" verify-quiesced >/dev/null 2>&1; then
+  writers_held=true
+fi
 helm upgrade --install ingress-nginx "$ingress_chart" \
   --namespace ingress-nginx \
   --create-namespace \
   --values "$OCI_DIR/helm/ingress-nginx-k3s-values.yaml" \
   --wait \
   --timeout 15m
+if [[ "$writers_held" == "true" ]]; then
+  "$SCRIPT_DIR/live-data-maintenance-stan.sh" fence-writes
+fi
 helm upgrade --install cert-manager "$cert_chart" \
   --namespace cert-manager \
   --create-namespace \

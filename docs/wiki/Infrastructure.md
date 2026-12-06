@@ -232,7 +232,17 @@ client, fallback, image deletion, pruning, or APT cleanup.
 The one exception is fenced production. A failed release can leave production
 fenced, and the governed diagnosis and CRI reclaim then cannot run because they
 need healthy public reads. Never-deployed candidate images from earlier
-attempts would then fill the root filesystem with no way to free it. So, only
+attempts would then fill the root filesystem with no way to free it.
+
+Finalize upgrades ingress-nginx from chart values that contain the unfenced
+`server-snippet`, and Helm's three-way merge overwrites the fenced snippet. A
+held production (every writer Deployment stable at zero, as
+`live-data-maintenance-stan.sh verify-quiesced` checks) therefore gets its write
+fence restored with `fence-writes` right after the upgrade, so it stays
+fenced and held. That is the state `oci-release` recovers from. A healthy or
+fresh cluster fails `verify-quiesced` and is left unchanged.
+
+So, only
 when `fence-status` reports `fence=true`, finalize runs `prune-held` before the
 preload, under the preload's authority (current source and infrastructure run
 only, same finalized instance). `prune-held` removes CRI images that are:
