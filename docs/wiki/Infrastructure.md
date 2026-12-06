@@ -326,7 +326,8 @@ identity with `terminalStatus=RELEASE_ELIGIBLE`, plus top-level
 `thresholdPercent=70`, kubelet node-filesystem bytes, complete stable
 node/root/Mongo mount identity, sealed k3s and container-runtime versions,
 candidate and rollback residency with immutable image IDs and repository
-digests, `publicStateStatus=PASS`, and flat
+digests, `publicStateStatus=PASS` (or `HELD` for a finalize run on fenced
+production; see [Release Orchestration](Release-Orchestration.md#single-job-release)), and flat
 `diagnosisChecksumSha256`/`reclaimChecksumSha256` lineage. No-reclaim lineage
 is literally `0`/`none`/`none`. Missing or extra fields and any
 identity, version, checksum, mount, or residency substitution fail closed.

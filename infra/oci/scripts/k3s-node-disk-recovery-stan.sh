@@ -35,8 +35,8 @@ fail() {
 }
 
 [[ "$ACTION" == "preload" || "$ACTION" == "diagnose" || "$ACTION" == "reclaim" ||
-   "$ACTION" == "revalidate" ]] ||
-  fail "usage: $0 {preload|diagnose|reclaim|revalidate}"
+   "$ACTION" == "revalidate" || "$ACTION" == "checkpoint-held" ]] ||
+  fail "usage: $0 {preload|diagnose|reclaim|revalidate|checkpoint-held}"
 [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || fail "SOURCE_SHA is invalid"
 [[ "$CONTROL_SHA" =~ ^[0-9a-f]{40}$ ]] || fail "CONTROL_SHA is invalid"
 historical=false
@@ -45,6 +45,8 @@ if [[ "$CONTROL_SHA" != "$SOURCE_SHA" ]]; then
     historical=true
   elif [[ "$ACTION" == "preload" ]]; then
     fail "historical observations cannot preload"
+  elif [[ "$ACTION" == "checkpoint-held" ]]; then
+    fail "historical observations cannot write a held checkpoint"
   elif [[ "$ACTION" != "revalidate" ]]; then
     fail "historical observations cannot reclaim"
   fi
@@ -114,7 +116,13 @@ source "$INFRA_PROVENANCE_FILE"
 baseline_instance="${instance_ocid:-}"
 baseline_instance_fingerprint="${instance_fingerprint:-}"
 baseline_instance_private_ip="${instance_private_ip:-}"
-if [[ "$ACTION" == "preload" ]]; then
+if [[ "$ACTION" == "checkpoint-held" ]]; then
+  [[ -n "$CHECKPOINT_OUTPUT_FILE" ]] ||
+    fail "held checkpoint requires CHECKPOINT_OUTPUT_FILE"
+fi
+# A held checkpoint is produced only by the current infrastructure run, under
+# the same authority as candidate preload.
+if [[ "$ACTION" == "preload" || "$ACTION" == "checkpoint-held" ]]; then
   [[ "$CONTROL_SHA" == "$SOURCE_SHA" && "$historical" == "false" &&
      "$GITHUB_RUN_ID" == "$INFRASTRUCTURE_RUN_ID" ]] ||
     fail "candidate preload requires current source and control"
@@ -179,7 +187,7 @@ if [[ "$historical" == "true" ]]; then
   [[ "$instance_ocid" == "$baseline_instance" ]] ||
     fail "access session differs from the historical instance"
 fi
-if [[ "$ACTION" == "preload" ]]; then
+if [[ "$ACTION" == "preload" || "$ACTION" == "checkpoint-held" ]]; then
   [[ "$instance_ocid" == "$baseline_instance" &&
      "$instance_private_ip" == "$baseline_instance_private_ip" ]] ||
     fail "candidate preload access session differs from the finalized instance"
@@ -389,11 +397,17 @@ if [[ "$historical" == "true" ]]; then
   capture_baseline before
 fi
 snapshot_action=snapshot
-if [[ "$ACTION" == "revalidate" && "$REVALIDATION_PROFILE" == "held" ]]; then
+if [[ "$ACTION" == "checkpoint-held" ]] ||
+   [[ "$ACTION" == "revalidate" && "$REVALIDATION_PROFILE" == "held" ]]; then
   snapshot_action=snapshot-held
 fi
 run_remote "$snapshot_action" "[]" >"$runtime_before" ||
   fail "read-only runtime snapshot failed"
+application_images="$WORK_DIR/application-images.json"
+if [[ "$ACTION" == "checkpoint-held" ]]; then
+  run_remote application-images "[]" >"$application_images" ||
+    fail "read-only application image read failed"
+fi
 if [[ "$historical" == "false" && -n "$CHECKPOINT_OUTPUT_FILE" ]] ||
    { [[ "$ACTION" == "revalidate" && -f "$CHECKPOINT_FILE" ]] &&
      jq -e '.stableIdentity | has("mongoVolumeIdSha256")' "$CHECKPOINT_FILE" >/dev/null; }; then
@@ -428,6 +442,22 @@ if [[ "$ACTION" == "revalidate" ]]; then
     --source-sha "$SOURCE_SHA" \
     --producer-run-id "$DISK_CHECKPOINT_RUN_ID" \
     --profile "$REVALIDATION_PROFILE"
+  exit 0
+fi
+
+if [[ "$ACTION" == "checkpoint-held" ]]; then
+  "$EVIDENCE_HELPER" write-held-release-checkpoint \
+    --runtime "$runtime_before" \
+    --application-images "$application_images" \
+    --capacity "$capacity_before" \
+    --candidate-images "$CANDIDATE_IMAGES_FILE" \
+    --source-sha "$SOURCE_SHA" \
+    --control-sha "$CONTROL_SHA" \
+    --infrastructure-run-id "$INFRASTRUCTURE_RUN_ID" \
+    --ghcr-build-run-id "$GHCR_BUILD_RUN_ID" \
+    --producer-run-id "$GITHUB_RUN_ID" \
+    --output "$CHECKPOINT_OUTPUT_FILE"
+  echo "k3s_disk_recovery=checkpoint-held status=PASS"
   exit 0
 fi
 
