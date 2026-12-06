@@ -802,6 +802,9 @@ review history; inside the workflow the ungated check can only confirm that no
 review and no pending gate exist. A gated environment still requires the exact
 CLI approval receipt. The dispatcher's competing-authority scan does not
 re-qualify issued authority that expired before the held producer was created.
+The current-source held-producer reader expects the legacy accounting preflight
+to be skipped and fails closed unless the reviewed workflow restricts that step
+to the `reconcile-risk-accounting` phase.
 This operation and the qualified expired-handoff path within
 `oci-live-data-resume-deploy` pass the exact verified bound successor into
 post-bind upstream revalidation during fresh materialization and both resume
