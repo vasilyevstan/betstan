@@ -7072,6 +7072,53 @@ def native_cli_handoff_approval(repository, run_id, operation, label):
     return "gated", environments[0]["id"]
 
 
+def pre_runtime_held_receiver(repository, run_id, held, label):
+    """Return the native inputs of a failed receiver of this held handoff that
+    stopped before runtime. It failed read-only admission or provenance, skipped
+    every later step and uploaded nothing, so it neither consumed nor changed the
+    held lock, fence or runtime and the handoff can still be continued.
+    """
+    endpoint = f"repos/{repository}/actions/runs/{run_id}"
+    keys = (
+        "id", "workflow_id", "path", "head_sha", "head_branch", "event", "run_attempt",
+        "status", "conclusion", "display_title", "created_at", "updated_at",
+    )
+    lower = parse_timestamp(held.get("created_at"), label)
+    observations = []
+    for _ in range(2):
+        latest, first = gh_api(endpoint), gh_api(endpoint + "/attempts/1")
+        for run in (latest, first):
+            if (
+                not isinstance(run, dict) or any(key not in run for key in keys)
+                or type(run["id"]) is not int or run["id"] != int(run_id)
+                or run["path"] != ".github/workflows/oci-production-deploy.yml"
+                or run["head_branch"] != "master"
+                or (run.get("head_repository") or {}).get("full_name") != repository
+                or type(run["run_attempt"]) is not int or run["run_attempt"] != 1
+                or run["status"] != "completed" or run["conclusion"] != "failure"
+                or run["event"] not in {"workflow_dispatch", "workflow_run"}
+                or not isinstance(run["head_sha"], str)
+                or FULL_SHA.fullmatch(run["head_sha"]) is None
+                or parse_timestamp(run["created_at"], label) < lower
+            ):
+                fail(f"{label} is not an exact failed first-attempt receiver of the held handoff")
+        if any(latest[key] != first[key] for key in keys):
+            fail(f"{label} receiver first-attempt observations disagree")
+        if gh_api(endpoint + "/pending_deployments") != []:
+            fail(f"{label} receiver retains pending deployment authority")
+        if validate_failed_deploy_jobs(
+            repository, str(run_id), "oci-failed-deploy-retained-hold-v1", label,
+        ) != ("skipped", "skipped", "skipped"):
+            fail(f"{label} receiver did not stop before runtime")
+        native = failed_deploy_native_inputs(repository, str(run_id), latest["head_sha"], label)
+        if not isinstance(native, dict) or native.get("data_run_id") != str(held["id"]):
+            fail(f"{label} receiver does not bind the held handoff")
+        observations.append(({key: latest[key] for key in keys}, native))
+    if observations[0] != observations[1]:
+        fail(f"{label} receiver native evidence changed between complete collections")
+    return latest, native
+
+
 def held_handoff_authority(repository, held, subject_sha, dispatch_inputs, successor_run_id, label):
     authority = provenance_read_authority()
     current_reader_sha = _CURRENT_READER_SHA_CONTEXT.get()
@@ -7203,8 +7250,41 @@ def held_handoff_authority(repository, held, subject_sha, dispatch_inputs, succe
     def validate_historical_issued(record):
         if record["state"] != "issued" or record["inflightApproval"] is not None:
             fail(f"{label} competing owned authority is not a historical issued record")
-        if ({str(held["id"]), successor_run_id} - {""}) & {str(value) for value in record["inputs"].values()}:
-            fail(f"{label} historical issued transport binds the current handoff")
+        bound = (
+            ({str(held["id"]), successor_run_id} - {""})
+            & {str(value) for value in record["inputs"].values()}
+        )
+        if bound:
+            # An ungated dispatched receiver stays issued; it may only be history
+            # when native evidence proves it stopped before runtime.
+            if (
+                bound != {str(held["id"])} or record["operation"] != "oci-production-deploy"
+                or record["workflow"] != "oci-production-deploy.yml" or record["approvals"] != []
+                or record["inputs"].get("data_run_id") != str(held["id"])
+            ):
+                fail(f"{label} historical issued transport binds the current handoff")
+            source = record["controlSha"]
+            raw = held_source_bytes(
+                repository, source, ".github/workflows/oci-production-deploy.yml", label,
+            ).encode()
+            authority.verify_record(
+                record, policy_at(source, record["operation"]), repository, source,
+                record["workflowId"], hashlib.sha1(f"blob {len(raw)}\0".encode() + raw).hexdigest(),
+                retirement_only=True,
+            )
+            run, native = pre_runtime_held_receiver(
+                repository, record["runId"], held, f"{label} issued receiver {record['runId']}",
+            )
+            authority.validate_run_against_record(run, record)
+            if (
+                run["head_sha"] != source or run.get("html_url") != record["runUrl"]
+                or native != record["inputs"]
+            ):
+                fail(f"{label} pre-runtime receiver substituted its issued dispatch tuple")
+            if authority.load_record(directory, str(record["runId"])) != record:
+                fail(f"{label} historical issued authority changed during native qualification")
+            historical_issued[record["runId"]] = record
+            return
         source = record["controlSha"]
         raw = held_source_bytes(
             repository, source, f".github/workflows/{record['workflow']}", label,
@@ -10619,6 +10699,23 @@ def _held_handoff_history(
             fail(f"{label} native proof changed between complete collections")
         validate_descendant_scope(identity["controlSha"], subject_sha)
 
+    def validate_pre_runtime_receiver(row):
+        label = f"held-handoff receiver run {row['id']}"
+        latest, _ = pre_runtime_held_receiver(repository, row["id"], held, label)
+        for key in (
+            "id", "workflow_id", "path", "head_sha", "head_branch", "event",
+            "run_attempt", "status", "conclusion", "display_title",
+            "created_at", "updated_at",
+        ):
+            if (
+                key not in row or type(row[key]) is not type(latest[key])
+                or row[key] != latest[key]
+            ):
+                fail(f"{label} native detail differs from the complete history inventory")
+        if cutoff is not None and parse_timestamp(row["updated_at"], label) >= cutoff:
+            fail(f"{label} terminalized after the immutable successor cutoff")
+        validate_descendant_scope(row["head_sha"], subject_sha)
+
     policy = subprocess.run(
         ["git", "show", f"{subject_sha}:infra/azure/agents/copilot-cli-protected-operation-policy-stan.sh"],
         capture_output=True, text=True, check=False,
@@ -10993,6 +11090,12 @@ def _held_handoff_history(
                 ):
                     proofs.join()
                     validate_provenance_read_failure(row)
+                elif (
+                    workflow == "oci-production-deploy.yml"
+                    and row.get("status") == "completed" and row.get("conclusion") == "failure"
+                ):
+                    proofs.join()
+                    validate_pre_runtime_receiver(row)
                 else:
                     validate_cancelled_unstarted(row)
                 continue

@@ -6340,12 +6340,30 @@ receiver.update(path=".github/workflows/oci-production-deploy.yml",
 b.expired_handoff_native_inputs = lambda *args: ({"data_run_id": "12"}, receiver)
 successor = run(101, source, None, "2026-01-01T00:12:00Z", "2026-01-01T00:12:02Z")
 successor.update(status="in_progress")
+# An exact failed receiver of the held handoff that reached runtime: it re-entered
+# maintenance and wrote recovery authority, so it is never a pre-runtime receiver.
+interferer = dict(receiver, id=99, head_sha=source,
+                  created_at="2026-01-01T00:09:00Z", updated_at="2026-01-01T00:10:00Z")
+interferer_jobs = [
+    {"id": 990, "run_id": 99, "name": "deploy", "status": "completed", "conclusion": "failure",
+     "steps": [{"name": name, "status": "completed", "conclusion": conclusion} for name, conclusion in (
+         ("Release transferred lock after protected validation", "skipped"),
+         ("Release live data maintenance fence", "skipped"),
+         ("Re-enter maintenance after an incomplete deployment", "success"),
+         ("Write checksum-bound deployment recovery intent", "success"),
+         ("Finalize deployment recovery authority", "success"),
+         ("Upload deployment recovery authority", "success"))]},
+    {"id": 991, "run_id": 99, "name": "public-validate", "status": "completed",
+     "conclusion": "skipped", "steps": []},
+]
 b.gh_api = lambda endpoint: (
     {"id": 301} if endpoint.endswith("/workflows/oci-live-data-rollout.yml") else
     copy.deepcopy(successor) if endpoint.endswith("/runs/101") or endpoint.endswith("/runs/101/attempts/1")
+    else copy.deepcopy(interferer) if endpoint.endswith("/runs/99") or endpoint.endswith("/runs/99/attempts/1")
+    else [] if endpoint.endswith("/runs/99/pending_deployments")
     else (_ for _ in ()).throw(AssertionError("unexpected portable metadata endpoint"))
 )
-b.jobs_for_run = lambda *args: [{
+b.jobs_for_run = lambda *args: copy.deepcopy(interferer_jobs) if str(args[1]) == "99" else [{
     "id": 1010, "run_id": 101, "name": "rollout", "status": "in_progress",
     "started_at": "2026-01-01T00:12:00Z",
     "steps": [{"name": "Validate exact SHA phase and trusted upstream runs",
@@ -6366,9 +6384,7 @@ def pages(endpoint):
     else:
         rows = [receiver]
         if interference:
-            rows = [*rows, dict(receiver, id=99, head_sha=source,
-                               created_at="2026-01-01T00:09:00Z",
-                               updated_at="2026-01-01T00:10:00Z")]
+            rows = [*rows, copy.deepcopy(interferer)]
     return [{"total_count": len(rows), "workflow_runs": copy.deepcopy(rows)}]
 b.gh_api_pages = pages
 b.native_api_batch = lambda requests: [
@@ -6383,13 +6399,16 @@ b.collect_provenance_read_observation = collect
 b.held_handoff_history("example/repo", captured, source, "101",
                        expired_receiver_run_id="13", runtime_mode="k3s")
 assert len(collections) == 2 and all(args[1] == "100" for args in collections)
-def history_rejects():
-    with contextlib.redirect_stderr(io.StringIO()):
+def history_rejects(reason=""):
+    stderr = io.StringIO()
+    with contextlib.redirect_stderr(stderr):
         try: b.held_handoff_history("example/repo", captured, source, "101",
                                    expired_receiver_run_id="13", runtime_mode="k3s")
-        except SystemExit: return
+        except SystemExit:
+            assert reason in stderr.getvalue(), stderr.getvalue()
+            return
     raise AssertionError("unsafe portable failed-row history was admitted")
-interference = True; history_rejects(); interference = False
+interference = True; history_rejects("receiver did not stop before runtime"); interference = False
 b.collect_provenance_read_observation = lambda *args: {"retirement": {"state": "retired"}}
 history_rejects()
 late = copy.deepcopy(proof); late["run"]["updated_at"] = "2026-01-01T00:13:00Z"
