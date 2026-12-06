@@ -65,6 +65,17 @@ jobs:
       APPLICATION_REGISTRY_TAG_PREFIX: arm64
       APPLICATION_REGISTRY_TAG_SCHEMA: v1
       APPLICATION_REGISTRY_EVIDENCE_FILE: artifacts/infrastructure/application-registry-evidence.env
+      # Capacity and registry bounds checked by inventory.sh via health-check.
+      OCI_IMAGE_PREFIX: ${{ vars.OCI_IMAGE_PREFIX }}
+      OCI_K3S_IMAGE_OCID: ${{ vars.OCI_K3S_IMAGE_OCID }}
+      OCI_REGISTRY_MAX_BYTES: ${{ vars.OCI_REGISTRY_MAX_BYTES || '500000000' }}
+      OCI_BOOT_VOLUME_GB: ${{ vars.OCI_BOOT_VOLUME_GB }}
+      OCI_MONGO_VOLUME_GB: ${{ vars.OCI_MONGO_VOLUME_GB }}
+      OCI_A1_OCPUS: ${{ vars.OCI_A1_OCPUS }}
+      OCI_A1_MEMORY_GB: ${{ vars.OCI_A1_MEMORY_GB }}
+      OCI_LB_MIN_MBPS: ${{ vars.OCI_LB_MIN_MBPS }}
+      OCI_LB_MAX_MBPS: ${{ vars.OCI_LB_MAX_MBPS }}
+      OCI_EXPECTED_MONTHLY_COST: ${{ vars.OCI_EXPECTED_MONTHLY_COST }}
       OCI_CERT_EMAIL: ${{ vars.OCI_CERT_EMAIL }}
       OCI_CANONICAL_HOST: ${{ vars.OCI_CANONICAL_HOST || 'betstan.xyz' }}
       OCI_REDIRECT_HOST: ${{ vars.OCI_REDIRECT_HOST || 'www.betstan.xyz' }}
