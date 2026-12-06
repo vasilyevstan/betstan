@@ -51,7 +51,8 @@ receiver: it enables the deployment workflow when live data starts, keeps it
 active until live data completes so GitHub creates the chained deploy, watches
 that deploy, disables the workflow and continues to activation. The deploy is
 never dispatched, needs no approval and spends no local API quota. Failure
-paths disable the workflow, unless a receiver is still running.
+paths disable the workflow, unless a receiver is still running or the receiver
+lookup is unreadable or ambiguous (exit `2`, `native-deploy-unconfirmed`).
 The activation browser journey treats only an explicitly reported
 `net::ERR_ABORTED` API GET as an expected navigation cancellation; failed API
 writes and other unexpected request failures remain release blockers. A

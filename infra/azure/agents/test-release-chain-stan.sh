@@ -95,11 +95,14 @@ case "$1 $2" in
     while (($#)); do [[ "$1" == --jq ]] && filter="$2"; [[ "$1" == --event ]] && event="$2"; shift; done
     now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     if [[ "$event" == workflow_run ]]; then
+      [[ -z "${STUB_NATIVE_LIST_FAIL:-}" ]] || { echo "HTTP 403: rate limit exceeded" >&2; exit 1; }
       # GitHub creates the native receiver only while its workflow is enabled.
       runs='[{"databaseId":9,"displayTitle":"oci-deploy '"$STUB_MASTER"' data-100","headSha":"'"$STUB_MASTER"'"}'
       if [[ -z "${STUB_NO_NATIVE:-}" && -f "$STUB_STATE/enabled-oci-production-deploy.yml" &&
         ! -f "$STUB_STATE/disabled-oci-production-deploy.yml" ]]; then
         runs+=',{"databaseId":202,"displayTitle":"oci-deploy '"$STUB_MASTER"' data-101","headSha":"'"$STUB_MASTER"'"}'
+        [[ -z "${STUB_DUPLICATE_NATIVE:-}" ]] ||
+          runs+=',{"databaseId":203,"displayTitle":"oci-deploy '"$STUB_MASTER"' data-101","headSha":"'"$STUB_MASTER"'"}'
       fi
       jq -r "$filter" <<<"$runs]"
       exit 0
@@ -260,6 +263,15 @@ expect_calls "${LIVE_START}gh workflow enable oci-production-deploy.yml;gh workf
 run_case 2 "reason=native-deploy-not-created data_run_id=101" STUB_DEPLOY_REVIEWERS=0 STUB_UNGATED_RUNS=101 \
   STUB_NO_NATIVE=1 RELEASE_CHAIN_START_SECONDS=0 "$RUN" "$REQUESTS/live-data.json" --chain
 expect_calls "${LIVE_START}gh workflow enable oci-production-deploy.yml;gh workflow disable oci-production-deploy.yml;"
+
+# An unreadable or ambiguous receiver list proves nothing: exit 2 and the
+# workflow stays enabled, because a running receiver needs it active.
+run_case 2 "reason=native-deploy-unconfirmed data_run_id=101 matches=unreadable" STUB_DEPLOY_REVIEWERS=0 \
+  STUB_UNGATED_RUNS=101 STUB_NATIVE_LIST_FAIL=1 RELEASE_CHAIN_START_SECONDS=0 "$RUN" "$REQUESTS/live-data.json" --chain
+expect_calls "${LIVE_START}gh workflow enable oci-production-deploy.yml;"
+run_case 2 "reason=native-deploy-unconfirmed data_run_id=101 matches=2" STUB_DEPLOY_REVIEWERS=0 \
+  STUB_UNGATED_RUNS=101 STUB_DUPLICATE_NATIVE=1 RELEASE_CHAIN_START_SECONDS=0 "$RUN" "$REQUESTS/live-data.json" --chain
+expect_calls "${LIVE_START}gh workflow enable oci-production-deploy.yml;"
 
 # A receiver still running is never stranded: its workflow stays enabled.
 run_case 1 "warning=workflow-left-enabled workflow=oci-production-deploy.yml run_id=202" STUB_DEPLOY_REVIEWERS=0 \

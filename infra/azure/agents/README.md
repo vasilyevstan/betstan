@@ -193,7 +193,9 @@ until that run completes so GitHub creates `oci-deploy <sha> data-<run>`
 activation from the deploy run. Nothing dispatches or approves the deploy, its
 history proofs use the workflow's own token rather than the local quota, and
 every failure exit disables the workflow unless the receiver is still running.
-A missing receiver exits `2` with `reason=native-deploy-not-created`. This
+A missing receiver exits `2` with `reason=native-deploy-not-created` only when a
+final read shows none; an unreadable or ambiguous lookup exits `2` with
+`reason=native-deploy-unconfirmed` and leaves the workflow enabled. This
 applies equally to a held-handoff continuation request. A receiver that failed
 before runtime (pre-runtime proof, no pending deployment, zero artifacts,
 `data_run_id` equal to the held run) does not block that continuation, even

@@ -283,16 +283,25 @@ watch_run() {
 # Observe the native receiver GitHub created for live-data run $1, then
 # disable the deploy workflow again whatever its conclusion.
 native_deploy_stage() {
-  local data_run="$1" title run_id deadline
+  local data_run="$1" title run_id deadline matches receivers
   title="oci-deploy $control_sha data-$data_run"
+  receivers="[.[] | select(.displayTitle == \"$title\" and .headSha == \"$control_sha\")]"
   deadline=$((SECONDS + START_SECONDS))
   while :; do
     run_id="$(gh run list -R "$REPO" --workflow "$DEPLOY_WORKFLOW" --event workflow_run --limit 10 \
       --json databaseId,displayTitle,headSha \
-      --jq "[.[] | select(.displayTitle == \"$title\" and .headSha == \"$control_sha\")]
-        | if length == 1 then .[0].databaseId else empty end" 2>/dev/null || true)"
+      --jq "$receivers | if length == 1 then .[0].databaseId else empty end" 2>/dev/null || true)"
     [[ -n "$run_id" ]] && break
-    ((SECONDS < deadline)) || stop 2 "reason=native-deploy-not-created data_run_id=$data_run"
+    if ((SECONDS >= deadline)); then
+      # Only a successful read showing no receiver proves none exists. Anything
+      # else keeps the workflow enabled for a receiver that may be running.
+      matches="$(gh run list -R "$REPO" --workflow "$DEPLOY_WORKFLOW" --event workflow_run --limit 10 \
+        --json databaseId,displayTitle,headSha --jq "$receivers | length")" || matches=unreadable
+      [[ "$matches" != 0 ]] || stop 2 "reason=native-deploy-not-created data_run_id=$data_run"
+      NATIVE_RUN=unknown
+      log "next=find '$title'; disable $DEPLOY_WORKFLOW only after it completes or is proven absent; never replay"
+      stop 2 "reason=native-deploy-unconfirmed data_run_id=$data_run matches=$matches"
+    fi
     sleep "$JOB_POLL_SECONDS"
   done
   NATIVE_RUN="$run_id"
