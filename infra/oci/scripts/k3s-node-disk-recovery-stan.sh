@@ -124,25 +124,29 @@ if [[ "$ACTION" == "checkpoint-held" ]]; then
   [[ -n "$CHECKPOINT_OUTPUT_FILE" ]] ||
     fail "held checkpoint requires CHECKPOINT_OUTPUT_FILE"
 fi
-# A held prune and checkpoint run only in the current infrastructure run,
-# under the same authority as candidate preload.
+# Preload and the unreferenced-image prune also run from oci-release, against
+# the latest finalized instance. A held checkpoint stays bound to the current
+# infrastructure run, its source and its image build.
 if [[ "$ACTION" == "preload" || "$ACTION" == "checkpoint-held" ||
       "$ACTION" == "prune-held" ]]; then
-  [[ "$CONTROL_SHA" == "$SOURCE_SHA" && "$historical" == "false" &&
-     "$GITHUB_RUN_ID" == "$INFRASTRUCTURE_RUN_ID" ]] ||
+  [[ "$CONTROL_SHA" == "$SOURCE_SHA" && "$historical" == "false" ]] ||
     fail "candidate preload requires current source and control"
   [[ "$RECLAIM_CATEGORY" == "none" && "$RECLAIM_IMAGE_IDS" == "[]" &&
      -z "$DIAGNOSIS_RUN_ID" && -z "$DIAGNOSIS_FILE" &&
      -z "$CHECKPOINT_FILE" && -z "$DISK_CHECKPOINT_RUN_ID" &&
      -z "$REVALIDATION_PROFILE" ]] ||
     fail "candidate preload rejects diagnosis, reclaim, and revalidation inputs"
-  [[ "${source_sha:-}" == "$SOURCE_SHA" &&
-     "${infrastructure_run_id:-}" == "$INFRASTRUCTURE_RUN_ID" &&
+  [[ "${infrastructure_run_id:-}" == "$INFRASTRUCTURE_RUN_ID" &&
      "${infrastructure_run_attempt:-}" == "1" &&
-     "${ghcr_build_run_id:-}" == "$GHCR_BUILD_RUN_ID" &&
      "${infrastructure_finalized:-}" == "true" &&
      "${runtime_mode:-}" == "k3s" ]] ||
     fail "candidate preload infrastructure authority is incomplete or mismatched"
+  if [[ "$ACTION" == "checkpoint-held" ]]; then
+    [[ "$GITHUB_RUN_ID" == "$INFRASTRUCTURE_RUN_ID" &&
+       "${source_sha:-}" == "$SOURCE_SHA" &&
+       "${ghcr_build_run_id:-}" == "$GHCR_BUILD_RUN_ID" ]] ||
+      fail "held checkpoint requires the current infrastructure run"
+  fi
   [[ "$baseline_instance" =~ ^ocid1\.[a-z0-9.-]+$ &&
      -n "$baseline_instance_private_ip" &&
      "$baseline_instance_fingerprint" == "$(oci_fingerprint "$baseline_instance")" ]] ||

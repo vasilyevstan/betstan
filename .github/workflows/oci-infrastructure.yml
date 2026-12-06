@@ -1180,7 +1180,7 @@ jobs:
             artifacts/oci-infrastructure/inventory.json
             artifacts/oci-infrastructure/application-registry-evidence.env
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 90
 
       - name: Upload canonical release disk checkpoint
         if: >-
