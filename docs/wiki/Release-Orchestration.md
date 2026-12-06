@@ -123,6 +123,34 @@ Release consequences:
   deployment or restoration, and public wiki publication waits for accepted
   merged source.
 
+## Single-job release (stage 1)
+
+`oci-release` (`.github/workflows/oci-release.yml`) is an additive,
+manually dispatched alternative to the three-workflow production chain. It
+takes one input, `approved_sha`, which must equal the current `master` head,
+and runs one job in the `oci-production` environment under the non-cancelling
+`oci-control-plane` concurrency group.
+
+The job reuses the existing scripts in order: confirm the successful
+`oci-infrastructure` finalize run and its attempt-1 `oci-production-build`
+run for that SHA (two API reads, no cross-run provenance validator), verify
+the image digests and disk checkpoint, revalidate disk capacity, acquire the
+shared Mongo operation lock for the whole job, record the running digest set,
+enter maintenance, apply backfills and the slip index, deploy the digests,
+run the dark validation loop, release the fence, check dark readiness,
+activate live betting, check activate readiness and commit activation.
+
+On failure or cancellation after the fence was entered, it disables live
+betting if activation began, keeps the fence held, redeploys the recorded
+previous digests if the deploy step started, and verifies the held state. The
+lock is always released at the end; the fence stays held for operator review.
+It never toggles workflow enablement, calls the upstream-run binding validator
+or uses the Copilot CLI authority layer.
+
+The legacy `oci-live-data-rollout` → `oci-production-deploy` →
+`oci-live-betting-activate` chain remains the documented release path until
+stage 3 retires it. Use one path per release, never both.
+
 ## Branch flow
 
 1. Create a focused feature, fix, operations, or documentation branch.
