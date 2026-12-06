@@ -6832,6 +6832,22 @@ def validate_held_handoff_native(
             "Download explicitly selected recovery baseline authority",
             "Bind historical recovery source through its exact artifact",
         })
+    # Later sources add a reconcile-risk-accounting-only step that this
+    # apply-slip-index producer must have skipped.
+    accounting = "Verify legacy accounting originals before maintenance"
+    if accounting in names:
+        lines = workflow.splitlines()
+        index = lines.index(f"      - name: {accounting}") + 1
+        conditions = []
+        while index < len(lines) and not re.match(r"( {0,5}\S|      - )", lines[index]):
+            conditions += re.findall(r"^        if: (.*)$", lines[index])
+            index += 1
+        if conditions not in (
+            ["inputs.phase == 'reconcile-risk-accounting'"],
+            ["inputs.phase != 'incident-restore' && inputs.phase == 'reconcile-risk-accounting'"],
+        ):
+            fail(f"{label} complete held producer native inventory differs")
+        skipped.add(accounting)
     skipped.update({
         "Verify OKE identity", "Reconcile expired and authorize current runner IPv4",
         "Configure kubectl from exact cluster OCID", "Revoke exact runner rule",
