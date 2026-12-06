@@ -871,6 +871,36 @@ for malformed_wire in (
         else:
             raise AssertionError("malformed rate-limit tuple was accepted")
 
+proof_path = "repos/example/repo/actions/workflows/test.yml"
+def scripted_proof(outcomes):
+    calls, sleeps = [], []
+    def run(command, **kwargs):
+        assert kwargs == dict(capture_output=True, text=False, check=False)
+        calls.append(command)
+        return outcomes[len(calls) - 1]
+    result = error = None
+    with patch.object(m, "_native_run", side_effect=run), \
+            patch.object(m.time, "sleep", side_effect=sleeps.append), \
+            contextlib.redirect_stderr(io.StringIO()) as errors:
+        try:
+            result = m._proof_live_json(proof_path)
+        except BaseException as caught:
+            error = caught
+    return result, error, calls, sleeps, errors.getvalue()
+proof_502 = subprocess.CompletedProcess(["gh"], 1, b"", b"gh: HTTP 502\n")
+proof_result, proof_error, proof_calls, proof_sleeps, _ = scripted_proof(
+    [proof_502, subprocess.CompletedProcess(["gh"], 0, wire, b"")],
+)
+assert proof_error is None and proof_result[0] == {"ok": True}
+assert proof_sleeps == [1] and len(proof_calls) == 2
+proof_result, proof_error, proof_calls, proof_sleeps, proof_diagnostic = scripted_proof([proof_502] * 3)
+assert isinstance(proof_error, SystemExit) and proof_sleeps == [1, 2] and len(proof_calls) == 3
+assert f"unable to read quota-managed response for {proof_path} (HTTP 502)" in proof_diagnostic
+proof_result, proof_error, proof_calls, proof_sleeps, proof_diagnostic = scripted_proof(
+    [subprocess.CompletedProcess(["gh"], 1, b"", b"gh: Not Found (HTTP 404)\n")],
+)
+assert isinstance(proof_error, SystemExit) and proof_sleeps == [] and len(proof_calls) == 1
+assert f"unable to read quota-managed response for {proof_path} (HTTP 404)" in proof_diagnostic
 def live(path):
     calls.append(path)
     remaining[0] -= 1
@@ -3374,11 +3404,17 @@ result, error, calls, sleeps, diagnostic = scripted_single("single/limited", [
 assert error is None and result == {"ok": 1} and sleeps == [5, 5]
 assert calls == [["gh", "api", "single/limited"]] * 3
 result, error, calls, sleeps, diagnostic = scripted_single(
-    "single/transient-502", [text_outcome(1, stderr="gh: HTTP 502\n")], True,
+    "single/transient-502", [text_outcome(1, stderr="gh: HTTP 502\n")] * 3, True,
 )
-assert result is None and isinstance(error, SystemExit) and sleeps == []
-assert calls == [["gh", "api", "single/transient-502", "--paginate", "--slurp"]]
+assert result is None and isinstance(error, SystemExit) and sleeps == [1, 2]
+assert calls == [["gh", "api", "single/transient-502", "--paginate", "--slurp"]] * 3
 assert "unable to read all pages of single/transient-502 (HTTP 502)" in diagnostic
+result, error, calls, sleeps, diagnostic = scripted_single("single/recovers-502", [
+    text_outcome(1, stderr="gh: Server Error (HTTP 502)\n"),
+    text_outcome(0, json.dumps([{"ok": 1}])),
+], True)
+assert error is None and result == [{"ok": 1}] and sleeps == [1] and len(calls) == 2
+assert "transient GitHub API failure reading single/recovers-502" in diagnostic
 for stderr in ("gh: HTTP 403\n", "gh: HTTP 429\n", "gh: Not Found (HTTP 404)\n"):
     result, error, calls, sleeps, diagnostic = scripted_single(
         "single/hard", [text_outcome(1, stderr=stderr)],
@@ -3519,16 +3555,12 @@ with patch.dict(os.environ, environment):
     with m.NativeReadCommand(1) as native, \
             patch.object(m.time, "sleep") as sleep, \
             contextlib.redirect_stderr(io.StringIO()) as errors:
-        try:
-            m.gh_api(path)
-        except SystemExit:
-            pass
-        else:
-            raise AssertionError("singleton native read retried a transient failure")
-        assert native.active == 0 and not sleep.called
-        assert f"unable to read {path}" in errors.getvalue()
+        assert m.gh_api(path)["endpoint"] == path
+        assert native.active == 0
+        assert [call.args for call in sleep.call_args_list] == [(1,)]
+        assert f"transient GitHub API failure reading {path}" in errors.getvalue()
     observed = state()
-    assert observed["calls"][path] == 1 and not observed["active"]
+    assert observed["calls"][path] == 2 and not observed["active"]
     gone(observed["pids"])
 
     for count in (0, 1, 2, 3, 4, 6):
