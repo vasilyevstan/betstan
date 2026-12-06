@@ -7743,10 +7743,9 @@ with patch.object(m, "require_fixed_run", return_value=held_metadata), \
                           {"sha": "0" * 40} if changed in endpoint else held_blob(endpoint)):
             reject(held_native)
 print("PASS fixed successful held producer, exact native slots 1..37/74/75, complete outcomes, and original root tuple")
-current_workflow = subprocess.check_output([
-    "git", "-C", sys.argv[2], "show",
-    source + ":.github/workflows/oci-live-data-rollout.yml",
-]).decode()
+current_workflow = (
+    Path(sys.argv[2]) / "infra/oci/tests/fixtures/oci-live-data-rollout-retired.yml"
+).read_text()
 current_names = re.findall(r"(?m)^      - name: (.+)$", current_workflow)
 accounting_only_steps = {
     "Install pinned runtime for private accounting transport",
