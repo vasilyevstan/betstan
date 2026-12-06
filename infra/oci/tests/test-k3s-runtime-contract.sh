@@ -811,6 +811,46 @@ grep -Fq 'sudo findmnt -n -o UUID --target "$mount_path"' "$finalizer" ||
   fail "k3s finalizer cannot validate the protected Mongo mount UUID"
 grep -Fq 'sudo findmnt -n -o FSTYPE --target "$mount_path"' "$finalizer" ||
   fail "k3s finalizer cannot validate the protected Mongo filesystem"
+held_fixture="$WORK_DIR/held-ingress-upgrade"
+mkdir -p "$held_fixture/bin"
+python3 - "$finalizer" "$held_fixture/block.sh" <<'PY'
+import sys
+source = open(sys.argv[1]).read()
+start = source.index('writers_held=false\n')
+end_marker = '  "$SCRIPT_DIR/live-data-maintenance-stan.sh" fence-writes\nfi\n'
+end = source.index(end_marker, start) + len(end_marker)
+block = source[start:end]
+assert 'helm upgrade --install ingress-nginx "$ingress_chart"' in block
+open(sys.argv[2], 'w').write('set -euo pipefail\n' + block)
+PY
+cat >"$held_fixture/live-data-maintenance-stan.sh" <<'STUB'
+#!/usr/bin/env bash
+echo "maintenance $1" >>"$CALLS"
+case "$1" in
+  verify-quiesced) [[ "$STUB_QUIESCED" == "true" ]] ;;
+  fence-writes) [[ "$STUB_FENCE_STATUS" == "0" ]] ;;
+  *) exit 9 ;;
+esac
+STUB
+printf '#!/usr/bin/env bash\necho "helm $1 $2 $3" >>"$CALLS"\n' >"$held_fixture/bin/helm"
+chmod +x "$held_fixture/live-data-maintenance-stan.sh" "$held_fixture/bin/helm"
+run_held_block() {
+  : >"$held_fixture/calls"
+  CALLS="$held_fixture/calls" STUB_QUIESCED="$1" STUB_FENCE_STATUS="$2" \
+    SCRIPT_DIR="$held_fixture" OCI_DIR="$held_fixture" ingress_chart=chart.tgz \
+    PATH="$held_fixture/bin:$PATH" bash "$held_fixture/block.sh"
+}
+run_held_block true 0 ||
+  fail "held ingress upgrade fixture failed"
+[[ "$(cat "$held_fixture/calls")" == $'maintenance verify-quiesced\nhelm upgrade --install ingress-nginx\nmaintenance fence-writes' ]] ||
+  fail "k3s finalizer does not restore a held production's write fence after the ingress upgrade"
+run_held_block false 0 ||
+  fail "healthy ingress upgrade fixture failed"
+[[ "$(cat "$held_fixture/calls")" == $'maintenance verify-quiesced\nhelm upgrade --install ingress-nginx' ]] ||
+  fail "k3s finalizer fenced a production whose writers are not held"
+if run_held_block true 1 2>/dev/null; then
+  fail "k3s finalizer ignored a failed write-fence restoration"
+fi
 
 deploy_fixture="$WORK_DIR/deploy-consumer"
 mkdir -p "$deploy_fixture/infra/oci/scripts" "$deploy_fixture/infra/azure/agents" "$deploy_fixture/bin"
