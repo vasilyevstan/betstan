@@ -2079,6 +2079,14 @@ case "$action" in
     fi
     exit "${STUB_PRELOAD_STATUS:-0}"
     ;;
+  prune-unreferenced-images)
+    jq -e '
+      type == "array" and length == 10 and
+      all(.[]; type == "string")
+    ' <<<"$selected" >/dev/null
+    echo "k3s_held_prune=COMPLETE removed=0"
+    exit "${STUB_PRUNE_STATUS:-0}"
+    ;;
   baseline-proof)
     baseline_count="$(awk '$1 == "baseline-proof" {count++} END {print count+0}' "$STUB_REMOTE_LOG")"
     if [[ "$baseline_count" == "2" && -n "${STUB_BASELINE_AFTER:-}" ]]; then
@@ -2443,6 +2451,38 @@ cmp "$candidate_cases/actual.json" "$work_dir/preload-wrapper-transport.json" ||
 if grep -Eq 'snapshot|mongo-storage|diagnos|reclaim' "$work_dir/remote.log" ||
    [[ -e "$preload_wrapper_output" || -e "$preload_wrapper_checkpoint" ]]; then
   fail "preload wrapper performed diagnosis, reclaim, snapshot, Mongo, or output work"
+fi
+
+# A fenced production cannot run the governed CRI reclaim; finalize prunes
+# unreferenced repository images with the preload authority and nothing else.
+: >"$work_dir/remote.log"
+env "${common_env[@]}" GITHUB_RUN_ID=400 CONTROL_SHA="$SOURCE_SHA" \
+  "$ORCHESTRATOR" prune-held >"$work_dir/prune-held.log" 2>&1 || {
+    cat "$work_dir/prune-held.log" >&2
+    fail "held prune wrapper rejected the current infrastructure run"
+  }
+[[ "$(cut -f1 "$work_dir/remote.log" | paste -sd, -)" == "prune-unreferenced-images" ]] ||
+  fail "held prune wrapper issued work beyond one remote prune"
+cut -f2- "$work_dir/remote.log" >"$work_dir/prune-held-transport.json"
+cmp "$candidate_cases/actual.json" "$work_dir/prune-held-transport.json" ||
+  fail "held prune wrapper did not transport the canonical candidate payload"
+grep -qx 'k3s_disk_recovery=prune-held status=COMPLETE' "$work_dir/prune-held.log" ||
+  fail "held prune wrapper did not report completion"
+: >"$work_dir/remote.log"
+if env "${common_env[@]}" GITHUB_RUN_ID=401 CONTROL_SHA="$SOURCE_SHA" \
+    "$ORCHESTRATOR" prune-held >"$work_dir/prune-held-authority.log" 2>&1 ||
+   [[ -s "$work_dir/remote.log" ]]; then
+  fail "held prune ran outside the current infrastructure run"
+fi
+if env "${common_env[@]}" GITHUB_RUN_ID=400 CONTROL_SHA="$RECLAIM_SOURCE_SHA" \
+    "$ORCHESTRATOR" prune-held >"$work_dir/prune-held-historical.log" 2>&1 ||
+   [[ -s "$work_dir/remote.log" ]]; then
+  fail "historical observation pruned images"
+fi
+if env "${common_env[@]}" GITHUB_RUN_ID=400 CONTROL_SHA="$SOURCE_SHA" \
+    STUB_PRUNE_STATUS=1 \
+    "$ORCHESTRATOR" prune-held >"$work_dir/prune-held-failed.log" 2>&1; then
+  fail "held prune wrapper swallowed a failed remote prune"
 fi
 
 # A fenced production cannot pass public reads; infrastructure finalize then
@@ -3490,6 +3530,131 @@ PATH="$public_bin" STUB_CURL_LOG="$work_dir/curl-success.log" \
     all(.[]; .status == 200)
   ' >/dev/null ||
   fail "canonical-host backend API array probes did not pass"
+
+# The fenced-finalize prune removes only unreferenced, unpinned images owned
+# exclusively by the application repository; history-only ReplicaSets do not
+# protect images, while every live reference and every candidate does.
+prune_bin="$work_dir/prune-bin"
+mkdir -p "$prune_bin"
+ln -s "$(command -v bash)" "$prune_bin/bash"
+ln -s "$(command -v base64)" "$prune_bin/base64"
+ln -s "$(command -v jq)" "$prune_bin/jq"
+ln -s "$(command -v cat)" "$prune_bin/cat"
+cat >"$prune_bin/df" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$*" == "--block-size=1 --output=size,used,target /" ]]
+count=0
+[[ ! -s "$STUB_PRUNE_DF_STATE" ]] || read -r count <"$STUB_PRUNE_DF_STATE"
+count=$((count + 1))
+printf '%s\n' "$count" >"$STUB_PRUNE_DF_STATE"
+if ((count == 1)); then used=36000000000; else used=30000000000; fi
+printf 'Size Used Mounted\n50000000000 %s /\n' "$used"
+SH
+cat >"$prune_bin/k3s" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+cri="crictl --runtime-endpoint unix:///run/k3s/containerd/containerd.sock --image-endpoint unix:///run/k3s/containerd/containerd.sock"
+case "$*" in
+  "$cri images -o json") cat "$STUB_PRUNE_FIXTURE_DIR/images.json" ;;
+  "$cri ps -a -o json") cat "$STUB_PRUNE_FIXTURE_DIR/containers.json" ;;
+  "$cri rmi sha256:"*)
+    printf '%s\n' "${@: -1}" >>"$STUB_PRUNE_RMI_LOG"
+    [[ "${@: -1}" != "${STUB_PRUNE_RMI_FAIL:-}" ]]
+    ;;
+  "kubectl get pods -A -o json") cat "$STUB_PRUNE_FIXTURE_DIR/pods.json" ;;
+  "kubectl get deployments,statefulsets,daemonsets,replicasets,jobs,cronjobs -A -o json")
+    cat "$STUB_PRUNE_FIXTURE_DIR/workloads.json"
+    ;;
+  *) exit 1 ;;
+esac
+SH
+chmod +x "$prune_bin/df" "$prune_bin/k3s"
+prune_fixture="$work_dir/prune-fixture"
+mkdir -p "$prune_fixture"
+prune_id() { printf 'sha256:%s' "$(printf "$1%.0s" {1..64})"; }
+prune_ref() { printf 'ghcr.io/vasilyevstan/betstan-images@%s' "$(prune_id "$1")"; }
+prune_candidate="$(jq -r '.[0]' "$candidate_cases/actual.json")"
+prune_failing_id="sha256:$(printf 'ab%.0s' {1..32})"
+jq -n \
+  --arg candidate "$prune_candidate" \
+  --arg orphan_id "$(prune_id a)" --arg orphan "$(prune_ref 1)" \
+  --arg deployed_id "$(prune_id b)" --arg deployed "$(prune_ref 2)" \
+  --arg history_id "$(prune_id c)" --arg history "$(prune_ref 3)" \
+  --arg active_id "$(prune_id d)" --arg active "$(prune_ref 4)" \
+  --arg pod_id "$(prune_id e)" --arg pod "$(prune_ref 5)" \
+  --arg alias_id "$(prune_id f)" --arg alias "$(prune_ref 6)" \
+  --arg pinned_id "$(prune_id 7)" --arg pinned "$(prune_ref 7)" \
+  --arg foreign_id "$(prune_id 8)" \
+  --arg mixed_id "$(prune_id 9)" --arg mixed "$(prune_ref 8)" \
+  --arg candidate_id "$(prune_id 0)" \
+  --arg failing_id "$prune_failing_id" --arg failing "$(prune_ref 9)" '
+  {images:[
+    {id:$orphan_id, repoTags:[], repoDigests:[$orphan], size:"100", pinned:false},
+    {id:$deployed_id, repoTags:[], repoDigests:[$deployed], size:"200", pinned:false},
+    {id:$history_id, repoTags:[], repoDigests:[$history], size:"300", pinned:false},
+    {id:$active_id, repoTags:[], repoDigests:[$active], size:"400", pinned:false},
+    {id:$pod_id, repoTags:[], repoDigests:[$pod], size:"500", pinned:false},
+    {id:$alias_id, repoTags:[], repoDigests:[$alias], size:"600", pinned:false},
+    {id:$pinned_id, repoTags:[], repoDigests:[$pinned], size:"700", pinned:true},
+    {id:$foreign_id, repoTags:["docker.io/rancher/mirrored-pause:3.6"],
+     repoDigests:["docker.io/rancher/mirrored-pause@sha256:\("1" * 64)"], size:"800"},
+    {id:$mixed_id, repoTags:["docker.io/library/busybox:latest"],
+     repoDigests:[$mixed], size:"900", pinned:false},
+    {id:$candidate_id, repoTags:[], repoDigests:[$candidate], size:"1000", pinned:false},
+    {id:$failing_id, repoTags:[], repoDigests:[$failing], size:"1100", pinned:false}
+  ]}
+' >"$prune_fixture/images.json"
+jq -n --arg alias "mirror.example/betstan@$(prune_id 6)" '
+  {containers:[{imageRef:$alias, image:{image:"mirror.example/betstan:old"}, state:"CONTAINER_EXITED"}]}
+' >"$prune_fixture/containers.json"
+jq -n --arg pod "docker-pullable://$(prune_ref 5)" '
+  {items:[{spec:{containers:[{image:"docker.io/library/busybox:latest"}]},
+           status:{containerStatuses:[{imageID:$pod}]}}]}
+' >"$prune_fixture/pods.json"
+jq -n --arg deployed "$(prune_ref 2)" --arg history "$(prune_ref 3)" --arg active "$(prune_ref 4)" '
+  def template($image): {template:{spec:{containers:[{image:$image}]}}};
+  def owned: {ownerReferences:[{kind:"Deployment", name:"gaming-auth-depl"}]};
+  {items:[
+    {kind:"Deployment", metadata:{namespace:"betstan-oci", name:"gaming-auth-depl"},
+     spec:({replicas:0} + template($deployed))},
+    {kind:"ReplicaSet", metadata:({namespace:"betstan-oci", name:"gaming-auth-depl-old"} + owned),
+     spec:({replicas:0} + template($history)), status:{replicas:0}},
+    {kind:"ReplicaSet", metadata:({namespace:"betstan-oci", name:"gaming-auth-depl-live"} + owned),
+     spec:({replicas:1} + template($active)), status:{replicas:1}}
+  ]}
+' >"$prune_fixture/workloads.json"
+prune_env=(
+  PATH="$prune_bin"
+  STUB_PRUNE_FIXTURE_DIR="$prune_fixture"
+  STUB_PRUNE_DF_STATE="$work_dir/prune-df-state"
+  STUB_PRUNE_RMI_LOG="$work_dir/prune-rmi.log"
+)
+: >"$work_dir/prune-df-state"
+: >"$work_dir/prune-rmi.log"
+env "${prune_env[@]}" STUB_PRUNE_RMI_FAIL="$prune_failing_id" \
+  "$REMOTE" prune-unreferenced-images "$(<"$candidate_cases/actual.json")" \
+  >"$work_dir/prune-remote.log" 2>&1 || {
+    cat "$work_dir/prune-remote.log" >&2
+    fail "held prune rejected a valid fenced runtime"
+  }
+printf '%s\n' "$(prune_id a)" "$prune_failing_id" "$(prune_id c)" >"$work_dir/prune-expected-rmi"
+cmp "$work_dir/prune-expected-rmi" "$work_dir/prune-rmi.log" ||
+  fail "held prune selected images other than the unreferenced owned set: $(paste -sd, "$work_dir/prune-rmi.log")"
+grep -qx 'k3s_held_prune=COMPLETE removed=2 kept=1 rootCapacityBytes=50000000000 rootUsedBytesBefore=36000000000 rootUsedBytesAfter=30000000000' \
+  "$work_dir/prune-remote.log" ||
+  fail "held prune did not report removals and measured root bytes: $(<"$work_dir/prune-remote.log")"
+grep -qx "k3s_held_prune_image id=$prune_failing_id sizeBytes=1100 status=KEPT" "$work_dir/prune-remote.log" ||
+  fail "held prune did not report an image removal failure"
+: >"$work_dir/prune-df-state"
+: >"$work_dir/prune-rmi.log"
+if env "${prune_env[@]}" "$REMOTE" prune-unreferenced-images \
+    "$(jq -c '.[0:9]' "$candidate_cases/actual.json")" \
+    >"$work_dir/prune-invalid.log" 2>&1 ||
+   [[ -s "$work_dir/prune-rmi.log" || -s "$work_dir/prune-df-state" ]]; then
+  fail "held prune accepted an incomplete candidate payload"
+fi
+printf 'held_prune_remote=PASS\n'
 
 # Exercise the real SSH stdin bundle and snapshot, not the prebuilt-JSON runner.
 snapshot_bin="$work_dir/snapshot-bin"

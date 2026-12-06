@@ -35,8 +35,9 @@ fail() {
 }
 
 [[ "$ACTION" == "preload" || "$ACTION" == "diagnose" || "$ACTION" == "reclaim" ||
-   "$ACTION" == "revalidate" || "$ACTION" == "checkpoint-held" ]] ||
-  fail "usage: $0 {preload|diagnose|reclaim|revalidate|checkpoint-held}"
+   "$ACTION" == "revalidate" || "$ACTION" == "checkpoint-held" ||
+   "$ACTION" == "prune-held" ]] ||
+  fail "usage: $0 {preload|diagnose|reclaim|revalidate|checkpoint-held|prune-held}"
 [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || fail "SOURCE_SHA is invalid"
 [[ "$CONTROL_SHA" =~ ^[0-9a-f]{40}$ ]] || fail "CONTROL_SHA is invalid"
 historical=false
@@ -47,6 +48,8 @@ if [[ "$CONTROL_SHA" != "$SOURCE_SHA" ]]; then
     fail "historical observations cannot preload"
   elif [[ "$ACTION" == "checkpoint-held" ]]; then
     fail "historical observations cannot write a held checkpoint"
+  elif [[ "$ACTION" == "prune-held" ]]; then
+    fail "historical observations cannot prune images"
   elif [[ "$ACTION" != "revalidate" ]]; then
     fail "historical observations cannot reclaim"
   fi
@@ -84,7 +87,8 @@ mkdir -p "$WORK_DIR"
 if [[ "$ACTION" == "diagnose" || "$ACTION" == "reclaim" ]]; then
   mkdir -p "$(dirname "$OUTPUT_FILE")"
 fi
-if [[ "$ACTION" != "preload" && -n "$CHECKPOINT_OUTPUT_FILE" ]]; then
+if [[ "$ACTION" != "preload" && "$ACTION" != "prune-held" &&
+      -n "$CHECKPOINT_OUTPUT_FILE" ]]; then
   mkdir -p "$(dirname "$CHECKPOINT_OUTPUT_FILE")"
 fi
 if [[ "$ACTION" == "reclaim" && "$RECLAIM_CATEGORY" == "system-journal" &&
@@ -120,9 +124,10 @@ if [[ "$ACTION" == "checkpoint-held" ]]; then
   [[ -n "$CHECKPOINT_OUTPUT_FILE" ]] ||
     fail "held checkpoint requires CHECKPOINT_OUTPUT_FILE"
 fi
-# A held checkpoint is produced only by the current infrastructure run, under
-# the same authority as candidate preload.
-if [[ "$ACTION" == "preload" || "$ACTION" == "checkpoint-held" ]]; then
+# A held prune and checkpoint run only in the current infrastructure run,
+# under the same authority as candidate preload.
+if [[ "$ACTION" == "preload" || "$ACTION" == "checkpoint-held" ||
+      "$ACTION" == "prune-held" ]]; then
   [[ "$CONTROL_SHA" == "$SOURCE_SHA" && "$historical" == "false" &&
      "$GITHUB_RUN_ID" == "$INFRASTRUCTURE_RUN_ID" ]] ||
     fail "candidate preload requires current source and control"
@@ -187,7 +192,8 @@ if [[ "$historical" == "true" ]]; then
   [[ "$instance_ocid" == "$baseline_instance" ]] ||
     fail "access session differs from the historical instance"
 fi
-if [[ "$ACTION" == "preload" || "$ACTION" == "checkpoint-held" ]]; then
+if [[ "$ACTION" == "preload" || "$ACTION" == "checkpoint-held" ||
+      "$ACTION" == "prune-held" ]]; then
   [[ "$instance_ocid" == "$baseline_instance" &&
      "$instance_private_ip" == "$baseline_instance_private_ip" ]] ||
     fail "candidate preload access session differs from the finalized instance"
@@ -233,7 +239,7 @@ run_remote() {
     "sudo K3S_DISK_SELECTED_IMAGE_IDS_B64=$encoded K3S_DISK_CANONICAL_HOST_B64=$encoded_host K3S_DISK_NODE_NAME_B64=$encoded_node$device_assignment bash -s -- $remote_action"
 }
 
-preload_candidate_images() {
+canonical_candidate_refs() {
   local candidate_refs="$1"
   local normalized_candidate_refs=""
   normalized_candidate_refs="$(
@@ -249,8 +255,26 @@ preload_candidate_images() {
   [[ "$candidate_refs" == "$normalized_candidate_refs" &&
      "$candidate_refs" != *$'\n'* ]] ||
     fail "candidate image evidence parser emitted a noncanonical payload"
-  run_remote preload-candidate-images "$candidate_refs"
 }
+
+preload_candidate_images() {
+  canonical_candidate_refs "$1"
+  run_remote preload-candidate-images "$1"
+}
+
+if [[ "$ACTION" == "prune-held" ]]; then
+  [[ -x "$EVIDENCE_HELPER" ]] ||
+    fail "candidate image evidence helper is unavailable"
+  candidate_refs="$(
+    "$EVIDENCE_HELPER" candidate-image-refs \
+      --candidate-images "$CANDIDATE_IMAGES_FILE"
+  )" || fail "candidate image evidence is invalid"
+  canonical_candidate_refs "$candidate_refs"
+  run_remote prune-unreferenced-images "$candidate_refs" ||
+    fail "unreferenced repository image prune failed"
+  echo "k3s_disk_recovery=prune-held status=COMPLETE"
+  exit 0
+fi
 
 if [[ "$ACTION" == "preload" ]]; then
   [[ -x "$EVIDENCE_HELPER" ]] ||
