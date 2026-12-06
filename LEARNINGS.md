@@ -42,5 +42,4 @@ Working guide, not policy: [CONTRIBUTING.md](CONTRIBUTING.md) owns rules, [agent
 - Fenced data recovery stops every writer: use it only for data, never for an app, probe or telemetry fault.
 - Live acceptance tolerates legal transient states (resulted fixtures, retryable authority) via bounded reason-specific retries.
 - A withheld k3s checkpoint may recover via APT/journal at the same SHA; CRI reclaim needs a new SHA.
-- In-workflow validation spends the repository's shared `GITHUB_TOKEN` budget (~1,000 reads per pass); read errors must carry the HTTP status, and rate limits wait for reset instead of failing. A failed continuation that stopped in read-only admission must not block the next one.
 - Read failures mean unknown. Bind cloud credentials on every Actions step. Redirects exempt `/.well-known/acme-challenge/`; prove renewal.
