@@ -7308,6 +7308,7 @@ accounting_only_steps = {
     "Restore locked source and receiver dependencies",
     "Verify restored public accounting and event analysis",
     "Release accounting HTTP fence after verified lock release",
+    "Verify legacy accounting originals before maintenance",
 }
 current_skipped = held_skipped | accounting_only_steps | {
     "Verify reader-qualified released activation state",
@@ -7404,6 +7405,21 @@ with patch.object(m, "require_fixed_run", return_value=current_metadata), \
         assert accounting_step["conclusion"] == "skipped"
         with patch.dict(accounting_step, conclusion="success"):
             reject(held_native)
+    accounting_header = re.search(
+        r"(?m)^      - name: Verify legacy accounting originals before maintenance\n"
+        r"        id: accounting_preflight\n        if: (.*)\n", current_workflow)
+    for condition, accepted in (
+        ("inputs.phase == 'reconcile-risk-accounting'", True),
+        ("inputs.phase != 'incident-restore' && inputs.phase == 'reconcile-risk-accounting'", True),
+        ("inputs.phase != 'incident-restore'", False),
+        ("always() || inputs.phase == 'reconcile-risk-accounting'", False),
+        (None, False),
+    ):
+        header = (accounting_header[0].replace(accounting_header[1], condition) if condition
+                  else accounting_header[0].rsplit("        if:", 1)[0])
+        with patch.object(m, "current_held_source",
+                          return_value=current_workflow.replace(accounting_header[0], header)):
+            held_native() if accepted else reject(held_native)
     for deadline, generation in (
         (renewal_epoch + 1802, 12), (renewal_epoch + 1800, 11),
         (renewal_epoch + 3600, 12), (renewal_epoch + 7200, 12),
