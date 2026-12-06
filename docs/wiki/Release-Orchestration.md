@@ -848,7 +848,10 @@ Native GitHub reads in the upstream-binding validator report the HTTP status
 on failure and wait for GitHub's rate-limit reset (primary) or one minute
 (secondary) before retrying a response GitHub marks as rate limited, within a
 3,900-second budget. A bare 403/429 without a rate-limit message still fails
-closed, and single reads still never retry other failures.
+closed. Single reads (including the quota-managed held-history proof reads)
+retry a strictly classified transient failure (a single-line 500/502/503/504 or
+network timeout) up to three attempts, 1 and 2 seconds apart, like batch reads;
+every other failure still fails closed on the first attempt.
 The current-source held-producer reader expects the legacy accounting preflight
 to be skipped and fails closed unless the reviewed workflow restricts that step
 to the `reconcile-risk-accounting` phase.

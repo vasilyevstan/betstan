@@ -2033,6 +2033,29 @@ def _native_json(outcome, path, paginated=False):
 NATIVE_RATE_LIMIT_WAIT_SECONDS = 3900
 NATIVE_RATE_LIMIT_LOCK = threading.Lock()
 NATIVE_RATE_LIMIT_STARTED = [None]
+# Attempts for a strictly classified transient failure (single-line 5xx or
+# network timeout); one GitHub 502 must not fail a ~1,000-read pass.
+NATIVE_TRANSIENT_ATTEMPTS = 3
+
+
+def _native_transient(outcome):
+    if not isinstance(outcome, subprocess.CompletedProcess) or outcome.returncode == 0:
+        return False
+    stderr = outcome.stderr
+    if isinstance(stderr, str):
+        stderr = stderr.encode("utf-8", errors="replace")
+    return _classify_artifact_download_failure(outcome.returncode, stderr)[2]
+
+
+def _retry_native_transient(outcome, path, attempts):
+    if attempts >= NATIVE_TRANSIENT_ATTEMPTS or not _native_transient(outcome):
+        return False
+    print(
+        f"transient GitHub API failure reading {path}; retrying in {attempts} seconds",
+        file=sys.stderr,
+    )
+    time.sleep(attempts)
+    return True
 
 
 def _native_failure_status(outcome):
@@ -2144,7 +2167,7 @@ def native_api_batch(requests):
             _, _, retryable = _classify_artifact_download_failure(
                 outcome.returncode, outcome.stderr
             )
-            if retryable and attempts[index] < 3:
+            if retryable and attempts[index] < NATIVE_TRANSIENT_ATTEMPTS:
                 eligible_retry = True
                 next_pending.append(index)
             else:
@@ -2167,10 +2190,14 @@ def native_api_batch(requests):
 
 def _native_read(path, paginated):
     command = ["gh", "api", path] + (["--paginate", "--slurp"] if paginated else [])
+    attempts = 0
     while True:
         result = _native_run(command, capture_output=True, text=True, check=False)
         if result.returncode != 0 and _native_rate_limited(result):
             _await_native_rate_limit(path)
+            continue
+        attempts += 1
+        if _retry_native_transient(result, path, attempts):
             continue
         return _native_json(result, path, paginated)
 
@@ -2390,12 +2417,19 @@ def _proof_parse_http(path, raw):
 
 
 def _proof_live_json(path):
-    outcome = _native_run(
-        ["gh", "api", path, "--include"],
-        capture_output=True, text=False, check=False,
-    )
+    attempts = 0
+    while True:
+        outcome = _native_run(
+            ["gh", "api", path, "--include"],
+            capture_output=True, text=False, check=False,
+        )
+        attempts += 1
+        if not _retry_native_transient(outcome, path, attempts):
+            break
     if outcome.returncode != 0:
-        fail(f"unable to read quota-managed response for {path}")
+        status = _native_failure_status(outcome)
+        detail = f" (HTTP {status})" if status is not None else ""
+        fail(f"unable to read quota-managed response for {path}{detail}")
     if len(outcome.stdout) > HELD_HISTORY_PROOF_MAX_BYTES:
         fail(f"quota-managed response for {path} exceeds its byte ceiling")
     return _proof_parse_http(path, outcome.stdout)

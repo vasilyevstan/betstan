@@ -205,7 +205,8 @@ in its read-only admission step (exact step outcomes, no pending deployment,
 zero artifacts) likewise does not block a continuation at a newer `master` SHA;
 one that reached its lock, provenance or runtime still does. Validator reads
 wait for GitHub's rate-limit reset instead of failing on the first rate-limited
-response, and report the HTTP status of any read failure.
+response, retry a single-line 5xx or network timeout up to three attempts, and
+report the HTTP status of any read failure.
 Run it from a clean checkout at the request's `controlSha`, which must be the
 `master` tip:
 
