@@ -5,7 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 SCRIPT="$ROOT_DIR/infra/oci/scripts/live-data-maintenance-stan.sh"
 CAPACITY_SCRIPT="$ROOT_DIR/infra/oci/scripts/k3s-node-filesystem-capacity-stan.sh"
 LOCK_SCRIPT="$ROOT_DIR/infra/oci/scripts/shared-mongo-operation-lock-stan.sh"
-WORKFLOW="$ROOT_DIR/.github/workflows/oci-live-data-rollout.yml"
+
 WORK_PARENT="$ROOT_DIR/infra/oci/tests/.live-data-maintenance-workdirs"
 
 mkdir -p "$WORK_PARENT"
@@ -295,17 +295,6 @@ if OCI_DISK_MAX_PERCENT=71 PATH="$stub_bin:$PATH" \
       "$CAPACITY_SCRIPT" require-at-most >/dev/null 2>&1; then
   fail "capacity guard accepted a threshold waiver"
 fi
-python3 - "$WORKFLOW" <<'PY'
-import sys
-
-text = open(sys.argv[1], encoding="utf-8").read()
-guard = text.index("- name: Revalidate exact release disk checkpoint before lock mutation")
-lock = text.index("- name: Acquire database operation lock")
-maintenance = text.index("- name: Enter or re-establish live data maintenance")
-if not guard < lock < maintenance:
-    raise SystemExit("checkpoint revalidation is not before lock and maintenance mutation")
-PY
-
 run_maintenance() {
   local action="$1"
   PATH="$stub_bin:$PATH" \
@@ -703,19 +692,6 @@ for invalid_case in missing zero mismatch; do
   [[ ! -e "$state_file" ]] ||
     fail "rejected $invalid_case baseline created restoration state"
 done
-
-python3 - "$WORKFLOW" <<'PY'
-import sys
-
-text = open(sys.argv[1], encoding="utf-8").read()
-takeover = text.index("- name: Replace exact expired held lock")
-restore = text.index("- name: Restore authenticated baseline while retaining fence")
-release_lock = text.index("- name: Release incident lock before fence")
-release_fence = text.index("- name: Release fence after lock")
-readiness = text.index("- name: Capture restored readiness and public availability")
-if not takeover < restore < release_lock < release_fence < readiness:
-    raise SystemExit("incident restoration mutation and release order changed")
-PY
 
 lock_bin="$work_dir/lock-bin"
 mkdir -p "$lock_bin"

@@ -756,7 +756,7 @@ write_unmaterialized_evidence() {
   local run_id="$2"
   local mode="${3:-valid}"
   python3 - \
-    "$ROOT_DIR/.github/workflows/oci-live-data-rollout.yml" \
+    "$HELPER" \
     "$directory" \
     "$run_id" \
     "$SHA" \
@@ -765,14 +765,26 @@ write_unmaterialized_evidence() {
     "$mode" <<'PY'
 import base64
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
 import sys
 
-source_path, directory, run_id, old_sha, master_sha, repository, mode = sys.argv[1:]
+helper_path, directory, run_id, old_sha, master_sha, repository, mode = sys.argv[1:]
 directory_path = Path(directory)
-source = Path(source_path).read_bytes()
+spec = importlib.util.spec_from_file_location("authority_fixture", helper_path)
+authority = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(authority)
+retired = authority.UNMATERIALIZED_WORKFLOWS[".github/workflows/oci-live-data-rollout.yml"]
+source = "\n".join([
+    f"name: {retired['name']}", f"run-name: {retired['runName']}",
+    "concurrency:", "  group: oci-control-plane", "  cancel-in-progress: false",
+    "jobs:", f"  {retired['job']}:", "    environment:", f"      name: {retired['environment']}",
+    "    steps:", "      - run: |",
+    *(f"          {line}" for line in (*authority.CURRENT_MASTER_GUARD_LINES, *retired["mutationTokens"])),
+    "",
+]).encode("utf-8")
 if mode == "changed-blob-missing-current-tokens":
     for token in (
         b"./infra/oci/scripts/live-data-maintenance-stan.sh hold",
@@ -1836,7 +1848,7 @@ spec.loader.exec_module(a)
 master, old = "b" * 40, "a" * 40
 repository = "example/repo"
 workflow = a.PREPARED_TRANSITION_WORKFLOWS["oci-live-data-rollout.yml"]
-source = (root / workflow).read_bytes()
+source = (root / "infra/oci/tests/fixtures/oci-live-data-rollout-retired.yml").read_bytes()
 blob = hashlib.sha1(f"blob {len(source)}\0".encode() + source).hexdigest()
 policy = json.loads(subprocess.check_output([policy_script, "get", "oci-live-data-dry-run"]))
 request = {
@@ -4397,7 +4409,7 @@ def build_context(key, run_id):
         "inputs": {**policy["fixedInputs"], **info["extra_inputs"]},
     }
     normalized = a.validate_request_data(request, policy, repository, master)
-    source = (root / path).read_bytes()
+    source = (root / "infra/oci/tests/fixtures" / info["workflow"].replace(".yml", "-retired.yml")).read_bytes()
     blob = hashlib.sha1(f"blob {len(source)}\0".encode() + source).hexdigest()
     run = {
         "id": run_id, "workflow_id": info["workflow_id"], "path": path,

@@ -25,7 +25,12 @@ inventory="$(
   WORKFLOW_DIR="$ROOT_DIR/.github/workflows" "$INVENTORY"
 )"
 inventory_names="${inventory#production_workflows=}"
-policy_names="$("$POLICY" workflows | sed -E 's/\.ya?ml$//' | paste -sd, -)"
+# Retired workflows keep historical operations for past-run validation only.
+policy_names="$(
+  "$POLICY" workflows | sed -E 's/\.ya?ml$//' |
+    grep -vxE 'oci-(ghcr-cache-recovery|live-betting-activate|live-data-rollout|migrate|migration-recovery|restore-held-runtime)' |
+    paste -sd, -
+)"
 [[ "$policy_names" = "$inventory_names" ]] || {
   echo "protected-operation policy does not match production workflow inventory" >&2
   echo "policy=$policy_names" >&2
@@ -106,10 +111,24 @@ disabled_before_approval = %w[
   oci-migration-recovery.yml
   oci-production-deploy.yml
 ].sort
+retired_workflows = %w[
+  oci-ghcr-cache-recovery.yml
+  oci-live-betting-activate.yml
+  oci-live-data-rollout.yml
+  oci-migrate.yml
+  oci-migration-recovery.yml
+  oci-restore-held-runtime.yml
+]
 policies.each do |policy|
   operation = policy.fetch("operation")
   fail("#{operation} has unexpected fields") unless policy.keys.sort == expected_policy_keys
   workflow = policy.fetch("workflow")
+  if retired_workflows.include?(workflow)
+    fail("#{operation} retired workflow still exists") if File.exist?(File.join(root, ".github", "workflows", workflow))
+    expected_state = disabled_before_approval.include?(workflow) ? "disabled_manually" : "active"
+    fail("#{operation} has the wrong approval workflow state") unless policy.fetch("approvalWorkflowState") == expected_state
+    next
+  end
   path = File.join(root, ".github", "workflows", workflow)
   fail("#{operation} references a missing workflow") unless File.file?(path)
   document = YAML.safe_load(File.read(path), aliases: true)

@@ -249,11 +249,11 @@ if (args[0] === 'get' && args[1] === 'configmap') {
 
 async function main() {
   let cases = 0;
-  const workflow = path.resolve(__dirname, '../../../.github/workflows/oci-live-betting-activate.yml');
+  const workflow = path.resolve(__dirname, '../../../.github/workflows/oci-release.yml');
   const parsed = execute('ruby', ['-ryaml', '-rjson', '-e',
     'puts JSON.generate(YAML.load_file(ARGV.fetch(0)))', workflow], { encoding: 'utf8' });
   assert.equal(parsed.status, 0, parsed.stderr);
-  const steps = JSON.parse(parsed.stdout).jobs['activate-and-validate'].steps;
+  const steps = JSON.parse(parsed.stdout).jobs.release.steps;
   const cleanupIndex = steps.findIndex((step) => step.id === 'cash_back_recovery');
   assert.equal(cleanupIndex, steps.findIndex((step) => step.id === 'journey') + 1);
   const cleanup = steps[cleanupIndex];

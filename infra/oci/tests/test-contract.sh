@@ -1944,7 +1944,7 @@ grep -R -n -E '\baz\b|AKS|azure\.com|AZURE_' \
   fail "OCI health agents contain an Azure dependency"
 for script in "$OCI_DIR/scripts"/*.sh; do
   case "$(basename "$script")" in
-    migrate-from-azure.sh | migration-success-contract.sh | recover-azure-migration.sh)
+    migration-success-contract.sh)
       continue
       ;;
   esac
@@ -1952,11 +1952,6 @@ for script in "$OCI_DIR/scripts"/*.sh; do
     fail "non-migration OCI script contains an Azure dependency: $script"
 done
 for workflow in "$ROOT_DIR/.github/workflows"/oci-*.yml; do
-  case "$(basename "$workflow")" in
-    oci-migrate.yml | oci-migration-recovery.yml)
-      continue
-      ;;
-  esac
   grep -Eq 'AZURE_|azure/login|azure/aks-set-context' "$workflow" &&
     fail "Azure credential/reference exists outside OCI migration: $workflow"
 done
@@ -1964,13 +1959,8 @@ done
 build_workflow="$ROOT_DIR/.github/workflows/oci-production-build.yml"
 capacity_workflow="$ROOT_DIR/.github/workflows/oci-capacity-acquire.yml"
 infra_workflow="$ROOT_DIR/.github/workflows/oci-infrastructure.yml"
-data_workflow="$ROOT_DIR/.github/workflows/oci-live-data-rollout.yml"
 deploy_workflow="$ROOT_DIR/.github/workflows/oci-production-deploy.yml"
-migrate_workflow="$ROOT_DIR/.github/workflows/oci-migrate.yml"
-activation_workflow="$ROOT_DIR/.github/workflows/oci-live-betting-activate.yml"
 disable_workflow="$ROOT_DIR/.github/workflows/oci-live-betting-disable.yml"
-recovery_workflow="$ROOT_DIR/.github/workflows/oci-migration-recovery.yml"
-ghcr_recovery_workflow="$ROOT_DIR/.github/workflows/oci-ghcr-cache-recovery.yml"
 validate_workflow="$ROOT_DIR/.github/workflows/oci-validate.yml"
 grep -Fq 'OCI_IMAGE_PREFIX: ${{ vars.OCI_IMAGE_PREFIX }}' "$deploy_workflow" ||
   fail "OCI deployment validation omits the image-prefix inventory contract"
@@ -1979,7 +1969,6 @@ deployment_safety_agent="$ROOT_DIR/.github/agents/betstan-deployment-safety.agen
 common_readme="$ROOT_DIR/common/README.md"
 run_exclusivity_script="$ROOT_DIR/infra/azure/agents/production-run-exclusivity-stan.sh"
 authority_helper="$ROOT_DIR/infra/azure/agents/copilot_cli_authority_stan.py"
-pr_merge_safety="$ROOT_DIR/infra/azure/agents/pr-merge-safety-stan.sh"
 cli_dispatcher="$ROOT_DIR/infra/azure/agents/copilot-cli-dispatch-stan.sh"
 run_approver="$ROOT_DIR/infra/azure/agents/copilot-cli-run-approval-stan.sh"
 pr_context_labels="$ROOT_DIR/infra/azure/agents/pr-context-labels-stan.sh"
@@ -2053,11 +2042,6 @@ grep -Fq 'LIVE_DATA_HISTORICAL_PROFILE_TOKENS' "$authority_helper" ||
 if grep -Fq 'LIVE_DATA_HISTORICAL_PROFILE_OMISSIONS' "$authority_helper"; then
   fail "authority helper derives historical tokens from mutable omissions"
 fi
-grep -Fq 'PROSPECTIVE_PROMOTION_PR="$PR_NUMBER"' "$pr_merge_safety" ||
-  fail "merge safety does not pass the exact prospective promotion PR"
-grep -Fq 'EXCLUDE_RUN_ID="" PROSPECTIVE_PROMOTION_PR="$PR_NUMBER"' \
-  "$pr_merge_safety" ||
-  fail "merge safety does not clear exclusion state before prospective bootstrap"
 grep -Fq 'EXCLUDE_RUN_ID="" PROSPECTIVE_PROMOTION_PR=""' \
   "$cli_dispatcher" ||
   fail "normal dispatcher can inherit exclusion or prospective context"
@@ -2128,127 +2112,39 @@ grep -Fq 'push-by-digest=true' "$OCI_DIR/scripts/build-images.sh"
 grep -Fq 'group: oci-build-${{ github.event.workflow_run.head_sha }}' "$build_workflow"
 ! grep -Eq 'OCI_CLI_|OCI_CI_PRIVATE_KEY_PEM' "$build_workflow" ||
   fail "OCI build workflow receives an API signing key"
-for workflow in "$deploy_workflow" "$migrate_workflow"; do
-  grep -Fq \
-    'APPLICATION_REGISTRY_EVIDENCE_FILE: artifacts/infrastructure/application-registry-evidence.env' \
-    "$workflow" ||
-    fail "GHCR health validation lacks finalized public-package evidence: $workflow"
-done
+workflow="$deploy_workflow"
+grep -Fq \
+  'APPLICATION_REGISTRY_EVIDENCE_FILE: artifacts/infrastructure/application-registry-evidence.env' \
+  "$workflow" ||
+  fail "GHCR health validation lacks finalized public-package evidence: $workflow"
 grep -Fq 'NF != 5 { exit 1 }' "$disable_workflow" ||
   fail "live disable does not accept five-column GHCR image provenance"
 grep -Fq '$5 !~ /^sha256:[0-9a-f]{64}$/ { exit 1 }' "$disable_workflow" ||
   fail "live disable does not validate the GHCR platform digest"
-for workflow in "$activation_workflow" "$disable_workflow"; do
-  grep -Fq 'OCI_COMPARTMENT_OCID: ${{ vars.OCI_COMPARTMENT_OCID }}' \
-    "$workflow" ||
-    fail "k3s live control lacks its OCI compartment: $workflow"
-  grep -Fq "steps.k3s_access.outcome == 'success'" "$workflow" ||
-    fail "live-control fail-safe mutation can run without k3s access: $workflow"
-  grep -Fq "steps.oci_cli.outcome == 'success'" "$workflow" ||
-    fail "live-control Bastion cleanup can run before OCI CLI install: $workflow"
-done
-[[ "$(grep -Fc 'node dist/scripts/SetUserRole.js' "$activation_workflow")" == "2" ]] ||
-  fail "live activation must grant and revoke through the compiled auth role command"
-grep -Fq "always() && steps.account.outcome == 'success'" "$activation_workflow" ||
-  fail "live activation account cleanup does not run after acceptance failure"
-grep -Fq 'LIVE_ACCEPTANCE_USERNAME: betstan-e2e-protected-v2' \
-  "$activation_workflow" ||
-  fail "live activation does not reuse the dedicated E2E account"
+workflow="$disable_workflow"
+grep -Fq 'OCI_COMPARTMENT_OCID: ${{ vars.OCI_COMPARTMENT_OCID }}' \
+  "$workflow" ||
+  fail "k3s live control lacks its OCI compartment: $workflow"
+grep -Fq "steps.k3s_access.outcome == 'success'" "$workflow" ||
+  fail "live-control fail-safe mutation can run without k3s access: $workflow"
+grep -Fq "steps.oci_cli.outcome == 'success'" "$workflow" ||
+  fail "live-control Bastion cleanup can run before OCI CLI install: $workflow"
+workflow="$deploy_workflow"
 [[ "$(grep -Fc \
   'LIVE_ACCEPTANCE_PASSWORD: ${{ secrets.LIVE_ACCEPTANCE_PASSWORD }}' \
-  "$activation_workflow")" == "4" ]] ||
-  fail "live activation does not scope the protected E2E credential to four steps"
-! grep -Fq 'node dist/scripts/DeleteUser.js' "$activation_workflow" ||
-  fail "live activation still deletes the reusable E2E account"
-for workflow in \
-  "$deploy_workflow" "$migrate_workflow" "$ghcr_recovery_workflow"; do
-  [[ "$(grep -Fc \
-    'LIVE_ACCEPTANCE_PASSWORD: ${{ secrets.LIVE_ACCEPTANCE_PASSWORD }}' \
-    "$workflow")" == "1" ]] ||
-    fail "OCI browser validation lacks the protected E2E credential: $workflow"
-done
+  "$workflow")" == "1" ]] ||
+  fail "OCI browser validation lacks the protected E2E credential: $workflow"
 for script in \
   "$OCI_DIR/agents/validation-loop-stan.sh" \
   "$OCI_DIR/agents/health-check-stan.sh"; do
   grep -Fq 'unset LIVE_ACCEPTANCE_PASSWORD' "$script" ||
     fail "OCI browser validation leaks the E2E credential to unrelated commands: $script"
 done
-if ! python3 - "$activation_workflow" <<'PY'
-import re
-import sys
-from pathlib import Path
-
-text = Path(sys.argv[1]).read_text()
-node_setup = text.split(
-    "- name: Install browser acceptance dependencies", 1
-)[1].split("- name: Install locked client and Chromium", 1)[0]
-if re.search(r"^\s+cache(?:-dependency-path)?:", node_setup, re.MULTILINE):
-    raise SystemExit(
-        "live activation cannot cache npm before deleting its isolated HOME"
-    )
-
-account = text.split(
-    "- name: Resolve reusable validation account", 1
-)[1].split("- name: Grant and verify reusable administrator role", 1)[0]
-if account.index('"$BASE_URL/api/auth/login"') > account.index(
-    '"$BASE_URL/api/auth/new"'
-):
-    raise SystemExit("live activation does not attempt reusable login first")
-if "openssl rand" in account:
-    raise SystemExit("live activation still generates a per-run password")
-for literal in (
-    'username="$LIVE_ACCEPTANCE_USERNAME"',
-    'password="$LIVE_ACCEPTANCE_PASSWORD"',
-    '[ -n "$password" ]',
-    '[ "${#password}" -ge 4 ]',
-    '[ "${#password}" -le 20 ]',
-    '[ "$status" = "200" ]',
-    '[ "$status" = "201" ]',
-):
-    if literal not in account:
-        raise SystemExit(
-            f"live activation account resolution is missing: {literal}"
-        )
-
-cleanup = text.split(
-    "- name: Revoke and clean reusable validation account", 1
-)[1]
-for literal in (
-    'EXPECTED_AUTH_USER_COUNT=1',
-    'ALLOWED_BET_KINDS=LIVE,PRE_MATCH',
-    'MAX_ACTIVE_SLIPS=2',
-    "./infra/oci/scripts/cleanup-live-acceptance-slips-stan.sh",
-    '.id == $user_id and .email == $username and .role == "USER"',
-):
-    if literal not in cleanup:
-        raise SystemExit(f"live activation cleanup is missing: {literal}")
-
-for endpoint, expected_status in (
-    ('"$BASE_URL/api/auth/admin/verify"', "401"),
-    ('"$BASE_URL/api/auth/login"', "200"),
-):
-    tail = cleanup.split(endpoint, 1)[1]
-    match = re.search(
-        r'\[ "\$status" = "([0-9]{3})" \] \|\| cleanup_failed=1',
-        tail,
-    )
-    if match is None or match.group(1) != expected_status:
-        raise SystemExit(
-            f"{endpoint} must be followed by status {expected_status}"
-        )
-PY
-then
-  fail "live activation reusable-account lifecycle contract failed"
-fi
-! grep -Fq 'npm run role:set' "$activation_workflow" ||
-  fail "live activation still invokes a development-only auth role command"
 grep -Fq '"src/**/*.ts"' "$OCI_DIR/build/tsconfig.production.json" ||
   fail "OCI production compilation excludes the auth role command"
 grep -Fq 'COPY --from=build --chown=node:node /app/dist ./dist' \
   "$OCI_DIR/build/Dockerfile.backend" ||
   fail "OCI runtime images do not contain compiled service commands"
-grep -Fq "steps.oci_cli.outcome == 'success'" "$data_workflow" ||
-  fail "live-data Bastion cleanup can run before OCI CLI install"
 
 grep -Fq 'schedule:' "$capacity_workflow"
 grep -Fq 'cron: "*/5 * * * *"' "$capacity_workflow"
@@ -2264,15 +2160,11 @@ grep -Fq 'OCI_CAPACITY_PRIVATE_KEY_PEM' "$capacity_workflow"
   "$capacity_workflow" ||
   fail "capacity workflow receives credentials outside its dedicated identity"
 
-for workflow in "$infra_workflow" "$data_workflow" "$deploy_workflow" "$migrate_workflow"; do
+for workflow in "$infra_workflow" "$deploy_workflow"; do
   grep -Fq 'workflow_dispatch:' "$workflow"
   grep -Fq 'github.run_attempt == 1' "$workflow"
   grep -Fq 'group: oci-control-plane' "$workflow"
 done
-[[ "$(grep -Fc \
-  'OCI_K3S_SSH_PRIVATE_KEY: ${{ secrets.OCI_K3S_SSH_PRIVATE_KEY }}' \
-  "$data_workflow")" == "2" ]] ||
-  fail "target SSH private key must be scoped to each live-data access path"
 [[ "$(grep -Fc \
   'OCI_K3S_SSH_PRIVATE_KEY: ${{ secrets.OCI_K3S_SSH_PRIVATE_KEY }}' \
   "$deploy_workflow")" == "1" ]] ||
@@ -2281,22 +2173,18 @@ done
   'OCI_K3S_SSH_PRIVATE_KEY: ${{ secrets.OCI_K3S_SSH_PRIVATE_KEY }}' \
   "$infra_workflow")" == "2" ]] ||
   fail "infrastructure SSH key must be scoped to finalization and disk-recovery access steps"
-[[ "$(grep -Fc \
-  'OCI_K3S_SSH_PRIVATE_KEY: ${{ secrets.OCI_K3S_SSH_PRIVATE_KEY }}' \
-  "$migrate_workflow")" == "2" ]] ||
-  fail "migration SSH key must be scoped to migration and finalization access steps"
 ! grep -Fq 'OCI_K3S_SSH_PRIVATE_KEY' "$capacity_workflow" ||
   fail "capacity acquisition must receive only the target SSH public key"
 grep -Fq 'OCI_K3S_RETAIN_TARGET_SSH: "true"' "$infra_workflow" ||
   fail "infrastructure finalization does not retain target SSH within its access step"
 grep -Fq 'unset OCI_K3S_SSH_PRIVATE_KEY' "$infra_workflow" ||
   fail "infrastructure finalization does not clear the target SSH secret before use"
-python3 - "$data_workflow" "$deploy_workflow" <<'PY'
+python3 - "$deploy_workflow" <<'PY'
 import re
 from pathlib import Path
 import sys
 
-for path, expected_count in zip(map(Path, sys.argv[1:]), (2, 1)):
+for path, expected_count in zip(map(Path, sys.argv[1:]), (1,)):
     workflow = path.read_text(encoding="utf-8")
     access_starts = [
         match.start()
@@ -2336,42 +2224,39 @@ for path, expected_count in zip(map(Path, sys.argv[1:]), (2, 1)):
         assert "always()" in cleanup, f"{path.name}: access cleanup must always run"
         assert "./infra/oci/scripts/configure-k3s-access.sh cleanup" in cleanup
 PY
-! grep -Fq 'OCI_K3S_RETAIN_TARGET_SSH' "$migrate_workflow" ||
-  fail "API-only migration retains target SSH key material after API forwarding"
-for workflow in "$deploy_workflow" "$migrate_workflow"; do
-  public_job_line="$(grep -n -m1 '^  public-validate:' "$workflow" | cut -d: -f1)"
-  next_job_line="$(awk -v start="$public_job_line" '
-    NR > start && /^  [A-Za-z0-9_-]+:/ {print NR; exit}
-  ' "$workflow"  )"
-  [[ -n "$next_job_line" ]] || next_job_line=$(( $(wc -l <"$workflow") + 1 ))
-  public_secrets="$(
-    sed -n "${public_job_line},$((next_job_line - 1))p" "$workflow" |
-      awk '
-        /secrets\./ &&
-        !/LIVE_ACCEPTANCE_PASSWORD:.*secrets\.LIVE_ACCEPTANCE_PASSWORD/ {
-          count += 1
-        }
-        END { print count + 0 }
-      '
-  )"
-  public_cloud_credentials="$(
-    sed -n "${public_job_line},$((next_job_line - 1))p" "$workflow" |
-      grep -Ec \
-        'OCI_CLI_|OCI_CI_PRIVATE_KEY|AZURE_CONFIG|azure/login|aks-set-context|configure-kubectl-oke' ||
-      true
-  )"
-  [[ -n "$public_job_line" && "$public_secrets" == "0" &&
-      "$public_cloud_credentials" == "0" ]] ||
-    fail "public validation receives cloud or unreviewed credentials: $(basename "$workflow")"
-  grep -Fq 'persist-credentials: false' "$workflow" ||
-    fail "public validation checkout persists a GitHub credential: $(basename "$workflow")"
-  grep -Fq 'OCI_CLUSTER_CHECKS_ALREADY_PASSED: "1"' "$workflow" ||
-    fail "public validation is not isolated from cluster checks: $(basename "$workflow")"
-  grep -Fq 'OCI_PUBLIC_CHECKS_ALREADY_PASSED: "1"' "$workflow" ||
-    fail "protected validation still executes package code: $(basename "$workflow")"
-  grep -Fq 'OCI_E2E_ALREADY_PASSED: "1"' "$workflow" ||
-    fail "protected validation still executes browser code: $(basename "$workflow")"
-done
+workflow="$deploy_workflow"
+public_job_line="$(grep -n -m1 '^  public-validate:' "$workflow" | cut -d: -f1)"
+next_job_line="$(awk -v start="$public_job_line" '
+  NR > start && /^  [A-Za-z0-9_-]+:/ {print NR; exit}
+' "$workflow"  )"
+[[ -n "$next_job_line" ]] || next_job_line=$(( $(wc -l <"$workflow") + 1 ))
+public_secrets="$(
+  sed -n "${public_job_line},$((next_job_line - 1))p" "$workflow" |
+    awk '
+      /secrets\./ &&
+      !/LIVE_ACCEPTANCE_PASSWORD:.*secrets\.LIVE_ACCEPTANCE_PASSWORD/ {
+        count += 1
+      }
+      END { print count + 0 }
+    '
+)"
+public_cloud_credentials="$(
+  sed -n "${public_job_line},$((next_job_line - 1))p" "$workflow" |
+    grep -Ec \
+      'OCI_CLI_|OCI_CI_PRIVATE_KEY|AZURE_CONFIG|azure/login|aks-set-context|configure-kubectl-oke' ||
+    true
+)"
+[[ -n "$public_job_line" && "$public_secrets" == "0" &&
+    "$public_cloud_credentials" == "0" ]] ||
+  fail "public validation receives cloud or unreviewed credentials: $(basename "$workflow")"
+grep -Fq 'persist-credentials: false' "$workflow" ||
+  fail "public validation checkout persists a GitHub credential: $(basename "$workflow")"
+grep -Fq 'OCI_CLUSTER_CHECKS_ALREADY_PASSED: "1"' "$workflow" ||
+  fail "public validation is not isolated from cluster checks: $(basename "$workflow")"
+grep -Fq 'OCI_PUBLIC_CHECKS_ALREADY_PASSED: "1"' "$workflow" ||
+  fail "protected validation still executes package code: $(basename "$workflow")"
+grep -Fq 'OCI_E2E_ALREADY_PASSED: "1"' "$workflow" ||
+  fail "protected validation still executes browser code: $(basename "$workflow")"
 deploy_public_job_line="$(
   grep -n -m1 '^  public-validate:' "$deploy_workflow" | cut -d: -f1
 )"
@@ -2381,43 +2266,6 @@ deploy_dependency_line="$(
 )"
 [[ "$deploy_dependency_line" -gt "$deploy_public_job_line" ]] ||
   fail "deployment browser validation is not in its cloud-credential-free public job"
-migration_public_job_line="$(
-  grep -n -m1 '^  public-validate:' "$migrate_workflow" | cut -d: -f1
-)"
-migration_finalize_job_line="$(
-  grep -n -m1 '^  finalize:' "$migrate_workflow" | cut -d: -f1
-)"
-migration_post_job_line="$(
-  grep -n -m1 '^  post-commit-validate:' "$migrate_workflow" | cut -d: -f1
-)"
-migration_dependency_line="$(
-  grep -n -m1 'name: Install browser validation dependencies' \
-    "$migrate_workflow" | cut -d: -f1
-)"
-[[ -n "$migration_post_job_line" &&
-    "$migration_public_job_line" -lt "$migration_finalize_job_line" &&
-    "$migration_finalize_job_line" -lt "$migration_post_job_line" &&
-    "$migration_dependency_line" -gt "$migration_post_job_line" ]] ||
-  fail "migration browser validation is not isolated after finalization"
-migration_post_secrets="$(
-  sed -n "${migration_post_job_line},\$p" "$migrate_workflow" |
-    awk '
-      /secrets\./ &&
-      !/LIVE_ACCEPTANCE_PASSWORD:.*secrets\.LIVE_ACCEPTANCE_PASSWORD/ {
-        count += 1
-      }
-      END { print count + 0 }
-    '
-)"
-migration_post_cloud_credentials="$(
-  sed -n "${migration_post_job_line},\$p" "$migrate_workflow" |
-    grep -Ec \
-      'OCI_CLI_|OCI_CI_PRIVATE_KEY|AZURE_CONFIG|azure/login|aks-set-context|configure-kubectl-oke' ||
-    true
-)"
-[[ "$migration_post_secrets" == "0" &&
-    "$migration_post_cloud_credentials" == "0" ]] ||
-  fail "post-commit browser validation receives cloud or unreviewed credentials"
 grep -Fq 'name: oci-infrastructure' "$infra_workflow"
 grep -Fq 'PROVISION OCI ZERO COST' "$infra_workflow"
 ! grep -Fq -- '- prune-registry' "$infra_workflow" ||
@@ -2460,13 +2308,6 @@ registry_evidence_line="$(
 [[ -n "$registry_checkout_line" && -n "$registry_evidence_line" &&
     "$registry_checkout_line" -lt "$registry_evidence_line" ]] ||
   fail "registry prune evidence is initialized before checkout cleanup"
-grep -Fq 'name: oci-migration' "$data_workflow"
-grep -Fq 'DRY RUN LIVE DATA EXACT SHA' "$data_workflow"
-grep -Fq 'APPLY LIVE BACKFILLS EXACT SHA' "$data_workflow"
-grep -Fq 'APPLY LIVE SLIP INDEX EXACT SHA' "$data_workflow"
-grep -Fq 'shared-mongo-operation-lock-stan.sh acquire' "$data_workflow"
-grep -Fq 'shared-mongo-operation-lock-stan.sh release' "$data_workflow"
-grep -Fq 'verify-live-betting-data-evidence-stan.sh' "$data_workflow"
 data_runner="$OCI_DIR/scripts/live-betting-data-rollout-stan.sh"
 for reschedule_failure_contract in \
     'validate_blocked_reschedule_report' \
@@ -2486,24 +2327,6 @@ for reschedule_failure_contract in \
   grep -Fq "$reschedule_failure_contract" "$data_runner" ||
     fail "live-data rollout omits reschedule failure contract: $reschedule_failure_contract"
 done
-data_evidence_gate="$(
-  sed -n \
-    '/- name: Require executed data-step evidence/,/- name: Upload exact sanitized data evidence/p' \
-    "$data_workflow"
-)"
-grep -Fq "steps.data.outcome != 'skipped'" <<<"$data_evidence_gate" &&
-  grep -Fq \
-    'test -f artifacts/oci-live-data-rollout/evidence/SHA256SUMS' \
-    <<<"$data_evidence_gate" ||
-  fail "live-data workflow does not require checksummed executed-step evidence"
-data_evidence_upload="$(
-  sed -n \
-    '/- name: Upload exact sanitized data evidence/,/- name: Upload protected rollout baselines/p' \
-    "$data_workflow"
-)"
-grep -Fq 'if: always()' <<<"$data_evidence_upload" &&
-  grep -Fq 'if-no-files-found: ignore' <<<"$data_evidence_upload" ||
-  fail "live-data workflow does not preserve available pre-data evidence"
 event_reschedule="$ROOT_DIR/event/src/scripts/rescheduleSyntheticEvent.ts"
 event_reschedule_test="$ROOT_DIR/event/src/scripts/__test__/rescheduleSyntheticEvent.test.ts"
 obsolete_cleanup="$ROOT_DIR/event/src/scripts/cleanupObsoleteSyntheticEvent.ts"
@@ -2853,94 +2676,8 @@ grep -Fq 'EXPECTED_BASELINE_RECOVERY_RUN_ID="$BASELINE_RECOVERY_RUN_ID"' \
   "$deploy_workflow"
 grep -Fq 'EXPECTED_BASELINE_RECOVERY_SOURCE_SHA="$BASELINE_RECOVERY_SOURCE_SHA"' \
   "$deploy_workflow"
-grep -Fq 'name: oci-migration' "$migrate_workflow"
-grep -Fq 'REPLACE OCI DATA FROM AZURE' "$migrate_workflow"
-grep -Fq 'replace_oci_data:' "$migrate_workflow"
-grep -Fq 'inputs.replace_oci_data == true' "$migrate_workflow"
-grep -Fq 'build_run_id:' "$migrate_workflow"
-grep -Fq 'redirect_url: ${{ steps.provenance.outputs.redirect_url }}' "$migrate_workflow"
-grep -Fq 'diagnostic_url: ${{ steps.provenance.outputs.diagnostic_url }}' "$migrate_workflow"
-grep -Fq 'OCI_REDIRECT_URL:' "$migrate_workflow"
-grep -Fq 'OCI_DIAGNOSTIC_URL:' "$migrate_workflow"
-grep -Fq '[ "$OCI_PUBLIC_URL" = "https://betstan.xyz" ]' "$migrate_workflow"
-grep -Fq '[ "$OCI_REDIRECT_URL" = "https://www.betstan.xyz" ]' "$migrate_workflow"
-grep -Fq '[[ "$OCI_DIAGNOSTIC_URL" =~ ^https://[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\.nip\.io$ ]]' \
-  "$migrate_workflow"
-grep -Fq 'name: oci-migration-success-provenance-${{ github.run_id }}-${{ github.run_attempt }}' \
-  "$migrate_workflow"
-grep -Fq 'path: artifacts/oci-migration-success/migration-summary.env' "$migrate_workflow"
-grep -Fq 'MODE=emit ./infra/oci/scripts/migration-success-contract.sh' \
-  "$migrate_workflow" ||
-  fail "OCI migration does not emit through the shared migration-success contract"
-grep -Fq 'schema=betstan.oci-migration-success.v1' "$migrate_workflow"
-grep -Fq 'terminal_phase=DEPLOYED_HEALTHY' "$migrate_workflow"
-grep -Fq 'terminal_status=DEPLOYED_HEALTHY' "$migrate_workflow"
-grep -Fq 'journal_heartbeat_epoch=' "$migrate_workflow"
-grep -Fq 'fencing_generation=' "$migrate_workflow"
-grep -Fq 'artifact_run_binding=${run_id}-${run_attempt}' "$migrate_workflow"
-grep -Fq 'destructive_boundary_crossed=true' "$migrate_workflow"
-grep -Fq 'database_count=8' "$migrate_workflow"
-grep -Fq 'logical_source_target_parity=true' "$migrate_workflow"
-grep -Fq 'oci_reopened_healthy=true' "$migrate_workflow"
-grep -Fq 'azure_writers_frozen=true' "$migrate_workflow"
-grep -Fq 'azure_cluster_stopped_deallocated=true' "$migrate_workflow"
-public_job_line="$(grep -n -m1 '^  public-validate:' "$migrate_workflow" | cut -d: -f1)"
-terminal_summary_line="$(
-  grep -n -m1 'terminal_status=DEPLOYED_HEALTHY' "$migrate_workflow" |
-    cut -d: -f1
-)"
-[[ "$terminal_summary_line" -gt "$public_job_line" ]] ||
-  fail "terminal migration success provenance is emitted before public validation"
-grep -Fq 'OCI_MIGRATION_AZURE_CREDENTIALS' "$migrate_workflow"
-grep -Fq 'OCI_MIGRATION_AGE_IDENTITY' "$migrate_workflow"
-grep -Fq 'az aks start' "$migrate_workflow"
-grep -Fq 'az aks stop' "$migrate_workflow"
-[[ "$(grep -Fc 'type == "array" and' "$migrate_workflow")" -ge 3 ]] ||
-  fail "Azure stop paths do not safely accept an empty VMSS instance set"
-! grep -Fq 'length >= 1 and' "$migrate_workflow" ||
-  fail "Azure stop paths incorrectly require a retained VMSS instance"
-[[ "$(grep -Fc 'install -m 600 -- "$KUBE_CONFIG_PATH" "$AZURE_KUBECONFIG"' \
-  "$migrate_workflow")" -eq 2 ]] ||
-  fail "Azure action kubeconfigs are not materialized at both isolated paths"
-[[ "$(grep -Fc 'exit "$cleanup_status"' "$migrate_workflow")" -eq 2 ]] ||
-  fail "unexpected kubeconfig paths can bypass credential cleanup"
-[[ "$(grep -Fc 'Stopped|Deallocated)' "$migrate_workflow")" -ge 4 ]] ||
-  fail "migration does not accept both Azure stopped-state representations"
-grep -Fq '[ "$provisioning" = "Failed" ]' "$migrate_workflow" ||
-  fail "migration cannot restart the exact failed/deallocated source"
-[[ "$(grep -Ec "steps\\.(final_)?oci_cli\\.outcome == 'success'" \
-  "$migrate_workflow")" -eq 2 ]] ||
-  fail "migration can run Bastion cleanup before an OCI CLI is installed"
-! grep -Eq 'az aks (create|update|delete)|az aks nodepool' "$migrate_workflow" ||
-  fail "migration workflow can create, resize, or delete Azure compute"
 grep -Fq 'if: always()' "$infra_workflow"
 grep -Fq 'if: always()' "$deploy_workflow"
-grep -Fq 'if: always()' "$migrate_workflow"
-
-grep -Fq 'name: oci-migration-recovery' "$recovery_workflow"
-grep -Fq 'workflows: ["oci-migrate"]' "$recovery_workflow"
-grep -Fq 'cron: "*/15 * * * *"' "$recovery_workflow"
-grep -Fq 'workflow_dispatch:' "$recovery_workflow"
-grep -Fq "vars.OCI_MIGRATION_RECOVERY_ENABLED == 'true'" "$recovery_workflow"
-grep -Fq "vars.OCI_MIGRATION_RECOVERY_ENABLED || 'false'" "$recovery_workflow"
-grep -Fq 'OCI_MIGRATION_RECOVERY_ARM_UNTIL_EPOCH' "$recovery_workflow"
-grep -Fq '86400' "$recovery_workflow"
-grep -Fq 'name: azure-migration-recovery' "$recovery_workflow"
-grep -Fq 'AZURE_MIGRATION_RECOVERY_CREDENTIALS' "$recovery_workflow"
-grep -Fq 'group: azure-migration-recovery' "$recovery_workflow"
-grep -Fq 'cancel-in-progress: true' "$recovery_workflow"
-grep -Fq 'actions: write' "$recovery_workflow"
-grep -Fq 'az aks stop' "$recovery_workflow"
-[[ "$(grep -Fc 'Stopped|Deallocated)' "$recovery_workflow")" -ge 2 ]] ||
-  fail "recovery does not accept both Azure stopped-state representations"
-grep -Fq '[ "$provisioning" = "Failed" ]' "$recovery_workflow" ||
-  fail "recovery rejects a safely deallocated failed AKS control plane"
-! grep -Eq \
-  'OCI_MIGRATION_AZURE_CREDENTIALS|OCI_CI_PRIVATE_KEY_PEM|OCI_K3S_SSH_PRIVATE_KEY|OCI_MIGRATION_AGE_IDENTITY' \
-  "$recovery_workflow" ||
-  fail "stop-only recovery receives migration or OCI credentials"
-! grep -Eq 'az aks (start|create|update|delete)|az aks nodepool' "$recovery_workflow" ||
-  fail "stop-only recovery can start, create, resize, or delete Azure compute"
 
 grep -Fq 'pull_request:' "$validate_workflow"
 ! grep -Eq 'workflow_dispatch:|workflow_run:|^[[:space:]]+push:' "$validate_workflow" ||
@@ -2948,7 +2685,7 @@ grep -Fq 'pull_request:' "$validate_workflow"
 ! grep -Eq 'secrets\.|OCI_CLI_' "$validate_workflow" ||
   fail "oci-validate must not access credentials"
 
-for workflow in "$infra_workflow" "$deploy_workflow" "$migrate_workflow"; do
+for workflow in "$infra_workflow" "$deploy_workflow"; do
   for variable in OCI_CLI_USER OCI_CLI_TENANCY OCI_CLI_FINGERPRINT OCI_CLI_KEY_CONTENT OCI_CLI_REGION; do
     grep -Fq "$variable:" "$workflow" ||
       fail "official OCI CLI mapping missing from $(basename "$workflow"): $variable"
@@ -2961,11 +2698,11 @@ done
 grep -Fq 'echo "$RUNNER_TEMP/oci-capacity-home/.local/bin" >> "$GITHUB_PATH"' \
   "$capacity_workflow" ||
   fail "capacity workflow does not expose the isolated OCI CLI installation on PATH"
-for workflow in "$infra_workflow" "$deploy_workflow" "$migrate_workflow"; do
+for workflow in "$infra_workflow" "$deploy_workflow"; do
   grep -Fq 'echo "$RUNNER_TEMP/oci-home/.local/bin" >> "$GITHUB_PATH"' "$workflow" ||
     fail "isolated OCI CLI installation is not on PATH in $(basename "$workflow")"
 done
-for workflow in "$capacity_workflow" "$infra_workflow" "$deploy_workflow" "$migrate_workflow"; do
+for workflow in "$capacity_workflow" "$infra_workflow" "$deploy_workflow"; do
   grep -Fq './infra/oci/scripts/install-cli.sh' "$workflow" ||
     fail "pinned OCI CLI installer missing from $(basename "$workflow")"
   ! grep -Fq 'oracle-actions/run-oci-cli-command' "$workflow" ||
@@ -3497,7 +3234,6 @@ if [[ "${BETSTAN_CONTRACT_ORCHESTRATED:-0}" != "1" ]]; then
   "$OCI_DIR/tests/test-image-reuse-contract.sh"
   "$OCI_DIR/tests/test-k3s-runtime-contract.sh"
   "$OCI_DIR/tests/test-registry-prune-contract.sh"
-  "$OCI_DIR/tests/test-migration-recovery-contract.sh"
   "$OCI_DIR/tests/test-mongo-upgrade.sh"
   "$OCI_DIR/agents/test-health-contract-stan.sh"
 fi
