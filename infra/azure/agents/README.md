@@ -160,7 +160,12 @@ the workflow once the exact run reaches its pending environment gate, starts a
 job (environments without required reviewers never show a gate, and the
 live-data guard fails if the workflow is still enabled 180 seconds after its
 job starts), or completes, approves eligible CLI-owned gates, and observes the run to its
-conclusion. Every other exit disables the workflow, except a dispatched run
+conclusion. The dispatcher keeps verifying its record for several minutes
+after the run starts, so the runner watches for the single new
+`workflow_dispatch` run at the control SHA while the dispatcher is still
+working and disables the workflow as soon as that run starts. After the
+dispatcher returns, that run must be the dispatched run (otherwise
+`reason=unexpected-run`). Every other exit disables the workflow, except a dispatched run
 that never materialized. Disabling that run could strand it, so the workflow
 stays enabled with a warning (no gate can be approved while it is enabled).
 A workflow whose policy `approvalWorkflowState` is `active` (for example
@@ -168,6 +173,34 @@ A workflow whose policy `approvalWorkflowState` is `active` (for example
 active; the runner dispatches and approves it without enabling or disabling it.
 With `--chain`, starting from an `apply-slip-index` live-data request without
 a recovery baseline, it derives and runs the deploy and activation requests.
+It also plans the 5,000-reads/hour REST quota: live data costs about 3,300
+reads and the deploy's history proofs about 1,800, more than one window, yet
+the deploy must be admitted within about 29 minutes of live data completing.
+Unless both fit now, live data starts 25 to 35 minutes before a quota reset.
+The deploy waits for a reset only inside `RELEASE_CHAIN_HANDOFF_WAIT_SECONDS`
+(1,200); otherwise it exits `2` with `reason=quota-reset-too-late` before its
+dispatch, and that live-data run needs a held-handoff continuation. Activation
+waits for a reset when short. The `RELEASE_CHAIN_*_READS` and
+`RELEASE_CHAIN_ALIGN_*_SECONDS` variables override the measured defaults.
+When the deploy policy's environment has no required reviewers, a dispatched
+deploy job starts seconds after creation, before its workflow can return to
+`disabled_manually`, so its in-run receiver validation fails. `--chain` then
+uses the designed native receiver instead (`deploy=native` in the log): it
+requires `oci-production-deploy.yml` to be `disabled_manually`, enables it as
+soon as the live-data run starts (`stage=native-deploy`), keeps it enabled
+until that run completes so GitHub creates `oci-deploy <sha> data-<run>`
+(event `workflow_run`), observes that run, disables the workflow and derives
+activation from the deploy run. Nothing dispatches or approves the deploy, its
+history proofs use the workflow's own token rather than the local quota, and
+every failure exit disables the workflow unless the receiver is still running.
+A missing receiver exits `2` with `reason=native-deploy-not-created` only when a
+final read shows none; an unreadable or ambiguous lookup exits `2` with
+`reason=native-deploy-unconfirmed` and leaves the workflow enabled. This
+applies equally to a held-handoff continuation request. A receiver that failed
+before runtime (pre-runtime proof, no pending deployment, zero artifacts,
+`data_run_id` equal to the held run) does not block that continuation, even
+while its ungated dispatch authority stays `issued`; a receiver that reached
+runtime still does.
 Run it from a clean checkout at the request's `controlSha`, which must be the
 `master` tip:
 

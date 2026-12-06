@@ -35,6 +35,24 @@ request from the previous run ID. This keeps the deploy inside the handoff
 lease. The runner adds no authority and stops at the first failure. It runs
 every full-release stage, including GHCR validation, whose workflow stays
 active by policy and is never enabled or disabled.
+A disabled-by-policy workflow is disabled as soon as its new run starts, while
+the dispatcher is still verifying its record. That verification can take
+several minutes, longer than the live-data guard's 180 seconds.
+Live data (about 3,300 API reads) and the deploy (about 1,800) do not fit one
+hourly 5,000-read quota, and the deploy must be admitted within about 29
+minutes of live data completing. `--chain` therefore starts live data 25 to 35
+minutes before a quota reset, so the deploy uses the fresh window. If the reset
+would come too late, it stops before the deploy, and the live-data run then
+needs a held-handoff continuation.
+When the deployment environment has no required reviewers, a dispatched
+deploy starts before its workflow can be disabled and fails its receiver
+timing check. `--chain` detects this before any stage and uses the native
+receiver: it enables the deployment workflow when live data starts, keeps it
+active until live data completes so GitHub creates the chained deploy, watches
+that deploy, disables the workflow and continues to activation. The deploy is
+never dispatched, needs no approval and spends no local API quota. Failure
+paths disable the workflow, unless a receiver is still running or the receiver
+lookup is unreadable or ambiguous (exit `2`, `native-deploy-unconfirmed`).
 The activation browser journey treats only an explicitly reported
 `net::ERR_ABORTED` API GET as an expected navigation cancellation; failed API
 writes and other unexpected request failures remain release blockers. A
@@ -802,6 +820,17 @@ review history; inside the workflow the ungated check can only confirm that no
 review and no pending gate exist. A gated environment still requires the exact
 CLI approval receipt. The dispatcher's competing-authority scan does not
 re-qualify issued authority that expired before the held producer was created.
+A failed `oci-production-deploy` receiver of the same held handoff (dispatched
+or `workflow_run`, created after the held producer) does not block its
+continuation when it provably stopped before runtime. Two equal complete native
+observations must show an exact failed first attempt with no pending deployment
+and the `oci-failed-deploy-retained-hold-v1` pre-runtime proof: admission or
+provenance failed, every later step skipped except the always-run set, and zero
+artifacts. Its native `data_run_id` must equal the held run. An ungated dispatched
+receiver's still-`issued` authority qualifies only with no approvals, binding only
+the held run, and native inputs equal to its record. The complete history scan
+accepts such a receiver only before any successor cutoff and within source
+ancestry. Any other receiver, including one that reached runtime, still blocks.
 The current-source held-producer reader expects the legacy accounting preflight
 to be skipped and fails closed unless the reviewed workflow restricts that step
 to the `reconcile-risk-accounting` phase.
