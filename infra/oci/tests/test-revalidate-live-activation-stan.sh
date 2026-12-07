@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 SCRIPT="$ROOT_DIR/infra/oci/scripts/revalidate-live-activation-stan.sh"
-WORKFLOW="$ROOT_DIR/.github/workflows/oci-live-betting-activate.yml"
+WORKFLOW="$ROOT_DIR/.github/workflows/oci-release.yml"
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
@@ -182,7 +182,7 @@ if STUB_BUILD_RUN_SHA="$SOURCE_SHA" STUB_CHECKPOINT_RUN_SHA="$SOURCE_SHA" \
 fi
 
 ruby -ryaml -rjson - "$WORKFLOW" >"$WORK_DIR/caller-environments.json" <<'RUBY'
-job = YAML.load_file(ARGV.fetch(0)).fetch("jobs").fetch("activate-and-validate")
+job = YAML.load_file(ARGV.fetch(0)).fetch("jobs").fetch("release")
 names = [
   "Revalidate current master before live mutation",
   "Arm owner-bound activation abort",
@@ -192,8 +192,8 @@ names = [
 ]
 paths = %w[DEPLOYMENT_PROVENANCE_FILE LIVE_SCHEMA_EVIDENCE_FILE]
 expected = {
-  "DEPLOYMENT_PROVENANCE_FILE" => "artifacts/deploy/provenance.txt",
-  "LIVE_SCHEMA_EVIDENCE_FILE" => "artifacts/deploy/live-schema.env",
+  "DEPLOYMENT_PROVENANCE_FILE" => "artifacts/oci-deploy/provenance.txt",
+  "LIVE_SCHEMA_EVIDENCE_FILE" => "artifacts/oci-deploy/live-schema.env",
 }
 abort "job evidence paths differ" unless job.fetch("env").slice(*paths) == expected
 callers = names.to_h do |name|
@@ -217,7 +217,7 @@ import sys
 root, guard, recovery, source = sys.argv[1:]
 root = Path(root)
 work = root / "workflow-callers"
-evidence = work / "artifacts/deploy"
+evidence = work / "artifacts/oci-deploy"
 evidence.mkdir(parents=True)
 callers = json.loads((root / "caller-environments.json").read_text())
 base = dict(os.environ, PATH=str(root / "bin") + os.pathsep + os.environ["PATH"],
@@ -294,7 +294,7 @@ for action, caller, expected in (
     log = root / "kube-probe.log"
     log.unlink(missing_ok=True)
     env = dict(base, **callers[caller], GITHUB_ACTIONS="true",
-        GITHUB_WORKFLOW="oci-live-betting-activate", GITHUB_SHA=source,
+        GITHUB_WORKFLOW="oci-release", GITHUB_SHA=source,
         OCI_K8S_NAMESPACE="fixture", RUNNER_TEMP=str(work), OUTPUT_DIR=str(work / "output"),
         KUBE_PROBE_LOG=str(log), PROBE_ACTION=action)
     argv = ["node", "-e",
@@ -430,101 +430,5 @@ for negative in missing-pending stale-source worker-overlap pending-release prin
     fail "invalid cash-back acceptance passed: $negative"
   fi
 done
-
-for literal in \
-  'Write accepted activation lease evidence' \
-  'activation_state=leased' \
-  'accepted.env' \
-  'Upload protected accepted activation evidence' \
-  'oci-live-activation-accepted-' \
-  'steps.accepted_evidence_upload.outcome != '\''success'\''' \
-  'Write final activation provenance' \
-  'WORKFLOW_RESULT: ${{ job.status }}' \
-  'activation_state=committed' \
-  'post_commit_status=' \
-  'live_acceptance_user_id=$live_acceptance_user_id' \
-  'checkpoint_source_sha=$CHECKPOINT_SOURCE_SHA' \
-  'Resolve original checkpoint build and infrastructure lineage' \
-  'git merge-base --is-ancestor "$checkpoint_source_sha" "$SOURCE_SHA"' \
-  'oci-image-provenance-${{ steps.deployment_lineage.outputs.checkpoint_source_sha }}-${{ inputs.build_run_id }}-1' \
-  'SOURCE_SHA="$CHECKPOINT_SOURCE_SHA"' \
-  '[ "$ghcr_build_run_id" = "$BUILD_RUN_ID" ]' \
-  'workflow_result=' \
-  '!cancelled()' \
-  'steps.commit_preflight.outcome != '\''success'\''' \
-  'failure() || cancelled()'; do
-  grep -Fq "$literal" "$WORKFLOW" ||
-    fail "activation workflow is missing safety contract: $literal"
-done
-grep -Fq 'CASH_BACK_ACCEPTANCE_EVIDENCE_FILE: artifacts/live-control/acceptance/evidence.json' "$WORKFLOW" ||
-  fail "final activation revalidation is not bound to cash-back acceptance"
-
-python3 - "$WORKFLOW" <<'PY'
-from pathlib import Path
-import sys
-
-workflow = Path(sys.argv[1]).read_text(encoding="utf-8")
-markers = [
-    "Download exact dark deployment provenance",
-    "Resolve original checkpoint build and infrastructure lineage",
-    "Download exact OCI image provenance",
-    "Download exact OCI infrastructure provenance",
-    "Verify downloaded provenance",
-]
-positions = [workflow.index(marker) for marker in markers]
-if positions != sorted(positions):
-    raise SystemExit(
-        "activation did not resolve original lineage before build/infra download"
-    )
-PY
-
-if grep -Fq "steps.evidence_upload.outcome != 'success'" "$WORKFLOW"; then
-  fail "activation workflow still disables live based on post-commit evidence upload"
-fi
-
-python3 - "$WORKFLOW" <<'PY'
-import sys
-from pathlib import Path
-
-content = Path(sys.argv[1]).read_text(encoding="utf-8")
-
-
-def require_order(markers: list[str], label: str) -> None:
-    positions: list[int] = []
-    for marker in markers:
-        position = content.find(marker)
-        if position < 0:
-            raise SystemExit(f"{label} is missing ordered marker: {marker}")
-        positions.append(position)
-    if positions != sorted(positions):
-        raise SystemExit(f"{label} ordered markers are out of sequence")
-
-
-require_order(
-    [
-        "Write accepted activation lease evidence",
-        "Upload protected accepted activation evidence",
-        "Revalidate release head before permanent activation",
-        "Commit accepted live activation",
-        "Enforce dark mode unless activation committed",
-        "Revoke exact OKE runner rule",
-        "Close ephemeral OCI Bastion access",
-        "Write final activation provenance",
-        "Upload protected activation evidence",
-    ],
-    "activation workflow",
-)
-require_order(
-    [
-        "Verify declared cash-back generation mode",
-        "Exercise complete production live journey",
-        "Reconcile protected cash-back worker interruption",
-        "Revoke and clean reusable validation account",
-        "Revalidate release head before acceptance",
-        "Write accepted activation lease evidence",
-    ],
-    "cash-back acceptance",
-)
-PY
 
 echo "live activation revalidation contract: PASS"

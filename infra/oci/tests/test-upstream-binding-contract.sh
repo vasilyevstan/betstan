@@ -4440,19 +4440,6 @@ assert not any(
 PY
 ok "real verifier import order stays bytecode-clean before strict reader without external suppression"
 
-if grep -Eq 'PYTHONDONTWRITEBYTECODE|python(3)?[[:space:]].*-B' \
-  "$ROOT_DIR/.github/workflows/oci-live-data-rollout.yml"; then
-  fail "live-data workflow introduced interpreter-level bytecode suppression"
-fi
-grep -Fq \
-  './infra/oci/scripts/upstream_run_binding_stan.py validate-all' \
-  "$ROOT_DIR/.github/workflows/oci-live-data-rollout.yml" ||
-  fail "live-data workflow no longer invokes the upstream reader directly"
-grep -Fq \
-  './infra/oci/scripts/verify-live-betting-data-evidence-stan.sh' \
-  "$ROOT_DIR/.github/workflows/oci-live-data-rollout.yml" ||
-  fail "live-data workflow no longer invokes the evidence verifier directly"
-ok "workflow keeps direct reader and verifier invocation without suppression"
 
 PYTHONDONTWRITEBYTECODE=1 python3 -I - "$VALIDATOR" "$AUTHORITY_HELPER" "$WORK" <<'PY'
 import contextlib, dataclasses, hashlib, importlib.util, io, os, subprocess, sys
@@ -5032,7 +5019,7 @@ for changed in (
             v5_deadline, base + 1000, "admission", v5_elapsed,
         ))
 root = Path(sys.argv[1]).parents[3]
-v5_workflow = (root / ".github/workflows/oci-live-data-rollout.yml").read_text()
+v5_workflow = (root / "infra/oci/tests/fixtures/oci-live-data-rollout-retired.yml").read_text()
 receiver_workflow = (root / ".github/workflows/oci-production-deploy.yml").read_text()
 assert m.held_handoff_source_version(v5_workflow, "fixture") == "live-betting-data-resume-v5"
 v4_workflow = m.current_reader_workflow_v5(v5_workflow, "fixture", inverse=True)
@@ -5278,12 +5265,12 @@ assert blob(workflow) == m.CURRENT_READER_WORKFLOW_BLOB == \
 assert blob(authority) == m.CURRENT_READER_AUTHORITY_BLOB
 assert blob(verifier) == m.CURRENT_READER_VERIFIER_BLOB
 assert blob(
-    (root / ".github/workflows/oci-live-data-rollout.yml").read_text()
+    (root / "infra/oci/tests/fixtures/oci-live-data-rollout-retired.yml").read_text()
 ) != m.CURRENT_READER_WORKFLOW_BLOB
 assert blob(
     (root / "infra/azure/agents/copilot_cli_authority_stan.py").read_text()
 ) != m.CURRENT_READER_AUTHORITY_BLOB
-current_workflow = (root / ".github/workflows/oci-live-data-rollout.yml").read_text()
+current_workflow = (root / "infra/oci/tests/fixtures/oci-live-data-rollout-retired.yml").read_text()
 evidence_workflow = current_workflow
 current_workflow = m.without_demotion_evidence_directory(evidence_workflow, "evidence directory")
 assert current_workflow != evidence_workflow
@@ -5565,7 +5552,7 @@ directory = work / "private-held-authority"; directory.mkdir(mode=0o700)
 repository, old, new = "example/repo", "1" * 40, "2" * 40
 policy_path = original.parents[2] / "azure/agents/copilot-cli-protected-operation-policy-stan.sh"
 policy_bytes = policy_path.read_text()
-workflow = (original.parents[3] / ".github/workflows/oci-live-data-rollout.yml").read_text()
+workflow = (original.parents[3] / "infra/oci/tests/fixtures/oci-live-data-rollout-retired.yml").read_text()
 workflow_blob = hashlib.sha1(f"blob {len(workflow.encode())}\0".encode() + workflow.encode()).hexdigest()
 policies = {operation: json.loads(subprocess.check_output(
     ["bash", str(policy_path), "get", operation], text=True))
@@ -6070,7 +6057,7 @@ for change, reason in (
 PY
 ok "a failed deploy receiver of a held handoff is history only with two equal native proofs that it stopped before runtime, uploaded nothing and binds that handoff"
 
-PYTHONDONTWRITEBYTECODE=1 python3 -I - "$VALIDATOR" "$ROOT_DIR/.github/workflows/oci-live-data-rollout.yml" <<'PY'
+PYTHONDONTWRITEBYTECODE=1 python3 -I - "$VALIDATOR" "$ROOT_DIR/infra/oci/tests/fixtures/oci-live-data-rollout-retired.yml" <<'PY'
 import contextlib, copy, importlib.util, io, re, sys
 from unittest.mock import patch
 spec = importlib.util.spec_from_file_location("pre_lock_continuation", sys.argv[1])
@@ -6239,7 +6226,7 @@ from unittest.mock import patch
 original, work = map(Path, sys.argv[1:])
 policy_path = original.parents[2] / "azure/agents/copilot-cli-protected-operation-policy-stan.sh"
 policy_bytes = policy_path.read_text()
-workflow = (original.parents[3] / ".github/workflows/oci-live-data-rollout.yml").read_text()
+workflow = (original.parents[3] / "infra/oci/tests/fixtures/oci-live-data-rollout-retired.yml").read_text()
 workflow_blob = hashlib.sha1(
     f"blob {len(workflow.encode())}\0".encode() + workflow.encode()
 ).hexdigest()
@@ -7025,7 +7012,7 @@ m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
 source, control = m.NORMAL_EXPIRED_HANDOFF_SOURCE, "b" * 40
 resume_workflow = (
-    Path(sys.argv[1]).resolve().parents[3] / ".github/workflows/oci-live-data-rollout.yml"
+    Path(sys.argv[1]).resolve().parents[3] / "infra/oci/tests/fixtures/oci-live-data-rollout-retired.yml"
 ).read_text()
 real_native_inputs = m.failed_deploy_native_inputs
 native = dict(approved_sha=source, build_run_id="21", infrastructure_run_id="22",
@@ -7322,6 +7309,19 @@ subprocess.run(["git", "init", "--quiet", "--initial-branch=history-fixture",
 (history_repository / ".git/objects/info/alternates").write_text(
     source_objects + "\n" + str(Path(sys.argv[3]) / ".git/objects") + "\n")
 os.environ.update(GIT_DIR=str(history_repository / ".git"), GIT_WORK_TREE=sys.argv[2])
+# Historical sources still carried the retired live-data workflows.
+retired_index = {**os.environ, "GIT_INDEX_FILE": str(history_repository / "retired-index")}
+subprocess.run(["git", "read-tree", source_tree], check=True, env=retired_index)
+for retired in ("oci-live-data-rollout", "oci-live-betting-activate"):
+    retired_blob = subprocess.check_output([
+        "git", "hash-object", "-w",
+        str(Path(sys.argv[2]) / f"infra/oci/tests/fixtures/{retired}-retired.yml"),
+    ], text=True).strip()
+    subprocess.run([
+        "git", "update-index", "--add", "--cacheinfo",
+        f"100644,{retired_blob},.github/workflows/{retired}.yml",
+    ], check=True, env=retired_index)
+source_tree = subprocess.check_output(["git", "write-tree"], text=True, env=retired_index).strip()
 def history_commit(message, parents=()):
     return subprocess.check_output([
         "git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
@@ -7756,10 +7756,9 @@ with patch.object(m, "require_fixed_run", return_value=held_metadata), \
                           {"sha": "0" * 40} if changed in endpoint else held_blob(endpoint)):
             reject(held_native)
 print("PASS fixed successful held producer, exact native slots 1..37/74/75, complete outcomes, and original root tuple")
-current_workflow = subprocess.check_output([
-    "git", "-C", sys.argv[2], "show",
-    source + ":.github/workflows/oci-live-data-rollout.yml",
-]).decode()
+current_workflow = (
+    Path(sys.argv[2]) / "infra/oci/tests/fixtures/oci-live-data-rollout-retired.yml"
+).read_text()
 current_names = re.findall(r"(?m)^      - name: (.+)$", current_workflow)
 accounting_only_steps = {
     "Install pinned runtime for private accounting transport",
@@ -7894,7 +7893,7 @@ with patch.object(m, "require_fixed_run", return_value=current_metadata), \
         reject(held_native)
     with patch.object(m, "failed_deploy_native_inputs", return_value=dict(values, build_run_id="99")):
         reject(held_native)
-    modern_workflow = (m.Path(sys.argv[2]) / ".github/workflows/oci-live-data-rollout.yml").read_text()
+    modern_workflow = (m.Path(sys.argv[2]) / "infra/oci/tests/fixtures/oci-live-data-rollout-retired.yml").read_text()
     assert re.findall(r"(?m)^      - name: (.+)$", current_workflow) == current_names
     v4_profile_workflow = m.current_reader_workflow_v5(
         modern_workflow, "fixture", inverse=True,
@@ -8439,7 +8438,9 @@ for offset, workflow_name in enumerate((
         endpoint + "/approvals": [],
         endpoint + "/artifacts?per_page=100": {"total_count": 0, "artifacts": []},
         f"repos/example/repo/contents/{path}?ref={old_sha}": historical_response(
-            path, (Path(sys.argv[2]) / path).read_bytes()),
+            path, (Path(sys.argv[2]) / (
+                "infra/oci/tests/fixtures/" + workflow_name.replace(".yml", "-retired.yml")
+                if workflow_name != "oci-capacity-acquire.yml" else path)).read_bytes()),
     })
     compared_commits = subprocess.check_output([
         "git", "--no-replace-objects", "rev-list", "--reverse", old_sha + ".." + source,
@@ -18637,7 +18638,7 @@ resume_policy = json.loads(subprocess.check_output([
 workflow_json = json.loads(subprocess.check_output([
     "ruby", "-ryaml", "-rjson", "-e",
     'puts JSON.generate(ARGV.map { |file| YAML.load_file(file) })',
-    str(root / ".github/workflows/oci-live-data-rollout.yml"),
+    str(root / "infra/oci/tests/fixtures/oci-live-data-rollout-retired.yml"),
     str(root / ".github/workflows/oci-production-deploy.yml"),
 ], text=True))
 producer_body = next(step["run"] for step in workflow_json[0]["jobs"]["rollout"]["steps"]
@@ -19109,8 +19110,9 @@ native_blobs = {}
 frozen_rollout_step_names = None
 for filename in sorted(native_paths):
     member = root / filename
-    raw = member.read_bytes()
-    if filename == ".github/workflows/oci-live-data-rollout.yml":
+    if filename != ".github/workflows/oci-live-data-rollout.yml":
+        raw = member.read_bytes()
+    else:
         raw = subprocess.check_output([
             "git", "-C", str(root), "cat-file", "blob",
             complete_reader.CURRENT_READER_WORKFLOW_BLOB,
