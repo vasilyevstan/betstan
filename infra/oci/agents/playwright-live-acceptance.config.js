@@ -18,8 +18,7 @@ module.exports = {
     screenshot: 'off',
   },
   outputDir,
-  reporter: [
-    ['list', { printSteps: true }],
-    ['html', { open: 'never', outputFolder: `${outputDir}-report` }],
-  ],
+  // No HTML reporter: it records typed values (the validation password) and
+  // release evidence is public. Traces, videos and screenshots stay off too.
+  reporter: [['list', { printSteps: true }]],
 };

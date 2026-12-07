@@ -118,9 +118,10 @@ committed.
 
 The journey and the public smoke print each test and step live, plus timed
 phase markers such as `[journey +412s] in-play LIVE placement`. A failure names
-its phase and, for an HTTP step, the request, status and error message. An
-HTML report is written next to the Playwright output and uploaded with the
-release evidence. The journey keeps the natural full football match (up to
+its phase and, for an HTTP step, the request, status and error message. These
+production checks write no HTML report, trace, video or screenshot: those record
+typed values such as the validation password, and release evidence is public.
+The journey keeps the natural full football match (up to
 13 minutes): it is the only end-to-end proof of every phase, rotating market
 and settlement, and match duration is a global simulator setting.
 
