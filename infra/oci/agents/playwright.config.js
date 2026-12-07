@@ -1,5 +1,7 @@
 const path = require('path');
 
+const outputDir = path.resolve(process.env.OCI_E2E_OUTPUT_DIR || 'artifacts/oci-e2e');
+
 module.exports = {
   testDir: __dirname,
   testMatch: 'oci-live-smoke.spec.js',
@@ -13,5 +15,9 @@ module.exports = {
     video: 'off',
     screenshot: 'off',
   },
-  outputDir: path.resolve(process.env.OCI_E2E_OUTPUT_DIR || 'artifacts/oci-e2e'),
+  outputDir,
+  reporter: [
+    ['list', { printSteps: true }],
+    ['html', { open: 'never', outputFolder: `${outputDir}-report` }],
+  ],
 };

@@ -19,7 +19,7 @@ const postTo = (url) => (response) => (
 
 async function submit(page, fixture, kind, button) {
   const [picked] = await Promise.all([page.waitForResponse(postTo('/api/event/odds')), button.click()]);
-  expect(picked.ok()).toBe(true);
+  expect(picked.ok(), `Tennis ${kind} pick: HTTP ${picked.status()}`).toBe(true);
   await page.locator(`#slip-tab-${kind}`).click();
   const board = page.locator(`section[aria-labelledby="slip-board-title-${kind}"]`);
   await expect(board).toContainText(fixture.name);
@@ -37,7 +37,7 @@ async function submit(page, fixture, kind, button) {
   await page.getByLabel(`Wager for ${kind === 'LIVE' ? 'LIVE' : 'PRE-MATCH'} SLIP`).fill('5');
   const [placed] = await Promise.all([page.waitForResponse(postTo('/api/slip/bet')),
     board.getByRole('button', { name: 'BET!' }).click()]);
-  expect(placed.ok()).toBe(true);
+  expect(placed.ok(), `Tennis ${kind} placement: HTTP ${placed.status()}`).toBe(true);
   return { slipId: draft._id, row };
 }
 
@@ -108,7 +108,7 @@ async function finishTennisJourney(page, journey) {
       new URL(response.url()).pathname === '/api/bet'),
     page.getByRole('button', { name: 'Refresh bets', exact: true }).click(),
   ]);
-  expect(refreshed.ok()).toBe(true);
+  expect(refreshed.ok(), `Tennis bet refresh: HTTP ${refreshed.status()}`).toBe(true);
   for (const [ticket, result] of [[live, pointResult], [pre, setResult]]) {
     const card = page.locator(`.my-bets-card[data-slip-id="${ticket.slipId}"]`);
     await card.getByRole('button', { name: /^Bet details/ }).click();

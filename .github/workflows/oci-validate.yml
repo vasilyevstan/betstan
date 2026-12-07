@@ -31,6 +31,11 @@ jobs:
         with:
           fetch-depth: 0
 
+      # Agent and documentation size budgets take under a second, so every PR
+      # (docs-only and promotions included) fails here, not 11-18 minutes into a shard.
+      - name: Check agent and documentation budgets
+        run: bash infra/oci/tests/test-agent-governance-contract.sh
+
       - name: Select OCI contract scope
         id: scope
         env:

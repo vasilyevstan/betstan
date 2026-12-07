@@ -35,8 +35,10 @@ live branch protection for the authoritative names.
 
   It selects coverage, Auth smoke and runtime checks by changed path. Title and
   body edits do not start source validation.
-- **`oci-validate`** is a read-only, PR-only aggregate. It selects scope
-  first: OCI health-only changes run the focused health and GHCR contracts;
+- **`oci-validate`** is a read-only, PR-only aggregate. Its scope job first
+  checks agent and documentation size budgets on every PR, docs-only and
+  promotions included, so a budget failure appears within a minute. It then
+  selects scope: OCI health-only changes run the focused health and GHCR contracts;
   other `infra/` or workflow changes run the offline contract suite in
   parallel shards (40-minute limit each, fail-fast); unaffected changes pass
   through an explicit no-OCI-impact sentinel. A cancelled, skipped or timed
@@ -113,6 +115,14 @@ After deployment the workloads run the expected digests; health, routing, TLS,
 APIs, SSE, queues, consumers and storage pass; and the live acceptance journey
 completes without page, console, API or log errors before activation is
 committed.
+
+The journey and the public smoke print each test and step live, plus timed
+phase markers such as `[journey +412s] in-play LIVE placement`. A failure names
+its phase and, for an HTTP step, the request, status and error message. An
+HTML report is written next to the Playwright output and uploaded with the
+release evidence. The journey keeps the natural full football match (up to
+13 minutes): it is the only end-to-end proof of every phase, rotating market
+and settlement, and match duration is a global simulator setting.
 
 ## Documentation quality
 
