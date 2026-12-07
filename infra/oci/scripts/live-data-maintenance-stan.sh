@@ -40,7 +40,15 @@ LEGACY_BASE_SERVER_SNIPPET='if ($host = "www.betstan.xyz") {
 WRITE_FENCE_DIRECTIVE='if ($request_method !~ ^(GET|HEAD|OPTIONS)$) {
   return 503;
 }'
-FENCED_SERVER_SNIPPET="${BASE_SERVER_SNIPPET}"$'\n'"${WRITE_FENCE_DIRECTIVE}"
+# While fenced, the exact /maintenance.json location tells the client to show the maintenance banner;
+# unfenced, the client image serves its static {"maintenance":false}.
+MAINTENANCE_FLAG_LOCATION='location = /maintenance.json {
+  default_type application/json;
+  add_header Cache-Control "no-store" always;
+  return 200 '"'"'{"maintenance":true}'"'"';
+}'
+PREVIOUS_FENCED_SERVER_SNIPPET="${BASE_SERVER_SNIPPET}"$'\n'"${WRITE_FENCE_DIRECTIVE}"
+FENCED_SERVER_SNIPPET="${PREVIOUS_FENCED_SERVER_SNIPPET}"$'\n'"${MAINTENANCE_FLAG_LOCATION}"
 LEGACY_FENCED_SERVER_SNIPPET="${LEGACY_BASE_SERVER_SNIPPET}"$'\n'"${WRITE_FENCE_DIRECTIVE}"
 
 writer_services=(backoffice bet event moderation resulting slip gamemaster)
@@ -92,7 +100,7 @@ fence_config_status() {
     "$BASE_SERVER_SNIPPET"|"$LEGACY_BASE_SERVER_SNIPPET")
       printf false
       ;;
-    "$FENCED_SERVER_SNIPPET"|"$LEGACY_FENCED_SERVER_SNIPPET")
+    "$FENCED_SERVER_SNIPPET"|"$PREVIOUS_FENCED_SERVER_SNIPPET"|"$LEGACY_FENCED_SERVER_SNIPPET")
       printf true
       ;;
     *)

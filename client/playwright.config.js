@@ -17,6 +17,7 @@ module.exports = defineConfig({
     timeout: 10 * 1000,
   },
   webServer: localWebServer,
+  reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : 'list',
   use: {
     baseURL,
     trace: 'on-first-retry',

@@ -5646,7 +5646,69 @@ async function main() {
       receiptSha: "d007b67d1206034b61ccb6cc7063d9ac3f00bacb",
     },
   ];
-  assert.deepEqual(publishPrPolicy.trustedWorkflowBlobAuthorizations, []);
+  const expectedLegacyRetirementAuthorizations = [
+    {
+      id: "retire-legacy-production-build-source-20261207-v1",
+      repository: "vasilyevstan/betstan",
+      headRepository: "vasilyevstan/betstan",
+      workflowPath: ".github/workflows/production-build.yml",
+      trustedBlob: "e1235e30437714325cda6b655368eefe66bc9d76",
+      authorizedBlob: "f293998b1990d1896442595924963d1aa47d6fe8",
+      pullNumber: null,
+      headRef: "chore/retire-legacy-aks-lane",
+      baseRef: "dev",
+      issuedAt: "2026-12-07T07:40:00.000Z",
+      expiresAt: "2026-12-10T07:40:00.000Z",
+      receiptSha: "d9f02296ab67b718cc601bc4d0a7c8e652327ce3",
+    },
+    {
+      id: "retire-legacy-production-build-promotion-20261207-v1",
+      repository: "vasilyevstan/betstan",
+      headRepository: "vasilyevstan/betstan",
+      workflowPath: ".github/workflows/production-build.yml",
+      trustedBlob: "e1235e30437714325cda6b655368eefe66bc9d76",
+      authorizedBlob: "f293998b1990d1896442595924963d1aa47d6fe8",
+      pullNumber: null,
+      headRef: "dev",
+      baseRef: "master",
+      issuedAt: "2026-12-07T07:40:00.000Z",
+      expiresAt: "2026-12-10T07:40:00.000Z",
+      receiptSha: "d9f02296ab67b718cc601bc4d0a7c8e652327ce3",
+    },
+  ];
+  const configuredWorkflowAuthorizationTime = "2026-12-07T07:40:01.000Z";
+  assert.deepEqual(
+    publishPrPolicy.trustedWorkflowBlobAuthorizations,
+    expectedLegacyRetirementAuthorizations,
+  );
+  for (const authorization of expectedLegacyRetirementAuthorizations) {
+    const lookup = {
+      authorizations: publishPrPolicy.trustedWorkflowBlobAuthorizations,
+      repository: authorization.repository,
+      workflowPath: authorization.workflowPath,
+      trustedBlob: authorization.trustedBlob,
+      authorizedBlob: authorization.authorizedBlob,
+      pull: {
+        number: 999,
+        state: "open",
+        headRepository: authorization.headRepository,
+        headRef: authorization.headRef,
+        baseRef: authorization.baseRef,
+      },
+      now: configuredWorkflowAuthorizationTime,
+    };
+    assert.deepEqual(
+      publishPrPolicy.findWorkflowAuthorization(lookup),
+      authorization,
+    );
+    assert.equal(
+      publishPrPolicy.findWorkflowAuthorization({
+        ...lookup,
+        pull: { ...lookup.pull, state: "closed" },
+      }),
+      null,
+    );
+  }
   for (const authorization of retiredNativeDispatchWorkflowAuthorizations) {
     const lookup = {
       authorizations: retiredNativeDispatchWorkflowAuthorizations,
@@ -5658,6 +5720,7 @@ async function main() {
     };
     assert.equal(publishPrPolicy.findWorkflowAuthorization({
       ...lookup, authorizations: publishPrPolicy.trustedWorkflowBlobAuthorizations,
+      now: configuredWorkflowAuthorizationTime,
     }), null, "adoption must retain no live production-caller authorization");
     assert.deepEqual(publishPrPolicy.findWorkflowAuthorization(lookup), authorization);
     for (const mismatch of [
@@ -5687,7 +5750,7 @@ async function main() {
           headRef: authorization.headRef,
           baseRef: authorization.baseRef,
         },
-        now: "2026-11-05T11:33:00.000Z",
+        now: configuredWorkflowAuthorizationTime,
       }),
       null,
     );
@@ -5705,7 +5768,7 @@ async function main() {
           headRef: authorization.headRef,
           baseRef: authorization.baseRef,
         },
-        now: "2026-11-05T11:33:00.000Z",
+        now: configuredWorkflowAuthorizationTime,
       }),
       null,
     );
@@ -5724,7 +5787,7 @@ async function main() {
         headRef: "ci/lean-production-build-blob",
         baseRef: "dev",
       },
-      now: "2026-11-05T11:33:00.000Z",
+      now: configuredWorkflowAuthorizationTime,
     }),
     null,
   );
@@ -5806,7 +5869,7 @@ async function main() {
           headRef: retired.headRef,
           baseRef: retired.baseRef,
         },
-        now: "2026-11-05T11:33:00.000Z",
+        now: configuredWorkflowAuthorizationTime,
       }),
       null,
     );
