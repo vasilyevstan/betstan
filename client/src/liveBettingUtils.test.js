@@ -783,4 +783,12 @@ describe('paused tennis markets', () => {
     expect(applyLiveSnapshotUpdate([{ ...window, sport: 'FOOTBALL' }], football).events[0]).toBe(football);
     expect(applyLiveSnapshotUpdate([], point).events[0]).toBe(point);
   });
+
+  it('never revives an older window after missed updates, but keeps it on an equal-sequence poll', () => {
+    const late = tennis(40, { bettingStatus: 'SUSPENDED', currentMarkets: [] });
+    expect(applyLiveSnapshotUpdate([window], late).events[0].live.currentMarkets).toEqual([]);
+    expect(mergeAuthoritativeEventList([window], [late])[0].live.currentMarkets).toEqual([]);
+    const paused = applyLiveSnapshotUpdate([window], point).events[0];
+    expect(mergeAuthoritativeEventList([paused], [point])[0].live.currentMarkets).toEqual(paused.live.currentMarkets);
+  });
 });

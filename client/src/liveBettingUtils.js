@@ -362,12 +362,19 @@ const mergeEqualSequenceTerminalHistory = (currentEvent, nextEvent) => {
  * Tennis publishes no market list while points are played between betting windows. Keep the
  * previous window's markets on screen, suspended, so the card does not empty every interval.
  * Display only: selection already requires an OPEN market and OPEN event betting.
+ * Only consecutive (or identical) sequences carry markets, so a missed update never revives an
+ * older window; after a gap the card shows the market guide until the next window opens.
  */
 const retainPausedTennisMarkets = (currentEvent, nextEvent) => {
   const live = nextEvent?.live;
   const previous = currentEvent?.live?.currentMarkets;
+  const currentSequence = getLiveSequence(currentEvent);
+  const nextSequence = getLiveSequence(nextEvent);
   if (
-    nextEvent?.sport !== 'TENNIS'
+    currentSequence === null
+    || nextSequence === null
+    || (nextSequence !== currentSequence && nextSequence !== currentSequence + 1)
+    || nextEvent?.sport !== 'TENNIS'
     || live?.phase !== 'TENNIS_PLAY'
     || live?.bettingStatus !== 'SUSPENDED'
     || (Array.isArray(live.currentMarkets) && live.currentMarkets.length > 0)
