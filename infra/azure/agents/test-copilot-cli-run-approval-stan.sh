@@ -4061,12 +4061,24 @@ PYTHONDONTWRITEBYTECODE=1 python3 - "$ROOT_DIR" "$STUB_GHOST_DIR" "$REPOSITORY" 
   "$SHA" "$STUB_GHOST_SHA" "$STUB_GHOST_ID" <<'PY'
 import base64
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import sys
 root, directory, repository, master, old, run_id = sys.argv[1:]
 path = ".github/workflows/oci-live-data-rollout.yml"
-source = (Path(root) / path).read_bytes()
+spec = importlib.util.spec_from_file_location("authority_fixture", Path(root) / "infra/azure/agents/copilot_cli_authority_stan.py")
+authority = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(authority)
+retired = authority.UNMATERIALIZED_WORKFLOWS[path]
+source = "\n".join([
+    f"name: {retired['name']}", f"run-name: {retired['runName']}",
+    "concurrency:", "  group: oci-control-plane", "  cancel-in-progress: false",
+    "jobs:", f"  {retired['job']}:", "    environment:", f"      name: {retired['environment']}",
+    "    steps:", "      - run: |",
+    *(f"          {line}" for line in (*authority.CURRENT_MASTER_GUARD_LINES, *retired["mutationTokens"])),
+    "",
+]).encode("utf-8")
 blob = hashlib.sha1(f"blob {len(source)}\0".encode() + source).hexdigest()
 run_id = int(run_id)
 evidence = {
@@ -4212,12 +4224,24 @@ PYTHONDONTWRITEBYTECODE=1 python3 - "$ROOT_DIR" "$STUB_GHOST_DIR" "$REPOSITORY" 
   "$SHA" "$STUB_GHOST_SHA" "$STUB_GHOST_ID" <<'PY'
 import base64
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import sys
 root, directory, repository, master, old, run_id = sys.argv[1:]
 path = ".github/workflows/oci-live-betting-activate.yml"
-source = (Path(root) / path).read_bytes()
+spec = importlib.util.spec_from_file_location("authority_fixture", Path(root) / "infra/azure/agents/copilot_cli_authority_stan.py")
+authority = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(authority)
+retired = authority.UNMATERIALIZED_WORKFLOWS[path]
+source = "\n".join([
+    f"name: {retired['name']}", f"run-name: {retired['runName']}",
+    "concurrency:", "  group: oci-control-plane", "  cancel-in-progress: false",
+    "jobs:", f"  {retired['job']}:", "    environment:", f"      name: {retired['environment']}",
+    "    steps:", "      - run: |",
+    *(f"          {line}" for line in (*authority.CURRENT_MASTER_GUARD_LINES, *retired["mutationTokens"])),
+    "",
+]).encode("utf-8")
 blob = hashlib.sha1(f"blob {len(source)}\0".encode() + source).hexdigest()
 run_id = int(run_id)
 evidence = {

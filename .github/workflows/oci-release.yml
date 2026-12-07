@@ -4,11 +4,14 @@ run-name: oci-release ${{ inputs.approved_sha }}
 # Single-job production release: one serialized run replaces the legacy
 # live-data -> deploy -> activate chain.
 #   Phase A (database operation lock held): verify exact master and its
-#   build, infrastructure and disk evidence; precheck; lock; snapshot the
-#   deployment baseline; fence; migrate; deploy; validate fenced; revalidate
-#   disk; release the lock; release the fence.
+#   image build, bind the latest finalized infrastructure (any ancestor
+#   source), prune unreferenced images and preload the candidates within the
+#   70% disk limit; lock; snapshot the deployment baseline; fence; migrate;
+#   deploy; validate fenced; release the lock; release the fence.
 #   Phase B (unfenced, dark): public validation, then the reviewed live
 #   activation acceptance (activate, protected journey, commit).
+# Infrastructure only needs a new oci-infrastructure finalize when the
+# infrastructure itself changes, not for every release.
 # A Phase A failure keeps production fenced with writers held and releases
 # the lock only after verify-held, so the next run fixes forward from the
 # fenced state. A Phase B failure leaves the new version deployed, unfenced
@@ -40,7 +43,6 @@ jobs:
       name: oci-production
     env:
       SOURCE_SHA: ${{ inputs.approved_sha }}
-      CHECKPOINT_SOURCE_SHA: ${{ inputs.approved_sha }}
       LOCK_TOKEN: release-${{ github.run_id }}-1
       OPERATION_ID: oci-release
       LOCK_LEASE_SECONDS: "14400"
@@ -103,8 +105,7 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "$RUNNER_TEMP/oci-home/.local/bin" >> "$GITHUB_PATH"
           mkdir -p "$RUNNER_TEMP/oci-home/.kube" artifacts/build \
-            artifacts/infrastructure artifacts/disk-checkpoint \
-            artifacts/oci-deploy artifacts/release
+            artifacts/infrastructure artifacts/oci-deploy artifacts/release
           chmod 700 "$RUNNER_TEMP/oci-home" "$RUNNER_TEMP/oci-home/.kube"
 
       - name: Checkout exact current master
@@ -126,21 +127,41 @@ jobs:
           [ "$SOURCE_SHA" = "$GITHUB_SHA" ]
           git fetch --quiet --no-tags origin master:refs/remotes/origin/master
           [ "$SOURCE_SHA" = "$(git rev-parse origin/master)" ]
-          # API read 1: the finalized infrastructure run for this exact SHA.
+          # API read 1: the successful image build for this exact SHA.
+          build_run_id="$(
+            gh api "repos/$REPOSITORY/actions/workflows/oci-production-build.yml/runs?head_sha=$SOURCE_SHA&status=success&per_page=50" |
+              jq -r '
+                [.workflow_runs[] | select(.event == "workflow_run" and
+                  .head_branch == "master" and .run_attempt == 1)]
+                | sort_by(.created_at) | last | .id // empty'
+          )"
+          [[ "$build_run_id" =~ ^[1-9][0-9]*$ ]] || {
+            echo "no successful oci-production-build run for $SOURCE_SHA" >&2
+            exit 1
+          }
+          # API read 2: the latest finalized infrastructure, at any source.
+          # A release does not need a new finalize unless infrastructure changed.
           infrastructure_run_id="$(
-            gh api "repos/$REPOSITORY/actions/workflows/oci-infrastructure.yml/runs?head_sha=$SOURCE_SHA&status=success&per_page=50" |
-              jq -r --arg title "oci-infrastructure finalize $OCI_RUNTIME_MODE $SOURCE_SHA" '
-                [.workflow_runs[] | select(.display_title == $title and
+            gh api "repos/$REPOSITORY/actions/workflows/oci-infrastructure.yml/runs?branch=master&event=workflow_dispatch&status=success&per_page=100" |
+              jq -r --arg prefix "oci-infrastructure finalize $OCI_RUNTIME_MODE " '
+                [.workflow_runs[] | select((.display_title | startswith($prefix)) and
                   .head_branch == "master" and .run_attempt == 1)]
                 | sort_by(.created_at) | last | .id // empty'
           )"
           [[ "$infrastructure_run_id" =~ ^[1-9][0-9]*$ ]] || {
-            echo "no successful oci-infrastructure finalize run for $SOURCE_SHA" >&2
+            echo "no successful oci-infrastructure finalize run on master" >&2
+            exit 1
+          }
+          # API read 3: its provenance artifact must not have expired.
+          gh api "repos/$REPOSITORY/actions/runs/$infrastructure_run_id/artifacts?per_page=100" |
+            jq -e --arg name "oci-infrastructure-provenance-$infrastructure_run_id-1" '
+              any(.artifacts[]; .name == $name and .expired == false)' >/dev/null || {
+            echo "provenance of finalize run $infrastructure_run_id expired; run oci-infrastructure finalize again" >&2
             exit 1
           }
           {
+            echo "BUILD_RUN_ID=$build_run_id"
             echo "INFRASTRUCTURE_RUN_ID=$infrastructure_run_id"
-            echo "DISK_CHECKPOINT_RUN_ID=$infrastructure_run_id"
           } >> "$GITHUB_ENV"
 
       - name: Download exact OCI infrastructure provenance
@@ -152,28 +173,6 @@ jobs:
           repository: ${{ github.repository }}
           run-id: ${{ env.INFRASTRUCTURE_RUN_ID }}
 
-      - name: Verify the bound oci-production-build run succeeded
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          build_run_id="$(
-            awk -F= '$1 == "ghcr_build_run_id" {print $2}' "$INFRA_PROVENANCE_FILE"
-          )"
-          [[ "$build_run_id" =~ ^[1-9][0-9]*$ ]]
-          # API read 2: the image build that the infrastructure run is bound to.
-          read -r path event head_sha head_branch conclusion <<<"$(
-            gh api "repos/$REPOSITORY/actions/runs/$build_run_id/attempts/1" \
-              --jq '[.path,.event,.head_sha,.head_branch,.conclusion] | @tsv'
-          )"
-          [ "$path" = ".github/workflows/oci-production-build.yml" ]
-          [ "$event" = "workflow_run" ]
-          [ "$head_sha" = "$SOURCE_SHA" ]
-          [ "$head_branch" = "master" ]
-          [ "$conclusion" = "success" ]
-          echo "BUILD_RUN_ID=$build_run_id" >> "$GITHUB_ENV"
-
       - name: Download exact OCI image provenance
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
@@ -182,15 +181,6 @@ jobs:
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
           run-id: ${{ env.BUILD_RUN_ID }}
-
-      - name: Download exact release disk checkpoint
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          name: oci-release-disk-checkpoint-${{ env.SOURCE_SHA }}-${{ env.DISK_CHECKPOINT_RUN_ID }}-1
-          path: artifacts/disk-checkpoint
-          github-token: ${{ github.token }}
-          repository: ${{ github.repository }}
-          run-id: ${{ env.DISK_CHECKPOINT_RUN_ID }}
 
       - name: Resolve the immutable digest set
         id: provenance
@@ -202,26 +192,12 @@ jobs:
           OUTPUT_FILE="$IMAGE_PROVENANCE_FILE" \
           VERIFY_REMOTE=0 BOOT_IMAGES=0 \
             ./infra/oci/scripts/verify-images.sh
-          checkpoint_args=(
-            validate-release-checkpoint
-            --checkpoint artifacts/disk-checkpoint/checkpoint.json
-            --source-sha "$SOURCE_SHA"
-            --producer-run-id "$DISK_CHECKPOINT_RUN_ID"
-            --runtime-mode "$OCI_RUNTIME_MODE"
-            --infrastructure-run-id "$INFRASTRUCTURE_RUN_ID"
-            --ghcr-build-run-id "$BUILD_RUN_ID"
-          )
-          if [ "$OCI_RUNTIME_MODE" = "k3s" ]; then
-            checkpoint_args+=(--candidate-images "$IMAGE_PROVENANCE_FILE")
-          fi
-          ./infra/oci/scripts/k3s_disk_recovery_stan.py "${checkpoint_args[@]}"
-          {
-            echo "DISK_CHECKPOINT_SHA256=$(jq -er '.contentChecksumSha256' artifacts/disk-checkpoint/checkpoint.json)"
-            echo "DISK_CHECKPOINT_DISPOSITION=$(jq -er '.disposition' artifacts/disk-checkpoint/checkpoint.json)"
-          } >> "$GITHUB_ENV"
           # shellcheck disable=SC1090
           source "$INFRA_PROVENANCE_FILE"
-          [ "$source_sha" = "$SOURCE_SHA" ]
+          [[ "$source_sha" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$source_sha" "$SOURCE_SHA"
+          # Deploy, health and live evidence bind the infrastructure's source.
+          echo "CHECKPOINT_SOURCE_SHA=$source_sha" >> "$GITHUB_ENV"
           [ "$infrastructure_run_id" = "$INFRASTRUCTURE_RUN_ID" ]
           [ "$infrastructure_run_attempt" = "1" ]
           [ "$compartment_ocid" = "$OCI_COMPARTMENT_OCID" ]
@@ -317,25 +293,34 @@ jobs:
             *) echo "unrecognized fence status: $status" >&2; exit 1 ;;
           esac
 
-      - name: Disk and capacity precheck
-        if: env.OCI_RUNTIME_MODE == 'k3s'
+      - name: Prune unreferenced images and preload the candidates
         env:
           OCI_CLI_KEY_CONTENT: ${{ secrets.OCI_CI_PRIVATE_KEY_PEM }}
           CANDIDATE_IMAGES_FILE: ${{ env.IMAGE_PROVENANCE_FILE }}
-          CHECKPOINT_FILE: artifacts/disk-checkpoint/checkpoint.json
-          WORK_DIR: ${{ runner.temp }}/release-disk-precheck
         run: |
           set -euo pipefail
-          # A fenced production (writers at zero) cannot pass the public
-          # consumer profile, so it is checked with the held profile.
-          profile=public
-          if [ "$FENCE_AT_START" = "true" ]; then
-            profile=held
+          evidence=artifacts/release/disk-preload.txt
+          if [ "$OCI_RUNTIME_MODE" = "k3s" ]; then
+            unset DISK_CHECKPOINT_RUN_ID CHECKPOINT_FILE REVALIDATION_PROFILE
+            # Running pods, workload templates and the candidates are kept;
+            # preload fails closed above the 70% raw-root limit.
+            for action in prune-held preload; do
+              CONTROL_SHA="$SOURCE_SHA" \
+              GHCR_BUILD_RUN_ID="$BUILD_RUN_ID" \
+              WORK_DIR="$RUNNER_TEMP/release-disk-$action" \
+                ./infra/oci/scripts/k3s-node-disk-recovery-stan.sh "$action" |
+                tee -a "$evidence"
+            done
+            disposition=READY_NO_RECLAIM
+          else
+            cp "$IMAGE_PROVENANCE_FILE" "$evidence"
+            disposition=NOT_APPLICABLE
           fi
-          CONTROL_SHA="$SOURCE_SHA" \
-          GHCR_BUILD_RUN_ID="$BUILD_RUN_ID" \
-          REVALIDATION_PROFILE="$profile" \
-            ./infra/oci/scripts/k3s-node-disk-recovery-stan.sh revalidate
+          {
+            echo "DISK_CHECKPOINT_RUN_ID=$GITHUB_RUN_ID"
+            echo "DISK_CHECKPOINT_SHA256=$(sha256sum "$evidence" | awk '{print $1}')"
+            echo "DISK_CHECKPOINT_DISPOSITION=$disposition"
+          } >> "$GITHUB_ENV"
 
       - name: Acquire the database operation lock
         id: lock
@@ -405,19 +390,6 @@ jobs:
           OUTPUT_DIR=artifacts/release/data-slip-index \
             ./infra/oci/scripts/live-betting-data-rollout-stan.sh
 
-      - name: Revalidate disk before deploy
-        if: env.OCI_RUNTIME_MODE == 'k3s'
-        env:
-          OCI_CLI_KEY_CONTENT: ${{ secrets.OCI_CI_PRIVATE_KEY_PEM }}
-          CANDIDATE_IMAGES_FILE: ${{ env.IMAGE_PROVENANCE_FILE }}
-          CHECKPOINT_FILE: artifacts/disk-checkpoint/checkpoint.json
-          WORK_DIR: ${{ runner.temp }}/release-disk-held
-        run: |
-          CONTROL_SHA="$SOURCE_SHA" \
-          GHCR_BUILD_RUN_ID="$BUILD_RUN_ID" \
-          REVALIDATION_PROFILE=held \
-            ./infra/oci/scripts/k3s-node-disk-recovery-stan.sh revalidate
-
       - name: Deploy immutable digests
         id: deploy
         env:
@@ -455,7 +427,8 @@ jobs:
         env:
           OCI_CLI_KEY_CONTENT: ${{ secrets.OCI_CI_PRIVATE_KEY_PEM }}
           OCI_RABBITMQ_BASELINE_FILE: artifacts/oci-deploy/rabbitmq-baseline.txt
-          OCI_EXPECTED_SOURCE_SHA: ${{ env.SOURCE_SHA }}
+          # Infrastructure provenance source (an ancestor of the release).
+          OCI_EXPECTED_SOURCE_SHA: ${{ env.CHECKPOINT_SOURCE_SHA }}
           OCI_PUBLIC_URL: ${{ env.PUBLIC_URL }}
           OCI_REDIRECT_URL: ${{ env.REDIRECT_URL }}
           OCI_DIAGNOSTIC_URL: ${{ env.DIAGNOSTIC_URL }}
@@ -470,20 +443,6 @@ jobs:
           LIVE_READINESS_SSE_TIMEOUT: "20"
           OUTPUT_DIR: artifacts/release/fenced-validation
         run: ./infra/oci/agents/deploy-validation-loop-stan.sh
-
-      - name: Revalidate held disk after the deployment
-        id: post_checkpoint
-        if: env.OCI_RUNTIME_MODE == 'k3s'
-        env:
-          OCI_CLI_KEY_CONTENT: ${{ secrets.OCI_CI_PRIVATE_KEY_PEM }}
-          CANDIDATE_IMAGES_FILE: ${{ env.IMAGE_PROVENANCE_FILE }}
-          CHECKPOINT_FILE: artifacts/disk-checkpoint/checkpoint.json
-          WORK_DIR: ${{ runner.temp }}/release-disk-post-deploy
-        run: |
-          CONTROL_SHA="$SOURCE_SHA" \
-          GHCR_BUILD_RUN_ID="$BUILD_RUN_ID" \
-          REVALIDATION_PROFILE=held \
-            ./infra/oci/scripts/k3s-node-disk-recovery-stan.sh revalidate
 
       - name: Release the database operation lock
         id: release_lock

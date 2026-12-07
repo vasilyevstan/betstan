@@ -34,11 +34,16 @@ jobs:
       - name: Select OCI contract scope
         id: scope
         env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           mode=none
+          # A dev -> master promotion carries changes whose dev PRs already
+          # ran these contracts; production-build re-runs the deployment-safety
+          # suite on the master push.
+          [ "${BASE_REF:-}" = master ] ||
           while IFS= read -r path; do
             case "$path" in
               infra/oci/agents/health-check-stan.sh|\

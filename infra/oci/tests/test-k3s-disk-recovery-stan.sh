@@ -2234,7 +2234,7 @@ produce_access_state() (
 
 jq '{node:{fs:{capacityBytes,usedBytes,availableBytes}}}' \
   "$checkpoint_capacity" >"$work_dir/access-capacity-summary.json"
-for workflow in oci-live-data-rollout.yml oci-production-deploy.yml; do
+for workflow in oci-release.yml oci-production-deploy.yml; do
   retain="$(
     python3 - "$ROOT_DIR/.github/workflows/$workflow" <<'PY'
 from pathlib import Path
@@ -2333,105 +2333,6 @@ grep -Fq 'fresh released-runtime application images differ from selected candida
 [[ "$(cut -f1 "$work_dir/remote.log")" == "snapshot" ]] ||
   fail "rejected released revalidation retried or invoked a node mutation"
 
-workflow_test="$work_dir/revalidation-workflow"
-mkdir -p "$workflow_test/infra/oci/scripts"
-workflow_run="$workflow_test/revalidate.sh"
-python3 - "$ROOT_DIR/.github/workflows/oci-live-data-rollout.yml" \
-  "$workflow_run" <<'PY'
-from pathlib import Path
-import sys
-
-source = Path(sys.argv[1]).read_text()
-start = source.index("      - name: Revalidate exact release disk checkpoint before lock mutation")
-end = source.index("\n      - name:", start + 1)
-body = source[start:end].split("        run: |\n", 1)[1]
-lines = body.splitlines()
-assert all(not line or line.startswith("          ") for line in lines)
-Path(sys.argv[2]).write_text(
-    "\n".join(line[10:] for line in lines)
-    + '\nprintf "lock-reached\\n" >"$LOCK_MARKER"\n'
-)
-PY
-cat >"$workflow_test/infra/oci/scripts/k3s-node-disk-recovery-stan.sh" <<'SH'
-#!/usr/bin/env bash
-set -euo pipefail
-[[ "$#" == 1 && "$1" == "revalidate" ]]
-[[ "$SOURCE_SHA" == "$CHECKPOINT_SOURCE_SHA" &&
-   "$CONTROL_SHA" == "$CHECKPOINT_SOURCE_SHA" &&
-   "$GHCR_BUILD_RUN_ID" == "$BUILD_RUN_ID" ]]
-printf '%s\n' "$REVALIDATION_PROFILE" >"$PROFILE_CAPTURE"
-exit "${STUB_REVALIDATION_STATUS:-0}"
-SH
-chmod +x "$workflow_test/infra/oci/scripts/k3s-node-disk-recovery-stan.sh"
-selector_cases=0
-while read -r failed_deploy failed_activation mode qualification expected; do
-  profile_capture="$workflow_test/profile"
-  lock_marker="$workflow_test/lock"
-  rm -f "$profile_capture" "$lock_marker"
-  (
-    cd "$workflow_test"
-    FAILED_DEPLOY_RUN_ID="$failed_deploy" \
-    FAILED_ACTIVATION_RUN_ID="$failed_activation" \
-    RESUME_MAINTENANCE_MODE="$mode" RELEASED_ACTIVATION_QUALIFICATION="$qualification" \
-    CHECKPOINT_SOURCE_SHA="$SOURCE_SHA" \
-    BUILD_RUN_ID=300 DISK_CHECKPOINT_RUN_ID=700 \
-    PROFILE_CAPTURE="$profile_capture" LOCK_MARKER="$lock_marker" \
-      bash "$workflow_run"
-  ) || fail "actual disk-revalidation workflow selector rejected $mode"
-  [[ "$(cat "$profile_capture")" == "$expected" && -f "$lock_marker" ]] ||
-    fail "actual workflow selected the wrong disk profile for $failed_deploy/$failed_activation/$mode"
-  selector_cases=$((selector_cases + 1))
-done <<'CASES'
-100 0 released-runtime none released-runtime
-0 0 released-runtime none public
-100 50 released-runtime none public
-invalid 0 released-runtime none public
-01 0 released-runtime none public
-100 0 retained-hold none held
-100 0 pre-runtime-hold none held
-0 0 none none public
-100 0 none none public
-100 50 released-runtime pre-arm-no-account released-runtime
-100 50 released-runtime cleanup-required released-runtime
-100 50 released-runtime pending public
-100 50 none pre-arm-no-account public
-100 01 released-runtime pre-arm-no-account public
-100 invalid released-runtime cleanup-required public
-CASES
-rm -f "$profile_capture" "$lock_marker"
-if (
-  cd "$workflow_test"
-  FAILED_DEPLOY_RUN_ID=100 FAILED_ACTIVATION_RUN_ID=0 \
-  RESUME_MAINTENANCE_MODE=released-runtime RELEASED_ACTIVATION_QUALIFICATION=none \
-  CHECKPOINT_SOURCE_SHA="$SOURCE_SHA" \
-  BUILD_RUN_ID=300 DISK_CHECKPOINT_RUN_ID=700 \
-  PROFILE_CAPTURE="$profile_capture" LOCK_MARKER="$lock_marker" \
-  STUB_REVALIDATION_STATUS=42 bash "$workflow_run"
-); then
-  fail "actual workflow swallowed a failed released disk revalidation"
-else
-  [[ "$?" == 42 ]] || fail "workflow failed outside the intended disk-revalidation boundary"
-fi
-[[ "$(cat "$profile_capture")" == "released-runtime" && ! -e "$lock_marker" ]] ||
-  fail "failed released revalidation continued toward lock acquisition"
-selector_cases=$((selector_cases + 1))
-rm -f "$profile_capture" "$lock_marker"
-if (
-  cd "$workflow_test"
-  FAILED_DEPLOY_RUN_ID=100 FAILED_ACTIVATION_RUN_ID=50 \
-  RESUME_MAINTENANCE_MODE=released-runtime RELEASED_ACTIVATION_QUALIFICATION=pre-arm-no-account \
-  CHECKPOINT_SOURCE_SHA="$SOURCE_SHA" BUILD_RUN_ID=300 DISK_CHECKPOINT_RUN_ID=700 \
-  PROFILE_CAPTURE="$profile_capture" LOCK_MARKER="$lock_marker" \
-  STUB_REVALIDATION_STATUS=42 bash "$workflow_run"
-); then
-  fail "qualified activation swallowed a failed released disk revalidation"
-else
-  [[ "$?" == 42 ]] || fail "qualified activation failed outside the disk boundary"
-fi
-[[ "$(cat "$profile_capture")" == "released-runtime" && ! -e "$lock_marker" ]] ||
-  fail "qualified failed disk revalidation reached mutation"
-printf 'released_runtime_workflow_contract=PASS cases=%s\n' "$((selector_cases + 1))"
-
 preload_wrapper_output="$work_dir/preload-wrapper-output.json"
 preload_wrapper_checkpoint="$work_dir/preload-wrapper-checkpoint.json"
 : >"$work_dir/remote.log"
@@ -2468,12 +2369,16 @@ cmp "$candidate_cases/actual.json" "$work_dir/prune-held-transport.json" ||
   fail "held prune wrapper did not transport the canonical candidate payload"
 grep -qx 'k3s_disk_recovery=prune-held status=COMPLETE' "$work_dir/prune-held.log" ||
   fail "held prune wrapper did not report completion"
+# oci-release prunes from its own run against the latest finalized instance.
 : >"$work_dir/remote.log"
-if env "${common_env[@]}" GITHUB_RUN_ID=401 CONTROL_SHA="$SOURCE_SHA" \
-    "$ORCHESTRATOR" prune-held >"$work_dir/prune-held-authority.log" 2>&1 ||
-   [[ -s "$work_dir/remote.log" ]]; then
-  fail "held prune ran outside the current infrastructure run"
-fi
+env "${common_env[@]}" GITHUB_RUN_ID=401 CONTROL_SHA="$SOURCE_SHA" \
+  "$ORCHESTRATOR" prune-held >"$work_dir/prune-held-release.log" 2>&1 || {
+    cat "$work_dir/prune-held-release.log" >&2
+    fail "held prune rejected a release run against the finalized instance"
+  }
+[[ "$(cut -f1 "$work_dir/remote.log" | paste -sd, -)" == "prune-unreferenced-images" ]] ||
+  fail "release prune issued work beyond one remote prune"
+: >"$work_dir/remote.log"
 if env "${common_env[@]}" GITHUB_RUN_ID=400 CONTROL_SHA="$RECLAIM_SOURCE_SHA" \
     "$ORCHESTRATOR" prune-held >"$work_dir/prune-held-historical.log" 2>&1 ||
    [[ -s "$work_dir/remote.log" ]]; then
@@ -2610,9 +2515,8 @@ for authority_case in \
 done
 
 for provenance_override in \
-  "source_sha=2222222222222222222222222222222222222222" \
   "infrastructure_run_id=401" \
-  "ghcr_build_run_id=301" \
+  "infrastructure_run_attempt=2" \
   "infrastructure_finalized=false" \
   "instance_fingerprint=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"; do
   preload_provenance="$work_dir/preload-provenance.env"
@@ -2631,6 +2535,32 @@ for provenance_override in \
      ! -s "$work_dir/remote.log" ]] ||
     fail "preload wrapper accepted mismatched finalized provenance: $provenance_override"
 done
+
+# A release run preloads its own candidates onto an instance finalized at an
+# earlier source by an earlier image build.
+release_provenance="$work_dir/release-preload-provenance.env"
+cp "$work_dir/infrastructure.env" "$release_provenance"
+printf '%s\n' \
+  "source_sha=2222222222222222222222222222222222222222" \
+  "ghcr_build_run_id=301" >>"$release_provenance"
+: >"$work_dir/remote.log"
+env "${common_env[@]}" \
+  GITHUB_RUN_ID=402 \
+  CONTROL_SHA="$SOURCE_SHA" \
+  INFRA_PROVENANCE_FILE="$release_provenance" \
+  "$ORCHESTRATOR" preload >"$work_dir/preload-wrapper-release.log" 2>&1 || {
+    cat "$work_dir/preload-wrapper-release.log" >&2
+    fail "preload wrapper rejected a release run against the finalized instance"
+  }
+[[ "$(cut -f1 "$work_dir/remote.log" | paste -sd, -)" == "preload-candidate-images" ]] ||
+  fail "release preload issued work beyond one remote preload"
+rm -f "$held_checkpoint"
+if env "${common_env[@]}" "${held_checkpoint_env[@]}" GITHUB_RUN_ID=400 \
+    INFRA_PROVENANCE_FILE="$release_provenance" \
+    "$ORCHESTRATOR" checkpoint-held >"$work_dir/held-wrapper-release.log" 2>&1 ||
+   [[ -e "$held_checkpoint" ]]; then
+  fail "held checkpoint accepted an earlier finalized source"
+fi
 
 for session_override in \
   "instance_ocid=ocid1.instance.oc1..other" \

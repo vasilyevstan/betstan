@@ -9,7 +9,8 @@ Never commit or push directly to `dev` or `master`, and never rewrite or force-p
 1. Integrate feature, fix and operations branches into `dev` by pull request.
 2. Promote to `master` only by an up-to-date PR from `dev`; other PRs into `master` are forbidden.
 3. Use ancestry-preserving merges. Carry `origin/master` into the next **real** `dev`-bound change, including one already open. Do not open a routine ancestry-only PR or empty promotion, or add a dummy edit to create a diff.
-4. Exact-SHA CI is required: every required status must pass on the exact head and current tested merge snapshot; skipped, stale or pending checks are not success. `pr-merge-safety-stan.sh` decides, not GitHub's mergeable state. Read live protection for the required check names.
+4. Exact-SHA CI is required: every required status must pass on the exact head and current tested merge snapshot; skipped, stale or pending checks are not success. GitHub's mergeable state alone is not proof. Read live protection for the required check names (currently `dev`: `publish-current-pr-snapshot`, `pr-quality-gates`, `oci-validate`; `master`: `branch-policy/master`, `pr-quality-gates/master`, `oci-validate`).
+5. Merge with `gh pr merge <n> --merge --match-head-commit <sha>` once the required checks are green.
 
 Preserve unrelated tracked, staged and untracked work.
 
@@ -38,10 +39,9 @@ Every PR carries public-safe `session:<slug>` and `feature:<slug>` labels via `p
 ## Origin and approval
 
 - A human-origin PR, including one into `dev`, requires `APPROVED_SHA` equal to its exact current head; human `master` promotions also need the exact `APPROVED_WORKFLOWS`.
-- CLI-created, CLI-owned work is auto-approved via canonical helpers (`COPILOT_CLI_AUTO_APPROVE=true`, `copilot-cli-dispatch-stan.sh`, `copilot-cli-run-approval-stan.sh`) without a separate personal prompt, only after the helpers verify ownership, exact refs, checks and production inventory.
+- CLI-created, CLI-owned PRs labelled `copilot-cli-managed` merge on green required checks without a separate personal prompt.
 - Only Copilot CLI may add `copilot-cli-managed`, only to its own PR; the label proves nothing. Never adopt human-origin work or another owner's operation.
-- Ambiguous dispatch or approval uses the helpers' resume or reconcile paths; never redispatch, replay or hand-edit authority records.
-- For a zero-job `branch-policy` startup failure, follow [publisher recovery](docs/wiki/Quality-Gates.md#quality-transition-recovery-and-legacy-compatibility). Keep branch protection unchanged.
+- For a zero-job `branch-policy` startup failure, check the Actions event policy ([trusted-check bootstrap](docs/wiki/Quality-Gates.md#trusted-check-bootstrap)). Keep branch protection unchanged.
 
 ## Verification
 
@@ -52,7 +52,7 @@ Every PR carries public-safe `session:<slug>` and `feature:<slug>` labels via `p
 
 ## Production safety
 
-- Merge to `master` builds images; production deploys only by a separate exact-SHA dispatch of immutable digests.
+- Merge to `master` builds images; production deploys only by a separate exact-SHA `oci-release` dispatch of immutable digests ([runbook](docs/wiki/Release-Orchestration.md#release)).
 - Always keep immutable deployed identity, physical single-writer locks/fences, data integrity, compatible recovery and observed health.
 - Production mutations stay serialized. Preserve failed-run locks/fences; timeout or lease expiry is not proof that a writer stopped.
 - Rollback targets a validated earlier generation, never a failed one.
@@ -69,13 +69,3 @@ Follow [common/README.md](common/README.md): `common/` is tracked source, consum
 ## Trusted-check bootstrap
 
 The trusted publisher requires the protected quality workflow to match the default branch. Prefer extending a guard `production-build.yml` already runs. Changing that workflow needs a separately promoted one-use exact-blob authorization in the publisher, removed after use. Marker, ledger and receipt rules live in [`publish-pr-policy.js`](.github/scripts/publish-pr-policy.js) and [`branch-policy.yml`](.github/workflows/branch-policy.yml); keep readers for every emitted version.
-
-## Commands
-
-```bash
-./infra/azure/agents/pre-commit-infra-check-stan.sh
-./infra/azure/agents/wait-required-checks-stan.sh <pr>
-./infra/azure/agents/pr-merge-safety-stan.sh <pr>
-APPROVED_SHA=<sha> APPROVED_WORKFLOWS=<list> ./infra/azure/agents/pr-merge-safety-stan.sh <pr>
-PR=<promotion-pr> ./infra/azure/agents/post-merge-verification-stan.sh
-```

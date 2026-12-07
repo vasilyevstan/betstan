@@ -76,15 +76,26 @@ git merge-base --is-ancestor "$CHECKPOINT_SOURCE_SHA" "$SOURCE_SHA" || {
   echo "disk checkpoint source is not an ancestor of current master" >&2
   exit 1
 }
-while IFS= read -r -d '' changed_path; do
-  case "$changed_path" in
-    .github/*|infra/*|*.md) ;;
-    *)
-      echo "application path changed after the disk checkpoint: $changed_path" >&2
-      exit 1
-      ;;
-  esac
-done < <(git diff --name-only -z "$CHECKPOINT_SOURCE_SHA..$SOURCE_SHA")
+# oci-release deploys and activates in one run with images built at the
+# release SHA, against infrastructure finalized at an ancestor. The legacy
+# activation reuses images built at the checkpoint source instead.
+release_run=false
+build_source_sha="$CHECKPOINT_SOURCE_SHA"
+if [[ "$DEPLOYMENT_RUN_ID" == "${GITHUB_RUN_ID:-}" ]]; then
+  release_run=true
+  build_source_sha="$SOURCE_SHA"
+fi
+if [[ "$release_run" == "false" ]]; then
+  while IFS= read -r -d '' changed_path; do
+    case "$changed_path" in
+      .github/*|infra/*|*.md) ;;
+      *)
+        echo "application path changed after the disk checkpoint: $changed_path" >&2
+        exit 1
+        ;;
+    esac
+  done < <(git diff --name-only -z "$CHECKPOINT_SOURCE_SHA..$SOURCE_SHA")
+fi
 
 verify_run() {
   local run_id="$1"
@@ -120,8 +131,8 @@ verify_run \
   "$BUILD_RUN_ID" \
   oci-production-build.yml \
   workflow_run \
-  "$CHECKPOINT_SOURCE_SHA" || {
-    echo "build run no longer matches the original checkpoint source" >&2
+  "$build_source_sha" || {
+    echo "build run no longer matches the released image source" >&2
     exit 1
   }
 verify_run \
@@ -132,9 +143,7 @@ verify_run \
     echo "infrastructure run no longer matches the original checkpoint source" >&2
     exit 1
   }
-# oci-release deploys and activates in one run, so its deployment is the
-# current, still-running workflow run rather than a completed earlier one.
-if [[ "$DEPLOYMENT_RUN_ID" == "${GITHUB_RUN_ID:-}" ]]; then
+if [[ "$release_run" == "true" ]]; then
   deployment_verification=(oci-release.yml workflow_dispatch "$SOURCE_SHA" in_progress none)
 else
   deployment_verification=(oci-production-deploy.yml workflow_dispatch "$SOURCE_SHA")

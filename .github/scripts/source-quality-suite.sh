@@ -184,8 +184,6 @@ RUBY
       %w[
         .github/workflows/production-build.yml
         .github/workflows/production-deploy.yml
-        .github/workflows/oci-live-data-rollout.yml
-        .github/workflows/oci-live-betting-activate.yml
         .github/workflows/oci-live-betting-disable.yml
         .github/workflows/oci-production-deploy.yml
       ].each { |file| YAML.load_stream(File.read(file)) }
@@ -210,8 +208,6 @@ RUBY
       infra/azure/agents/production-workflow-inventory-stan.sh
       infra/azure/agents/test-production-workflow-inventory-stan.sh
       infra/azure/agents/test-pr-validation-stan.sh
-      infra/azure/agents/wait-required-checks-stan.sh
-      infra/azure/agents/test-wait-required-checks-stan.sh
       infra/azure/agents/test-workflow-run-provenance-stan.sh
       infra/azure/agents/reconcile-nodepool-profile-stan.sh
       infra/azure/agents/pre-commit-infra-check-stan.sh
@@ -252,7 +248,6 @@ RUBY
     ./infra/azure/agents/test-branch-policy-guard-stan.sh
     ./infra/azure/agents/test-production-workflow-inventory-stan.sh
     ./infra/azure/agents/test-pr-validation-stan.sh
-    ./infra/azure/agents/test-wait-required-checks-stan.sh
     ./infra/azure/agents/test-workflow-run-provenance-stan.sh
     python3 infra/azure/agents/test_image_provenance_stan.py
     ;;

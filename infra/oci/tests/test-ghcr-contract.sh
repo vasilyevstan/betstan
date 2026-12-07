@@ -718,9 +718,6 @@ grep -Fq 'ENV REACT_APP_RELEASE_EPOCH=${SOURCE_DATE_EPOCH}' "$OCI_DIR/build/Dock
   fail "client build does not expose the reproducible source date"
 grep -Fq 'create secret generic ocir-pull' "$OCI_DIR/scripts/deploy.sh" &&
   fail "forward deploy still creates an OCIR pull secret"
-grep -Fq '"$image_id" == *"@$actual_digest" ||' \
-  "$ROOT_DIR/.github/workflows/oci-ghcr-cache-recovery.yml" ||
-  fail "cache recovery does not accept a CRI-reported immutable GHCR manifest digest"
 grep -Fq 'manifest_digest = image_ref.rsplit("@", 1)[-1]' \
   "$OCI_DIR/scripts/transition-k3s-cached-images.sh" ||
   fail "cache transition does not bind CRI manifest image IDs to the approved reference"
@@ -824,14 +821,11 @@ for literal in \
     fail "GHCR protected generation lacks truthful build/recovery authority: $literal"
 done
 qemu_image='tonistiigi/binfmt@sha256:8db0f28060565399642110b798c6c35efcac7c5b3b48c56d36503d3b4d8f93c8'
-for workflow in \
-  "$ROOT_DIR/.github/workflows/oci-production-build.yml" \
-  "$ROOT_DIR/.github/workflows/oci-ghcr-cache-recovery.yml"; do
-  grep -Fq "image: $qemu_image" "$workflow" ||
-    fail "privileged QEMU helper image is not pinned by reviewed digest in $workflow"
-  ! grep -Eq 'image:[[:space:]]+tonistiigi/binfmt:(latest|[A-Za-z0-9._-]+)' "$workflow" ||
-    fail "privileged QEMU helper image uses a mutable tag in $workflow"
-done
+workflow="$ROOT_DIR/.github/workflows/oci-production-build.yml"
+grep -Fq "image: $qemu_image" "$workflow" ||
+  fail "privileged QEMU helper image is not pinned by reviewed digest in $workflow"
+! grep -Eq 'image:[[:space:]]+tonistiigi/binfmt:(latest|[A-Za-z0-9._-]+)' "$workflow" ||
+  fail "privileged QEMU helper image uses a mutable tag in $workflow"
 for literal in \
   'K3S_SSH_KNOWN_HOSTS' \
   'K3S_SSH_HOST_KEY_ALIAS' \
@@ -844,36 +838,6 @@ for literal in \
   grep -Fq -- "$literal" "$OCI_DIR/scripts/recover-k3s-cached-images.sh" ||
     fail "cache recovery lacks required host or truthful lineage guard: $literal"
 done
-grep -Fq 'K3S_SSH_KNOWN_HOSTS="$target_known_hosts"' \
-  "$ROOT_DIR/.github/workflows/oci-ghcr-cache-recovery.yml" ||
-  fail "recovery workflow does not pass the protected target known-hosts file"
-grep -Fq 'K3S_SSH_HOST_KEY_ALIAS="$instance_ocid"' \
-  "$ROOT_DIR/.github/workflows/oci-ghcr-cache-recovery.yml" ||
-  fail "recovery workflow does not pass the exact instance OCID host-key alias"
-for literal in \
-  'input_dir=artifacts/ghcr-cache-recovery-inputs' \
-  'LIVE_IMAGES_FILE: artifacts/ghcr-cache-recovery-inputs/live-images.tsv' \
-  'OUTPUT_DIR: artifacts/ghcr-cache-recovery' \
-  'resume_recovery_run_id:' \
-  'Download immutable pre-rebind plan selected for resume' \
-  'Capture immutable plan before any Deployment mutation' \
-  'Upload immutable pre-rebind plan before rollout' \
-  'TRANSITION_PHASE: plan' \
-  'Require post-transition API, queue, and rollback readiness' \
-  './infra/oci/scripts/rollback-readiness-stan.sh' \
-  'public-validate:' \
-  'retire-ocir:' \
-  'TRANSITION_PHASE: retire' \
-  'RETIRE_OCIR_REPOSITORY: "1"' \
-  'OCI_ALLOW_LEGACY_ADMIN_UI: "1"' \
-  'LIVE_ACCEPTANCE_PASSWORD: ${{ secrets.LIVE_ACCEPTANCE_PASSWORD }}' \
-  './infra/oci/agents/validation-loop-stan.sh'; do
-  grep -Fq -- "$literal" "$ROOT_DIR/.github/workflows/oci-ghcr-cache-recovery.yml" ||
-    fail "recovery workflow lacks resumable inputs or terminal health validation: $literal"
-done
-grep -Fq 'Sequentially rebind verified GHCR digests' \
-  "$ROOT_DIR/.github/workflows/oci-ghcr-cache-recovery.yml" ||
-  fail "recovery workflow does not protect the post-verification GHCR transition"
 for file in \
   "$OCI_DIR/scripts/manage-ghcr-package.sh" \
   "$ROOT_DIR/.github/workflows/ghcr-package-management.yml"; do
@@ -885,25 +849,6 @@ done
 grep -Fq '.candidate_build_run_id // ""' \
   "$ROOT_DIR/.github/workflows/oci-infrastructure.yml" ||
   fail "infrastructure finalization does not bind package validation to its build run"
-if ! python3 - "$ROOT_DIR/.github/workflows/oci-ghcr-cache-recovery.yml" <<'PY'
-import sys
-
-text = open(sys.argv[1], encoding="utf-8").read()
-start = text.index("validate_run() {")
-end = text.index("validate_run oci-production-build.yml", start)
-body = text[start:end]
-if 'actions/runs/$run_id")' not in body:
-    raise SystemExit("validate_run does not read the base run")
-if 'actions/runs/$run_id/attempts/1")' not in body:
-    raise SystemExit("validate_run does not bind attempt one")
-if "jq -e '.run_attempt == 1' <<<\"$base_run\"" not in body:
-    raise SystemExit("validate_run does not reject a current rerun")
-if ".run_attempt == $base.run_attempt" not in body:
-    raise SystemExit("validate_run does not compare base and attempt identity")
-PY
-then
-  fail "cache recovery does not reject rerun upstream evidence"
-fi
 grep -Fq '.github/workflows/ghcr-package-management.yml' \
   "$ROOT_DIR/.github/workflows/oci-validate.yml" ||
   fail "OCI pull-request lint omits the production-capable GHCR package workflow"
@@ -1090,6 +1035,7 @@ assert_oci_scope() {
   : >"$output"
   env \
     PATH="$WORK_DIR/bin:$PATH" \
+    BASE_REF="${BASE_REF:-dev}" \
     BASE_SHA="$CURRENT_SHA" \
     HEAD_SHA="$DEPLOYED_SHA" \
     GITHUB_OUTPUT="$output" \
@@ -1108,6 +1054,7 @@ assert_oci_scope full "infra/azure/agents/copilot-cli-dispatch-stan.sh"
 assert_oci_scope full "infra/ci/suite_gate.py"
 assert_oci_scope full ".github/workflows/branch-policy.yml"
 assert_oci_scope full $'infra/oci/scripts/deploy.sh\ninfra/oci/agents/health-check-stan.sh'
+BASE_REF=master assert_oci_scope none $'infra/oci/scripts/deploy.sh\n.github/workflows/oci-release.yml'
 for moved_contract in \
   test-deploy-validation-loop-stan.sh \
   test-live-data-maintenance-stan.sh \
@@ -1161,98 +1108,15 @@ for artifact in ("transition-plan.tsv", "rabbitmq-baseline.txt",
         raise SystemExit(f"recovery transition omits immutable plan artifact: {artifact}")
 
 root = Path(sys.argv[1]).parents[3]
-workflow = root / ".github/workflows/oci-ghcr-cache-recovery.yml"
-workflow_text = workflow.read_text(encoding="utf-8")
-if workflow_text.index("Upload immutable pre-rebind plan before rollout") > workflow_text.index(
-    "Sequentially rebind verified GHCR digests"
-):
-    raise SystemExit("pre-rebind plan is not uploaded before Deployment mutation")
-if workflow_text.index("public-validate:") > workflow_text.index("retire-ocir:"):
-    raise SystemExit("OCIR retirement is not deferred until public validation")
-public_validation = workflow_text.split("  public-validate:", 1)[1].split(
-    "  retire-ocir:", 1
-)[0]
-if public_validation.count('OCI_ALLOW_LEGACY_ADMIN_UI: "1"') != 1:
-    raise SystemExit("historical baseline UI compatibility is not scoped to public validation")
-if public_validation.count(
-    'LIVE_ACCEPTANCE_PASSWORD: ${{ secrets.LIVE_ACCEPTANCE_PASSWORD }}'
-) != 1:
-    raise SystemExit("public recovery validation lacks the protected E2E credential")
-smoke = root / "infra/oci/agents/oci-live-smoke.spec.js"
-smoke_text = smoke.read_text(encoding="utf-8")
-if "process.env.OCI_ALLOW_LEGACY_ADMIN_UI === '1'" not in smoke_text:
-    raise SystemExit("browser smoke does not consume the historical UI compatibility control")
-if "if (!allowLegacyAdminUi)" not in smoke_text:
-    raise SystemExit("browser smoke does not scope historical Backoffice UI compatibility")
-if "await expect(backofficeLink).toBeVisible();" not in smoke_text:
-    raise SystemExit("browser smoke does not require public Backoffice navigation by default")
-if smoke_text.count("await expect(page.getByText('Create new event')).toBeVisible();") < 2:
-    raise SystemExit("browser smoke does not verify public Backoffice use before and after logout")
-if 'needs: [recover, public-validate]' not in workflow_text:
-    raise SystemExit("OCIR retirement does not depend on successful public validation")
-retirement = workflow_text.split(
-    "      - name: Retire OCIR credentials and empty repository after public validation", 1
-)[1].split("      - name: Close retained protected k3s access", 1)[0]
-for credential in (
-    "OCI_CLI_USER: ${{ vars.OCI_CI_USER_OCID }}",
-    "OCI_CLI_TENANCY: ${{ vars.OCI_TENANCY_OCID }}",
-    "OCI_CLI_FINGERPRINT: ${{ vars.OCI_CI_KEY_FINGERPRINT }}",
-    "OCI_CLI_KEY_CONTENT: ${{ secrets.OCI_CI_PRIVATE_KEY_PEM }}",
-    "OCI_CLI_REGION: ${{ vars.OCI_REGION }}",
-):
-    if credential not in retirement:
-        raise SystemExit(
-            f"OCIR retirement lacks required step-scoped OCI credential: {credential}"
-        )
-terminal_upload = workflow_text.split(
-    "      - name: Upload first-attempt recovery provenance", 1
-)[1]
-terminal_paths = [
-    line.strip()
-    for line in terminal_upload.splitlines()
-    if line.strip().startswith("artifacts/ghcr-cache-recovery/")
-]
-expected_terminal_paths = {
-    "artifacts/ghcr-cache-recovery/SHA256SUMS",
-    *(f"artifacts/ghcr-cache-recovery/{service}.env" for service in (
-        "auth", "bet", "backoffice", "client", "event", "gamemaster",
-        "moderation", "resulting", "slip",
-    )),
-    "artifacts/ghcr-cache-recovery/images.tsv",
-    "artifacts/ghcr-cache-recovery/rabbitmq-baseline.txt",
-    "artifacts/ghcr-cache-recovery/rebind-provenance.env",
-    "artifacts/ghcr-cache-recovery/recovery-evidence.env",
-    "artifacts/ghcr-cache-recovery/transition-plan-evidence.env",
-    "artifacts/ghcr-cache-recovery/transition-plan.tsv",
-    "artifacts/ghcr-cache-recovery/transition-provenance.env",
-}
-if len(terminal_paths) != len(set(terminal_paths)):
-    raise SystemExit("terminal recovery authority contains duplicate paths")
-if set(terminal_paths) != expected_terminal_paths:
-    raise SystemExit("terminal recovery authority does not match its exact checksum-bound file set")
-if "          path: artifacts/ghcr-cache-recovery\n" in terminal_upload:
-    raise SystemExit("terminal recovery authority still uploads unbound diagnostics")
-if 'validate_run oci-infrastructure.yml "$INFRASTRUCTURE_RUN_ID" workflow_dispatch \\\n            "$SOURCE_SHA"' not in workflow_text:
-    raise SystemExit("cache recovery is not bound to baseline infrastructure provenance")
-new_infrastructure_title = "oci-infrastructure finalize k3s $SOURCE_SHA"
-legacy_infrastructure_title = "oci-infrastructure finalize $SOURCE_SHA"
-if new_infrastructure_title not in workflow_text:
-    raise SystemExit("cache recovery does not accept the current k3s finalize title")
-if legacy_infrastructure_title not in workflow_text:
-    raise SystemExit("cache recovery no longer accepts retained pre-split baselines")
-policy = root / "infra/azure/agents/copilot-cli-protected-operation-policy-stan.sh"
-policy_text = policy.read_text(encoding="utf-8")
-if '"oci-infrastructure finalize k3s {subject_sha}"' not in policy_text:
-    raise SystemExit("k3s infrastructure policy title drifted from cache recovery")
-
-build_workflow = workflow.parent / "oci-production-build.yml"
+workflows = root / ".github/workflows"
+build_workflow = workflows / "oci-production-build.yml"
 build_text = build_workflow.read_text(encoding="utf-8")
 if build_text.index("Set up Docker Buildx for public package preflight") > build_text.index(
     "Require a pre-existing public GHCR package"
 ):
     raise SystemExit("OCI build inspects GHCR before Buildx is initialized")
 
-package_workflow = workflow.parent / "ghcr-package-management.yml"
+package_workflow = workflows / "ghcr-package-management.yml"
 package_text = package_workflow.read_text(encoding="utf-8")
 setup = package_text.index("name: Set up Docker Buildx")
 preflight = package_text.index("name: Verify public package metadata")

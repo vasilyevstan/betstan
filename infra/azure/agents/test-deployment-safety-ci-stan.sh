@@ -8,7 +8,6 @@ BUILD_WORKFLOW="$ROOT_DIR/.github/workflows/production-build.yml"
 OCI_DEPLOY_SCRIPT="$ROOT_DIR/infra/oci/scripts/deploy.sh"
 AZURE_IMAGE_PROVENANCE="$ROOT_DIR/infra/azure/agents/image_provenance_stan.py"
 PRE_COMMIT_CHECK="$ROOT_DIR/infra/azure/agents/pre-commit-infra-check-stan.sh"
-PR_MERGE_SAFETY_TEST="$ROOT_DIR/infra/azure/agents/test-pr-merge-safety-stan.sh"
 PROTECTED_OPERATION_POLICY_TEST="$ROOT_DIR/infra/azure/agents/test-copilot-cli-protected-operation-policy-stan.sh"
 CLI_DISPATCH_TEST="$ROOT_DIR/infra/azure/agents/test-copilot-cli-dispatch-stan.sh"
 RUN_APPROVAL_TEST="$ROOT_DIR/infra/azure/agents/test-copilot-cli-run-approval-stan.sh"
@@ -741,7 +740,6 @@ if run_parallel_contract_suites true false >"$test_output" 2>&1 ||
   exit 1
 fi
 
-"$PR_MERGE_SAFETY_TEST"
 "$PROTECTED_OPERATION_POLICY_TEST"
 contract_suites=("$RUN_APPROVAL_TEST" "$RUN_EXCLUSIVITY_TEST")
 case "${BETSTAN_NATIVE_DISPATCH_REUSED:-0}" in

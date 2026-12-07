@@ -12,9 +12,7 @@ AGENTS_DIR="$ROOT_DIR/infra/azure/agents"
 core_suites=(
   "$TESTS_DIR/test-contract.sh"
   "$TESTS_DIR/test_incident_manifest_stan.py"
-  "$TESTS_DIR/test-incident-restore-state-stan.sh"
   "$TESTS_DIR/test-incident-access-stan.sh"
-  "$TESTS_DIR/test-incident-restore-workflow-stan.sh"
   "$TESTS_DIR/test-deploy-validation-loop-stan.sh"
   "$TESTS_DIR/test-agent-governance-contract.sh"
   "$TESTS_DIR/test-migration-success-contract.sh"
@@ -46,7 +44,6 @@ provenance_suites=(
   "$TESTS_DIR/test-image-reuse-contract.sh"
   "$TESTS_DIR/test-ghcr-contract.sh"
   "$TESTS_DIR/test-registry-prune-contract.sh"
-  "$TESTS_DIR/test-migration-recovery-contract.sh"
 )
 
 rollback_suites=(
@@ -55,11 +52,9 @@ rollback_suites=(
 
 # CLI governance suites; production-build skips them for most pull requests.
 governance_suites=(
-  "$AGENTS_DIR/test-pr-merge-safety-stan.sh"
   "$AGENTS_DIR/test-copilot-cli-protected-operation-policy-stan.sh"
   "$AGENTS_DIR/test-copilot-cli-run-approval-stan.sh"
   "$AGENTS_DIR/test-production-run-exclusivity-stan.sh"
-  "$AGENTS_DIR/test-release-chain-stan.sh"
 )
 
 dispatch_suites=(

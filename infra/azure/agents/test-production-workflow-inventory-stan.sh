@@ -227,98 +227,9 @@ jobs:
           echo "steps.release_runtime.outcome != 'success'"
 YAML
 
-  cat > "$tmp_dir/oci-migrate.yml" <<'YAML'
-name: oci-migrate
-run-name: migrate ${{ inputs.approved_sha }}
-on:
-  workflow_dispatch:
-    inputs:
-      approved_sha:
-        required: true
-        type: string
-jobs:
-  migrate:
-    if: github.run_attempt == 1
-    runs-on: ubuntu-latest
-    environment:
-      name: oci-migration
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.approved_sha }}
-      - env:
-          AZURE_CREDENTIALS: ${{ secrets.AZURE_CREDENTIALS }}
-          OCI_CLI_USER: ${{ secrets.OCI_CLI_USER }}
-        run: |
-          [ "$GITHUB_REF_NAME" = "master" ]
-          [[ "${{ inputs.approved_sha }}" =~ ^[0-9a-f]{40}$ ]]
-          git fetch origin master:refs/remotes/origin/master
-          [ "${{ inputs.approved_sha }}" = "$(git rev-parse origin/master)" ]
-          echo migrate
-YAML
-
-  cat > "$tmp_dir/oci-migration-recovery.yml" <<'YAML'
-name: oci-migration-recovery
-on:
-  workflow_run:
-    workflows: ["oci-migrate"]
-    types: [completed]
-    branches: [master]
-  schedule:
-    - cron: "*/15 * * * *"
-  workflow_dispatch:
-permissions:
-  actions: write
-  contents: read
-concurrency:
-  group: azure-migration-recovery
-  cancel-in-progress: true
-jobs:
-  recover:
-    if: >-
-      github.run_attempt == 1 &&
-      (
-        github.event_name == 'workflow_dispatch' ||
-        (
-          github.event_name == 'schedule' &&
-          vars.OCI_MIGRATION_RECOVERY_ENABLED == 'true'
-        ) ||
-        (
-          github.event_name == 'workflow_run' &&
-          github.event.workflow_run.head_branch == 'master' &&
-          github.event.workflow_run.head_repository.full_name == github.repository &&
-          github.event.workflow_run.run_attempt == 1
-        )
-      )
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    environment:
-      name: azure-migration-recovery
-    env:
-      RECOVERY_ENABLED: ${{ vars.OCI_MIGRATION_RECOVERY_ENABLED || 'false' }}
-      RECOVERY_ARM_UNTIL_EPOCH: ${{ vars.OCI_MIGRATION_RECOVERY_ARM_UNTIL_EPOCH || '0' }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: master
-      - uses: azure/login@v2
-        with:
-          creds: ${{ secrets.AZURE_MIGRATION_RECOVERY_CREDENTIALS }}
-      - run: |
-          git fetch origin master:refs/remotes/origin/master
-          [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/master)" ]
-          [ $((RECOVERY_ARM_UNTIL_EPOCH - 1)) -le 86400 ]
-          az aks show --name betstan-aks
-          az aks stop --name betstan-aks
-YAML
-
-  cp "$ROOT_DIR/.github/workflows/oci-live-data-rollout.yml" "$tmp_dir/"
-  cp "$ROOT_DIR/.github/workflows/oci-live-betting-activate.yml" "$tmp_dir/"
   cp "$ROOT_DIR/.github/workflows/oci-live-betting-disable.yml" "$tmp_dir/"
   cp "$ROOT_DIR/.github/workflows/oci-production-rollback.yml" "$tmp_dir/"
   cp "$ROOT_DIR/.github/workflows/ghcr-package-management.yml" "$tmp_dir/"
-  cp "$ROOT_DIR/.github/workflows/oci-ghcr-cache-recovery.yml" "$tmp_dir/"
-  cp "$ROOT_DIR/.github/workflows/oci-restore-held-runtime.yml" "$tmp_dir/"
   cp "$ROOT_DIR/.github/workflows/oci-release.yml" "$tmp_dir/"
 }
 
@@ -764,7 +675,7 @@ YAML
 }
 
 azure_set="common-package-publish,production-build,production-deploy,production-rollback"
-full_set="common-package-publish,ghcr-package-management,oci-capacity-acquire,oci-ghcr-cache-recovery,oci-infrastructure,oci-live-betting-activate,oci-live-betting-disable,oci-live-data-rollout,oci-migrate,oci-migration-recovery,oci-production-build,oci-production-deploy,oci-production-rollback,oci-release,oci-restore-held-runtime,production-build,production-deploy,production-rollback"
+full_set="common-package-publish,ghcr-package-management,oci-capacity-acquire,oci-infrastructure,oci-live-betting-disable,oci-production-build,oci-production-deploy,oci-production-rollback,oci-release,production-build,production-deploy,production-rollback"
 install_pr_gh_stub
 
 canonical_inventory="$(WORKFLOW_DIR="$ROOT_DIR/.github/workflows" "$INVENTORY")"
@@ -780,21 +691,6 @@ reset_fixtures
 write_complete_oci_set
 assert_pass "$full_set"
 
-python3 - "$tmp_dir/oci-live-data-rollout.yml" <<'PY'
-import sys
-from pathlib import Path
-
-path = Path(sys.argv[1])
-text = path.read_text()
-resume_branch = (
-    '          elif [ "$protected_operation" = "oci-live-data-resume-deploy" ]; then\n'
-    '            continuation_args=(--successor-run-id "$GITHUB_RUN_ID")\n'
-)
-portable_expansion = '${continuation_args[@]+"${continuation_args[@]}"}'
-assert text.count(resume_branch) == 1 and text.count(portable_expansion) == 1
-path.write_text(text.replace(resume_branch, "").replace(portable_expansion, '"${continuation_args[@]}"'))
-PY
-assert_pass "$full_set"
 reset_fixtures
 write_complete_oci_set
 
@@ -1391,245 +1287,6 @@ assert_fail "Common publisher without terminal registry enforcement" \
 
 reset_fixtures
 write_complete_oci_set
-sed -i.bak \
-  '/^      failed_deploy_run_id:/,/^        type: string$/d' \
-  "$tmp_dir/oci-live-data-rollout.yml"
-rm "$tmp_dir/oci-live-data-rollout.yml.bak"
-assert_fail "live data rollout without failed-deploy selector" \
-  "oci-live-data-rollout must expose exactly these workflow_dispatch inputs"
-
-reset_fixtures
-write_complete_oci_set
-sed -i.bak \
-  '/^      failed_activation_run_id:/,/^        type: string$/d' \
-  "$tmp_dir/oci-live-data-rollout.yml"
-rm "$tmp_dir/oci-live-data-rollout.yml.bak"
-assert_fail "live data rollout without failed-activation selector" \
-  "oci-live-data-rollout must expose exactly these workflow_dispatch inputs"
-
-reset_fixtures
-write_complete_oci_set
-sed -i.bak \
-  '/^      failed_activation_user_id:/,/^        type: string$/d' \
-  "$tmp_dir/oci-live-data-rollout.yml"
-rm "$tmp_dir/oci-live-data-rollout.yml.bak"
-assert_fail "live data rollout without failed-activation user binding" \
-  "oci-live-data-rollout must expose exactly these workflow_dispatch inputs"
-
-for held_input in held_handoff_run_id held_handoff_source_sha; do
-  for held_mutation in default type missing-default; do
-    reset_fixtures
-    write_complete_oci_set
-    python3 - "$tmp_dir/oci-live-data-rollout.yml" "$held_input" "$held_mutation" <<'PY'
-from pathlib import Path
-import re, sys
-path, name, mutation = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
-text = path.read_text()
-match = re.search(r"^      " + name + r":\n(?:^        .*\n)+", text, re.M)
-assert match is not None
-block = match.group()
-if mutation == "default":
-    block, count = re.subn(r"^        default:.*$", "        default: foreign", block, flags=re.M)
-elif mutation == "type":
-    block, count = re.subn(r"^        type: string$", "        type: boolean", block, flags=re.M)
-else:
-    block, count = re.subn(r"^        default:.*\n", "", block, flags=re.M)
-assert count == 1
-path.write_text(text[:match.start()] + block + text[match.end():])
-PY
-    assert_fail "live data rollout $held_input $held_mutation" \
-      "oci-live-data-rollout $held_input must retain its exact neutral string default"
-  done
-done
-
-for baseline_mutation in \
-  artifact-name run-id destination mode-gate producer-id duplicate-producer \
-  commented-validator wrong-policy result-file imported-baseline \
-  published-file published-selector successor-binding resume-successor-binding \
-  both-successor-bindings resume-operation unconditional-successor \
-  missing-continuation-initializer resume-history-argument default-successor \
-  current-plain-expansion legacy-portable-expansion unsupported-expansion \
-  history-destination ignored-error native-missing native-command native-run \
-  native-source native-conclusion native-workflow native-event native-manual \
-  native-caller native-shadow native-extra; do
-  reset_fixtures
-  write_complete_oci_set
-  python3 - "$tmp_dir/oci-live-data-rollout.yml" "$baseline_mutation" <<'PY'
-import sys
-from pathlib import Path
-
-path = Path(sys.argv[1])
-mutation = sys.argv[2]
-text = path.read_text()
-changes = {
-    "artifact-name": (
-        "name: ${{ steps.provenance_request.outputs.baseline_artifact_name }}",
-        "name: oci-production-baseline-${{ inputs.failed_deploy_run_id }}-1",
-    ),
-    "run-id": (
-        "run-id: ${{ steps.provenance_request.outputs.baseline_run_id }}",
-        "run-id: ${{ inputs.failed_deploy_run_id }}",
-    ),
-    "destination": (
-        "          path: artifacts/oci-data-baseline-before\n",
-        "          path: artifacts/unverified-baseline\n",
-    ),
-    "mode-gate": (
-        "steps.provenance_request.outputs.resume_maintenance_mode != 'pre-runtime-hold'",
-        "steps.provenance_request.outputs.resume_maintenance_mode == 'pre-runtime-hold'",
-    ),
-    "producer-id": ("id: provenance_request", "id: other_provenance"),
-    "duplicate-producer": (
-        "      - name: Reject competing production activity",
-        "      - id: provenance_request\n"
-        "        if: inputs.phase != 'incident-restore'\n"
-        "        run: echo duplicate\n"
-        "      - name: Reject competing production activity",
-    ),
-    "commented-validator": (
-        "          ./infra/oci/scripts/upstream_run_binding_stan.py validate-all",
-        "          # ./infra/oci/scripts/upstream_run_binding_stan.py validate-all",
-    ),
-    "wrong-policy": (
-        '--policy-json "$policy_json"',
-        '--policy-json "$untrusted_policy"',
-    ),
-    "result-file": (
-        '--result-json "$RUNNER_TEMP/live-data-upstream-result.json"',
-        '--result-json "$RUNNER_TEMP/unbound-result.json"',
-    ),
-    "imported-baseline": (
-        "--baseline-dir artifacts/oci-data-baseline-before",
-        "--baseline-dir artifacts/unverified-baseline",
-    ),
-    "published-file": (
-        '\n              \' "$RUNNER_TEMP/live-data-upstream-result.json" >> "$GITHUB_OUTPUT"',
-        '\n              \' "$RUNNER_TEMP/unbound-result.json" >> "$GITHUB_OUTPUT"',
-    ),
-    "published-selector": (
-        "                .[$binding] |",
-        "                .prerequisite_run_id |",
-    ),
-    "successor-binding": (
-        '              --successor-run-id "$GITHUB_RUN_ID"\n',
-        '              --successor-run-id "$HELD_HANDOFF_RUN_ID"\n',
-    ),
-    "resume-successor-binding": (
-        '            continuation_args=(--successor-run-id "$GITHUB_RUN_ID")\n',
-        '            continuation_args=(--successor-run-id "$HELD_HANDOFF_RUN_ID")\n',
-    ),
-    "both-successor-bindings": (
-        '--successor-run-id "$GITHUB_RUN_ID"',
-        '--successor-run-id "$HELD_HANDOFF_RUN_ID"',
-    ),
-    "resume-operation": (
-        'elif [ "$protected_operation" = "oci-live-data-resume-deploy" ]; then',
-        'elif [ "$protected_operation" = "oci-live-data-resume-released" ]; then',
-    ),
-    "unconditional-successor": (
-        'elif [ "$protected_operation" = "oci-live-data-resume-deploy" ]; then',
-        "else",
-    ),
-    "missing-continuation-initializer": (
-        "          continuation_args=()\n",
-        "",
-    ),
-    "resume-history-argument": (
-        'continuation_args=(--successor-run-id "$GITHUB_RUN_ID")',
-        'continuation_args=(--successor-run-id "$GITHUB_RUN_ID" '
-        '--held-history-file artifacts/oci-live-data-rollout/evidence/held-handoff-history.json)',
-    ),
-    "default-successor": (
-        "          continuation_args=()\n",
-        '          continuation_args=(--successor-run-id "$GITHUB_RUN_ID")\n',
-    ),
-    "current-plain-expansion": (
-        '${continuation_args[@]+"${continuation_args[@]}"}',
-        '"${continuation_args[@]}"',
-    ),
-    "legacy-portable-expansion": (
-        '          elif [ "$protected_operation" = "oci-live-data-resume-deploy" ]; then\n'
-        '            continuation_args=(--successor-run-id "$GITHUB_RUN_ID")\n',
-        "",
-    ),
-    "unsupported-expansion": (
-        '${continuation_args[@]+"${continuation_args[@]}"}',
-        '${continuation_args[@]:+"${continuation_args[@]}"}',
-    ),
-    "history-destination": (
-        "--held-history-file artifacts/oci-live-data-rollout/evidence/held-handoff-history.json",
-        "--held-history-file artifacts/unverified-history.json",
-    ),
-    "ignored-error": (
-        "        id: provenance_request\n",
-        "        id: provenance_request\n        continue-on-error: true\n",
-    ),
-    "native-missing": (
-        "              ./infra/oci/scripts/upstream_run_binding_stan.py validate-deployment",
-        "              # ./infra/oci/scripts/upstream_run_binding_stan.py validate-deployment",
-    ),
-    "native-command": ("upstream_run_binding_stan.py validate-deployment", "upstream_run_binding_stan.py validate-all"),
-    "native-run": ('--run-id "$run_id" --conclusion "$expected_conclusion"', '--run-id "$FAILED_DEPLOY_RUN_ID" --conclusion "$expected_conclusion"'),
-    "native-source": ('--subject-sha "$expected_sha"', '--subject-sha "$SOURCE_SHA"'),
-    "native-conclusion": ('--conclusion "$expected_conclusion"', '--conclusion success'),
-    "native-workflow": ('[ "$workflow_file" = oci-production-deploy.yml ]', '[ "$workflow_file" = oci-infrastructure.yml ]'),
-    "native-event": ('[ "$event" = workflow_run ]', '[ "$event" != workflow_dispatch ]'),
-    "native-manual": ('[ "$event" = "$expected_event" ]', 'true'),
-    "native-caller": ('oci-production-deploy.yml "$FAILED_DEPLOY_RUN_ID"', 'oci-production-deploy.yml "$PREREQUISITE_RUN_ID"'),
-    "native-shadow": (
-        "          validate_run \\\n            oci-production-build.yml",
-        "          validate_run() { :; }\n          validate_run \\\n            oci-production-build.yml",
-    ),
-    "native-extra": (
-        "          ./infra/oci/scripts/upstream_run_binding_stan.py validate-all",
-        "          ./infra/oci/scripts/upstream_run_binding_stan.py validate-deployment --run-id 999\n"
-        "          ./infra/oci/scripts/upstream_run_binding_stan.py validate-all",
-    ),
-}
-old, new = changes[mutation]
-prefix = suffix = ""
-if mutation in {"commented-validator", "wrong-policy", "both-successor-bindings"} or mutation.startswith("native-"):
-    start = text.index("      - name: Validate exact SHA phase and trusted upstream runs\n")
-    end = text.index("\n      - name:", start + 1)
-    prefix, text, suffix = text[:start], text[start:end], text[end:]
-expected_count = 2 if mutation == "both-successor-bindings" else 1
-assert text.count(old) == expected_count, (mutation, text.count(old))
-text = text.replace(old, new, 1) if mutation == "duplicate-producer" else text.replace(old, new)
-if mutation == "successor-binding":
-    assert 'continuation_args=(--successor-run-id "$GITHUB_RUN_ID")' in text
-elif mutation == "resume-successor-binding":
-    assert '              --successor-run-id "$GITHUB_RUN_ID"\n' in text
-elif mutation == "both-successor-bindings":
-    assert '--successor-run-id "$GITHUB_RUN_ID"' not in text
-text = prefix + text + suffix
-if mutation == "wrong-policy":
-    text += '\n# --policy-json "$policy_json"\n'
-path.write_text(text)
-PY
-  assert_fail "live data baseline binding mutation $baseline_mutation" \
-    "oci-live-data-rollout is missing failed-deploy rollback baseline binding"
-done
-
-reset_fixtures
-write_complete_oci_set
-sed -i.bak \
-  '/^      resume_recovery_run_id:/,/^        type: string$/d' \
-  "$tmp_dir/oci-ghcr-cache-recovery.yml"
-rm "$tmp_dir/oci-ghcr-cache-recovery.yml.bak"
-assert_fail "cache recovery without resume selector" \
-  "oci-ghcr-cache-recovery must expose exactly these workflow_dispatch inputs"
-
-reset_fixtures
-write_complete_oci_set
-sed -i.bak \
-  's/Upload immutable pre-rebind plan before rollout/Upload transition plan after rollout/' \
-  "$tmp_dir/oci-ghcr-cache-recovery.yml"
-rm "$tmp_dir/oci-ghcr-cache-recovery.yml.bak"
-assert_fail "cache recovery without pre-mutation plan upload" \
-  "oci-ghcr-cache-recovery is missing pre-mutation plan persistence"
-
-reset_fixtures
-write_complete_oci_set
 cat > "$tmp_dir/safe space.yml" <<'YAML'
 name: safe space
 on:
@@ -1734,16 +1391,6 @@ reset_fixtures
 write_complete_oci_set
 copy_named_workflow_fixture "$tmp_dir" "$ROOT_DIR/.github/workflows/production-build.yml" 'nested/rogue.yml'
 assert_fail "local workflow nested path" "local workflow directory contained an unsafe path"
-
-reset_fixtures
-write_complete_oci_set
-rm "$tmp_dir/oci-migrate.yml"
-assert_fail "partial OCI set" "expected $full_set; found"
-
-reset_fixtures
-write_complete_oci_set
-rm "$tmp_dir/oci-migration-recovery.yml"
-assert_fail "partial OCI set without migration recovery" "expected $full_set; found"
 
 reset_fixtures
 write_complete_oci_set
@@ -2014,52 +1661,6 @@ assert_fail "control exception outside disk observation" "must check out inputs.
 
 reset_fixtures
 write_complete_oci_set
-sed -i.bak '/environment:/,+1d' "$tmp_dir/oci-migrate.yml"
-rm "$tmp_dir/oci-migrate.yml.bak"
-assert_fail "missing protected environment" "must use reviewer-gated oci-migration"
-
-reset_fixtures
-write_complete_oci_set
-sed -i.bak '/environment:/,+1d' "$tmp_dir/oci-migration-recovery.yml"
-rm "$tmp_dir/oci-migration-recovery.yml.bak"
-assert_fail "missing recovery protected environment" \
-  "must use reviewer-gated azure-migration-recovery"
-
-reset_fixtures
-write_complete_oci_set
-sed -i.bak \
-  's/AZURE_MIGRATION_RECOVERY_CREDENTIALS/OCI_MIGRATION_AZURE_CREDENTIALS/' \
-  "$tmp_dir/oci-migration-recovery.yml"
-rm "$tmp_dir/oci-migration-recovery.yml.bak"
-assert_fail "recovery with broad migration credential" \
-  "must use the dedicated Azure stop-only credential"
-
-reset_fixtures
-write_complete_oci_set
-sed -i.bak '/az aks stop/i\
-          az aks start --name betstan-aks' "$tmp_dir/oci-migration-recovery.yml"
-rm "$tmp_dir/oci-migration-recovery.yml.bak"
-assert_fail "recovery with Azure start permission" \
-  "must never start, create, resize, or delete Azure compute"
-
-reset_fixtures
-write_complete_oci_set
-sed -i.bak \
-  "s/vars.OCI_MIGRATION_RECOVERY_ENABLED == 'true'/true/" \
-  "$tmp_dir/oci-migration-recovery.yml"
-rm "$tmp_dir/oci-migration-recovery.yml.bak"
-assert_fail "recovery schedule without activation guard" \
-  "schedule must retain the explicit false-by-default activation guard"
-
-reset_fixtures
-write_complete_oci_set
-sed -i.bak 's/86400/172800/' "$tmp_dir/oci-migration-recovery.yml"
-rm "$tmp_dir/oci-migration-recovery.yml.bak"
-assert_fail "recovery schedule with unbounded arm deadline" \
-  "schedule arm deadline must be bounded to one day"
-
-reset_fixtures
-write_complete_oci_set
 sed -i.bak 's/github.event.workflow_run.head_sha/github.sha/g' "$tmp_dir/oci-production-build.yml"
 rm "$tmp_dir/oci-production-build.yml.bak"
 assert_fail "downstream workflow SHA" "must use the upstream workflow_run head SHA"
@@ -2154,83 +1755,6 @@ sed -i.bak '/terraform apply/i\
           echo "${{ secrets[\"OCI_CLI_USER\"] }}"' "$tmp_dir/oci-infrastructure.yml"
 rm "$tmp_dir/oci-infrastructure.yml.bak"
 assert_pass "$full_set"
-
-reset_fixtures
-write_complete_oci_set
-sed -i.bak "/steps.accepted.outcome != 'success'/d" \
-  "$tmp_dir/oci-live-betting-activate.yml"
-rm "$tmp_dir/oci-live-betting-activate.yml.bak"
-assert_fail \
-  "activation without automatic disable" \
-  "is missing failure-triggered disable gate"
-
-reset_fixtures
-write_complete_oci_set
-sed -i.bak 's#node dist/scripts/SetUserRole.js#node missing/SetUserRole.js#g' \
-  "$tmp_dir/oci-live-betting-activate.yml"
-rm "$tmp_dir/oci-live-betting-activate.yml.bak"
-assert_fail \
-  "activation without compiled role operator" \
-  "is missing compiled reusable administrator operator"
-
-reset_fixtures
-write_complete_oci_set
-sed -i.bak 's#LIVE_ACCEPTANCE_USERNAME: betstan-e2e-protected-v2#LIVE_ACCEPTANCE_USERNAME: live-e2e-${GITHUB_RUN_ID}#' \
-  "$tmp_dir/oci-live-betting-activate.yml"
-rm "$tmp_dir/oci-live-betting-activate.yml.bak"
-assert_fail \
-  "activation without dedicated reusable account" \
-  "is missing dedicated reusable validation account"
-
-reset_fixtures
-write_complete_oci_set
-sed -i.bak '/secrets.LIVE_ACCEPTANCE_PASSWORD/d' \
-  "$tmp_dir/oci-live-betting-activate.yml"
-rm "$tmp_dir/oci-live-betting-activate.yml.bak"
-assert_fail \
-  "activation without protected reusable credential" \
-  "is missing protected reusable-account credential"
-
-reset_fixtures
-write_complete_oci_set
-python3 - "$tmp_dir/oci-live-betting-activate.yml" <<'PY'
-from pathlib import Path
-import sys
-
-path = Path(sys.argv[1])
-text = path.read_text()
-binding = "LIVE_ACCEPTANCE_PASSWORD: ${{ secrets.LIVE_ACCEPTANCE_PASSWORD }}"
-replacement = "LIVE_ACCEPTANCE_PASSWORD" + ": omitted"
-path.write_text(text.replace(binding, replacement, 1))
-PY
-assert_fail \
-  "activation with incomplete credential scoping" \
-  "must scope the protected reusable-account credential to four exact steps"
-
-reset_fixtures
-write_complete_oci_set
-sed -i.bak '/cleanup-live-acceptance-slips-stan.sh/a\
-              node dist/scripts/DeleteUser.js' \
-  "$tmp_dir/oci-live-betting-activate.yml"
-rm "$tmp_dir/oci-live-betting-activate.yml.bak"
-assert_fail \
-  "activation deleting reusable account" \
-  "must retain the reusable validation account"
-
-reset_fixtures
-write_complete_oci_set
-python3 - "$tmp_dir/oci-live-betting-activate.yml" <<'PY'
-from pathlib import Path
-import sys
-
-path = Path(sys.argv[1])
-text = path.read_text()
-needle = "run: ./infra/oci/scripts/revalidate-live-activation-stan.sh"
-path.write_text(text.replace(needle, "run: echo skipped-revalidation", 1))
-PY
-assert_fail \
-  "activation with only two release revalidations" \
-  "must revalidate before mutation, acceptance, and permanent activation"
 
 reset_fixtures
 write_complete_oci_set
@@ -2377,16 +1901,6 @@ rm "$tmp_dir/oci-live-betting-disable.yml.bak"
 assert_fail \
   "disable without final dark reassertion" \
   "is missing workflow-level dark reassertion"
-
-reset_fixtures
-write_complete_oci_set
-sed -i.bak \
-  's#actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444#actions/setup-node@v4#' \
-  "$tmp_dir/oci-live-betting-activate.yml"
-rm "$tmp_dir/oci-live-betting-activate.yml.bak"
-assert_fail \
-  "activation with mutable action" \
-  "must pin actions/setup-node to a full 40-character lowercase hex commit SHA"
 
 reset_fixtures
 write_complete_oci_set
