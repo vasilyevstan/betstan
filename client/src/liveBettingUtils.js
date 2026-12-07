@@ -75,7 +75,7 @@ export const TENNIS_LIVE_MARKET_LABELS = Object.freeze({
   TENNIS_CURRENT_GAME_WINNER: 'Current game winner',
   TENNIS_NEXT_GAME_WINNER: 'Next game winner',
   TENNIS_NEXT_POINT_WINNER: 'Next point winner',
-  TENNIS_NEXT_OUT: 'Next out',
+  TENNIS_NEXT_OUT: 'Who hits the next rally ball out?',
   TENNIS_DEUCE: 'Deuce: Yes/No',
 });
 
@@ -358,6 +358,41 @@ const mergeEqualSequenceTerminalHistory = (currentEvent, nextEvent) => {
   };
 };
 
+/**
+ * Tennis publishes no market list while points are played between betting windows. Keep the
+ * previous window's markets on screen, suspended, so the card does not empty every interval.
+ * Display only: selection already requires an OPEN market and OPEN event betting.
+ * Only consecutive (or identical) sequences carry markets, so a missed update never revives an
+ * older window; after a gap the card shows the market guide until the next window opens.
+ */
+const retainPausedTennisMarkets = (currentEvent, nextEvent) => {
+  const live = nextEvent?.live;
+  const previous = currentEvent?.live?.currentMarkets;
+  const currentSequence = getLiveSequence(currentEvent);
+  const nextSequence = getLiveSequence(nextEvent);
+  if (
+    currentSequence === null
+    || nextSequence === null
+    || (nextSequence !== currentSequence && nextSequence !== currentSequence + 1)
+    || nextEvent?.sport !== 'TENNIS'
+    || live?.phase !== 'TENNIS_PLAY'
+    || live?.bettingStatus !== 'SUSPENDED'
+    || (Array.isArray(live.currentMarkets) && live.currentMarkets.length > 0)
+    || !Array.isArray(previous)
+    || previous.length === 0
+  ) {
+    return nextEvent;
+  }
+
+  return {
+    ...nextEvent,
+    live: {
+      ...live,
+      currentMarkets: previous.map((market) => ({ ...market, status: LIVE_MARKET_STATUS.SUSPENDED })),
+    },
+  };
+};
+
 export const applyLiveSnapshotUpdate = (currentEvents, nextEvent) => {
   const existingEvents = Array.isArray(currentEvents) ? currentEvents : [];
   const eventId = normalizeText(nextEvent?.eventId);
@@ -391,7 +426,7 @@ export const applyLiveSnapshotUpdate = (currentEvents, nextEvent) => {
 
   const nextEvents = [...existingEvents];
   if (currentIndex >= 0) {
-    nextEvents[currentIndex] = nextEvent;
+    nextEvents[currentIndex] = retainPausedTennisMarkets(currentEvent, nextEvent);
   } else {
     nextEvents.push(nextEvent);
   }
@@ -416,7 +451,7 @@ export const mergeAuthoritativeEventList = (currentEvents, nextEvents) => {
         return currentEvent;
       }
 
-      return mergeEqualSequenceTerminalHistory(currentEvent, event);
+      return retainPausedTennisMarkets(currentEvent, mergeEqualSequenceTerminalHistory(currentEvent, event));
     })
     .filter(Boolean);
 
@@ -515,6 +550,26 @@ export const getMatchProgressValue = (liveState) => {
   const totalMinutes = Math.min(100, Math.max(0, minute + addedTime));
 
   return Math.round((totalMinutes / 100) * 100);
+};
+
+const TENNIS_SET_OUTCOME = /(?:^|[:_])SETS_(2_0|2_1|1_2|0_2)$/;
+
+/**
+ * Names the winner of a correct-set-score outcome: SETS_1_2 reads "<away> 2–1". Accepts the
+ * outcome key or any stored identifier ending in it (selection, odds or outcome id); returns ''
+ * for anything else so callers keep their own label.
+ */
+export const formatTennisSetScore = (value, home, away) => {
+  const match = TENNIS_SET_OUTCOME.exec(normalizeText(value));
+  if (!match) {
+    return '';
+  }
+
+  const [homeSets, awaySets] = match[1].split('_').map(Number);
+  const winner = homeSets > awaySets
+    ? normalizeText(home) || 'First player'
+    : normalizeText(away) || 'Second player';
+  return `${winner} ${Math.max(homeSets, awaySets)}–${Math.min(homeSets, awaySets)}`;
 };
 
 export const getSideLabel = (side, event) => {
@@ -700,6 +755,13 @@ export const isLiveMarketSelectable = (event, market, now = Date.now()) => {
  * is missing or unrecognized.
  */
 export const getMarketSelectionLabel = (market, selection, event) => {
+  if (market?.marketType === 'TENNIS_CORRECT_SET_SCORE') {
+    const named = formatTennisSetScore(selection?.selectionId, event?.home, event?.away);
+    if (named) {
+      return named;
+    }
+  }
+
   const explicitLabel = normalizeText(selection?.label);
   if (explicitLabel) {
     return explicitLabel;
@@ -834,11 +896,16 @@ export const formatLegacyLiveSelectionLabel = (value, row, perspective = 'select
   if (row?.sport === 'TENNIS') {
     const prefix = `${row.marketId}:${row.marketVersion}:`;
     const outcome = typeof value === 'string' && value.startsWith(prefix) ? value.slice(prefix.length) : value;
-    if (outcome === 'HOME' || outcome === 'AWAY') return outcome === 'HOME' ? row.home || 'First player' : row.away || 'Second player';
+    const players = buildPseudoEventFromName(row.eventName);
+    const home = row.home || players?.home;
+    const away = row.away || players?.away;
+    if (outcome === 'HOME' || outcome === 'AWAY') return outcome === 'HOME' ? home || 'First player' : away || 'Second player';
     if (outcome === 'YES' || outcome === 'NO') return outcome === 'YES' ? 'Yes' : 'No';
-    const sets = typeof outcome === 'string' && /^SETS_(2_[01]|[01]_2)$/.test(outcome);
-    if (sets) return outcome.slice(5).replace('_', '–');
-    return value;
+    // Stored set-score names predate named labels ("1–2"); the row's own ids carry the outcome.
+    const sets = formatTennisSetScore(outcome, home, away) || (perspective === 'selected'
+      ? formatTennisSetScore(row.selectionId, home, away) || formatTennisSetScore(row.oddsId, home, away)
+      : '');
+    return sets || value;
   }
   if (!looksLikeRawLiveSelectionLabel(value)) {
     return value;
@@ -918,7 +985,7 @@ export const getMarketAvailabilityLabel = (event, market, now = Date.now()) => {
   }
 
   if (event?.live?.bettingStatus !== 'OPEN') {
-    return 'Event betting unavailable';
+    return event?.sport === 'TENNIS' && event.live?.bettingStatus === 'SUSPENDED' ? 'Temporarily suspended' : 'Event betting unavailable';
   }
 
   if (market?.status === LIVE_MARKET_STATUS.SUSPENDED) {
