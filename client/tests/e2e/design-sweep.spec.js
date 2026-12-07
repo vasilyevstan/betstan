@@ -53,3 +53,43 @@ for (const [name, viewport] of Object.entries(viewports)) {
     });
   }
 }
+
+test('maintenance banner fits every theme and viewport', async ({ page }, testInfo) => {
+  test.setTimeout(60 * 1000);
+  await installAppApiMocks(page, createLiveBettingMockState());
+  await page.route('**/maintenance.json', (route) => route.fulfill({
+    status: 200, contentType: 'application/json', body: '{"maintenance":true}',
+  }));
+  for (const [name, viewport] of Object.entries(viewports)) {
+    for (const theme of ['dark', 'light']) {
+      await page.setViewportSize(viewport);
+      await page.goto(`/?theme=${theme}`);
+      const banner = page.getByRole('status').filter({ hasText: 'Scheduled maintenance:' });
+      await expect(banner).toHaveText('Scheduled maintenance: betting is temporarily paused.');
+      const evidence = await banner.evaluate((element) => {
+        const rgb = (value) => value.match(/[\d.]+/g).slice(0, 3).map(Number);
+        const luminance = (value) => {
+          const [r, g, b] = rgb(value).map((channel) => {
+            const c = channel / 255;
+            return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+          });
+          return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        };
+        const style = getComputedStyle(element);
+        const [light, dark] = [luminance(style.color), luminance(style.backgroundColor)].sort((a, b) => b - a);
+        const box = element.getBoundingClientRect();
+        const main = document.querySelector('#main-content').getBoundingClientRect();
+        return {
+          contrast: (light + 0.05) / (dark + 0.05),
+          overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          aboveMain: box.bottom <= main.top,
+        };
+      });
+      const where = `${name} ${theme}`;
+      expect(evidence.contrast, `${where} banner contrast`).toBeGreaterThanOrEqual(4.5);
+      expect(evidence.overflow, `${where} horizontal overflow`).toBeLessThanOrEqual(1);
+      expect(evidence.aboveMain, `${where} banner above the page`).toBe(true);
+      await page.screenshot({ path: testInfo.outputPath(`maintenance-${name}-${theme}.png`) });
+    }
+  }
+});

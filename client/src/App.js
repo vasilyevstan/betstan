@@ -16,6 +16,7 @@ import Telemetry from './pages/Telemetry';
 import getRouteIdentity from './routeIdentity';
 import { BET_KIND } from './liveBettingUtils';
 import BackofficeMarkets, { BackofficeMarketDesigner } from './pages/account/BackofficeMarkets';
+import useMaintenanceNotice from './hook/useMaintenanceNotice';
 import './styles/markets.css';
 
 const allowedVariants = new Set(['v1', 'v2', 'v3']);
@@ -43,6 +44,7 @@ const App = () => {
   const theme = useMemo(() => getTheme(location.search), [location.search]);
   const isTelemetryRoute = routeIdentity === '/telemetry';
 
+  const maintenance = useMaintenanceNotice();
   const [currentUser, setCurrentUser] = useState();
   const [isCurrentUserResolved, setIsCurrentUserResolved] = useState(false);
   // A failed lookup still resolves (so account pages carry on as signed out), but it does not
@@ -155,6 +157,9 @@ const App = () => {
     <Header currentUser={currentUser} uiVariant={uiVariant} theme={theme} />
 
     <div className={`container-fluid app-shell__content app-shell__content--${uiVariant}`}>
+      {maintenance && <p className="alert alert-warning app-maintenance-notice" role="status">
+        <strong>Scheduled maintenance:</strong> betting is temporarily paused.
+      </p>}
       <div className={`app-desk${isTelemetryRoute ? ' app-desk--full' : ''}`}>
         <div className="app-desk__main">
           <main
