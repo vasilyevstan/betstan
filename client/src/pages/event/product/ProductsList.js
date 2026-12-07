@@ -37,7 +37,9 @@ const HandleProducts = ({
     if ((sport === 'FOOTBALL' && product.type === 'CS') || (sport === 'TENNIS'
       && ['TENNIS_MATCH_WINNER', 'TENNIS_CORRECT_SET_SCORE', 'TENNIS_OPENING_GAME_WINNER'].includes(product.type))) {
       return <ProductCS
+        away={away}
         eventId={eventId}
+        home={home}
         key={product.id}
         onSelectionPlaced={onSelectionPlaced}
         product={product}

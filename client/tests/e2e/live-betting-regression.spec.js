@@ -1701,7 +1701,8 @@ test('mixed pre-match cards share a width and tennis countdown fills its odds ro
     time, status: 'NO_RESULT', sport: 'TENNIS', visibility: 'ONLINE',
     products: [
       { id: 'win', type: 'TENNIS_MATCH_WINNER', name: 'Who will win?', odds: odds(['First player', 'Second player']) },
-      { id: 'sets', type: 'TENNIS_CORRECT_SET_SCORE', name: 'Correct score (sets)', odds: odds(['2–0', '2–1', '1–2', '0–2']) },
+      { id: 'sets', type: 'TENNIS_CORRECT_SET_SCORE', name: 'Correct score (sets)', odds: ['2_0', '2_1', '1_2', '0_2']
+        .map(score => ({ id: `sets_SETS_${score}`, outcomeKey: `SETS_${score}`, name: score.replace('_', '–'), value: 2 })) },
       { id: 'game', type: 'TENNIS_OPENING_GAME_WINNER', name: 'Opening game winner', odds: odds(['First player', 'Second player']) },
     ], live: { phase: 'PRE_MATCH', kickoffAt: time, bettingStatus: 'CLOSED', currentMarkets: [] } };
   const football = state.events.find(item => item.eventId === 'prematch-1');
@@ -1727,6 +1728,7 @@ test('mixed pre-match cards share a width and tennis countdown fills its odds ro
         (box.top === buttons[i - 1].top && Math.abs(box.right - grid.getBoundingClientRect().right) <= 1)));
     }));
     expect(tennisRows).toEqual([true, true, true]);
+    await expect(tennisCard.getByRole('button', { name: /Correct score \(sets\) Second player 2–1 at 2/ })).toBeVisible();
     if (width === 1600) await shelf.screenshot({ path: testInfo.outputPath('mixed-pre-match.png') });
     const card = page.getByRole('region', { name: 'Starting soon' }).getByRole('article', { name: event.name });
     await expect(card.getByText('Tennis', { exact: true })).toBeVisible();
@@ -1775,7 +1777,7 @@ test('paired live cards contain long tennis names and group only the remaining s
         sets, homeGames: width === 320 ? 6 : 1, awayGames: width === 320 ? 6 : 1,
         homePoints: width === 320 ? 11 : 0, awayPoints: width === 320 ? 10 : 0, tiebreak: width === 320, server: 'HOME',
       }, currentMarkets: [{ ...football.live.currentMarkets[0], marketType: 'TENNIS_CORRECT_SET_SCORE', marketId: 'court-sets',
-        selections: labels.map(label => ({ selectionId: label, side: 'NONE', label, odds: 2.45 })) }] } }];
+        selections: labels.map(label => ({ selectionId: `court-sets:1:SETS_${label.replace('–', '_')}`, side: 'NONE', label, odds: 2.45 })) }] } }];
     await page.setViewportSize({ width, height: 900 });
     await page.goto(`/?theme=${width === 390 ? 'dark' : 'light'}`);
     await feed.waitForSource();
@@ -1795,6 +1797,7 @@ test('paired live cards contain long tennis names and group only the remaining s
     }
     const buttons = card.locator('[data-market-type="TENNIS_CORRECT_SET_SCORE"] button');
     await expect(buttons).toHaveCount(labels.length);
+    await expect(buttons.filter({ hasText: `${away} 2–1` })).toHaveCount(1);
     const sizes = await buttons.evaluateAll(nodes => nodes.map(node => {
       const { top, width, height } = node.getBoundingClientRect();
       return { top, width, height };
