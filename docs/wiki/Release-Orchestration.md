@@ -68,7 +68,7 @@ equal the current `master` head.
    reclaimed.
 5. Upload the running deployment set as the `oci-release-baseline-<run>-1`
    artifact.
-6. Hold (or enter) the maintenance fence and run migrations and backfills.
+6. Hold the maintenance fence (idempotent from any state, including an outage with writers already at zero) and run migrations and backfills.
 7. Deploy the digests, bind release evidence to the deployment provenance and
    run the fenced validation loop.
 8. Release the lock, then release the fence.

@@ -363,13 +363,12 @@ jobs:
             *" fence=$FENCE_AT_START") ;;
             *) echo "fence state changed before the lock was held: $status" >&2; exit 1 ;;
           esac
-          if [ "$FENCE_AT_START" = "true" ]; then
-            # An interrupted earlier release left production fenced; keep
-            # writers held, the deploy re-creates them from the manifests.
-            ./infra/oci/scripts/live-data-maintenance-stan.sh hold
-          else
-            ./infra/oci/scripts/live-data-maintenance-stan.sh enter
-          fi
+          # hold is idempotent from any state: running, fenced by an earlier
+          # failed release, or unfenced with writers already at zero. The
+          # deploy re-creates writers from the manifests; nothing restores a
+          # captured baseline, so enter's running-writers precondition is
+          # not needed and would block recovery from an outage.
+          ./infra/oci/scripts/live-data-maintenance-stan.sh hold
 
       - name: Run idempotent data migrations
         id: migrate
