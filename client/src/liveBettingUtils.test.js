@@ -1,4 +1,5 @@
 import {
+  applyLiveSnapshotUpdate,
   buildFinishedMatchTimeline,
   COUNTDOWN_LIVE_MARKET_TYPE,
   COUNTDOWN_WINDOW_MS,
@@ -8,6 +9,7 @@ import {
   formatLegacyLiveSelectionLabel,
   formatLiveMarketType,
   formatRowOutcome,
+  formatTennisSetScore,
   getMarketAvailabilityLabel,
   getMarketSelectionLabel,
   getScheduledKickoffTime,
@@ -542,7 +544,16 @@ describe('formatLegacyLiveSelectionLabel', () => {
       marketId: 'm:s2g1:TENNIS_CURRENT_GAME_WINNER', oddsName: 'First player' };
     expect(formatLegacyLiveSelectionLabel(row.oddsName, row)).toBe('First player');
     expect(formatLegacyLiveSelectionLabel(`${row.marketId}:1:AWAY`, row, 'winning')).toBe('Second player');
-    expect(formatLegacyLiveSelectionLabel('SETS_1_2', row, 'winning')).toBe('1–2');
+    expect(formatLegacyLiveSelectionLabel('SETS_1_2', row, 'winning')).toBe('Second player 2–1');
+  });
+  it('names the set-score winner on stored live and pre-match tennis rows, including old unnamed labels', () => {
+    const live = { sport: 'TENNIS', home: 'Alex Rowan', away: 'Bea Quinn', marketId: 'm', marketVersion: 1,
+      selectionId: 'm:1:SETS_1_2', oddsName: '1–2' };
+    expect(formatLegacyLiveSelectionLabel(live.oddsName, live)).toBe('Bea Quinn 2–1');
+    expect(formatLegacyLiveSelectionLabel('m:1:SETS_2_0', live, 'winning')).toBe('Alex Rowan 2–0');
+    const preMatch = { sport: 'TENNIS', eventName: 'Alex Rowan - Bea Quinn', oddsId: 'p_SETS_0_2', oddsName: '0–2' };
+    expect(formatLegacyLiveSelectionLabel(preMatch.oddsName, preMatch)).toBe('Bea Quinn 2–0');
+    expect(formatLegacyLiveSelectionLabel('Bea Quinn', { ...preMatch, oddsId: 'w_AWAY' })).toBe('Bea Quinn');
   });
   it('leaves an already-readable label unchanged for backward compatibility', () => {
     expect(formatLegacyLiveSelectionLabel('Team A', {})).toBe('Team A');
@@ -716,5 +727,68 @@ describe('formatRowOutcome winning-selection normalization', () => {
     };
 
     expect(formatRowOutcome(row)).toBe('Lost · Winner: Next Corner Kick: Sharks');
+  });
+});
+
+describe('tennis set scores', () => {
+  it('names the winning player and orders the score winner-first', () => {
+    expect(formatTennisSetScore('SETS_2_0', 'Alex', 'Bea')).toBe('Alex 2–0');
+    expect(formatTennisSetScore('SETS_2_1', 'Alex', 'Bea')).toBe('Alex 2–1');
+    expect(formatTennisSetScore('m:1:SETS_1_2', 'Alex', 'Bea')).toBe('Bea 2–1');
+    expect(formatTennisSetScore('p_SETS_0_2', 'Alex', 'Bea')).toBe('Bea 2–0');
+    expect(formatTennisSetScore('SETS_1_2')).toBe('Second player 2–1');
+    expect(formatTennisSetScore('SETS_3_0', 'Alex', 'Bea')).toBe('');
+    expect(formatTennisSetScore('two-one', 'Alex', 'Bea')).toBe('');
+  });
+
+  it('labels live correct-set-score selections by player and leaves other markets alone', () => {
+    const event = { home: 'Alex', away: 'Bea' };
+    const sets = { marketType: 'TENNIS_CORRECT_SET_SCORE' };
+    expect(getMarketSelectionLabel(sets, { selectionId: 'm:1:SETS_1_2', side: 'NONE', label: '1–2' }, event)).toBe('Bea 2–1');
+    expect(getMarketSelectionLabel(sets, { selectionId: '2–0', side: 'NONE', label: '2–0' }, event)).toBe('2–0');
+    expect(getMarketSelectionLabel({ marketType: 'TENNIS_MATCH_WINNER' }, { selectionId: 'm:1:HOME', side: 'HOME', label: 'Alex' }, event))
+      .toBe('Alex');
+  });
+});
+
+describe('paused tennis markets', () => {
+  const market = { marketId: 'm', marketVersion: 1, quoteVersion: 4, status: LIVE_MARKET_STATUS.OPEN, selections: [] };
+  const tennis = (sequence, live) => ({ eventId: 'T', sport: 'TENNIS', live: { sequence, phase: 'TENNIS_PLAY', ...live } });
+  const window = tennis(4, { bettingStatus: 'OPEN', currentMarkets: [market] });
+  const point = tennis(5, { bettingStatus: 'SUSPENDED', currentMarkets: [] });
+
+  it('keeps the previous window markets visible but suspended while points are played', () => {
+    const paused = applyLiveSnapshotUpdate([window], point).events[0];
+    expect(paused.live.currentMarkets).toEqual([{ ...market, status: LIVE_MARKET_STATUS.SUSPENDED }]);
+    expect(paused.live.bettingStatus).toBe('SUSPENDED');
+    const still = applyLiveSnapshotUpdate([paused], tennis(6, { bettingStatus: 'SUSPENDED', currentMarkets: [] })).events[0];
+    expect(still.live.currentMarkets).toEqual(paused.live.currentMarkets);
+    const reopened = tennis(7, { bettingStatus: 'OPEN', currentMarkets: [{ ...market, quoteVersion: 7 }] });
+    expect(applyLiveSnapshotUpdate([still], reopened).events[0]).toBe(reopened);
+    expect(mergeAuthoritativeEventList([window], [point])[0].live.currentMarkets[0].status).toBe(LIVE_MARKET_STATUS.SUSPENDED);
+  });
+
+  it('labels a paused tennis market as temporarily suspended without changing football wording', () => {
+    const now = Date.now();
+    const paused = { ...point, time: new Date(now - 60000).toISOString(), status: 'NO_RESULT', liveEnabled: true };
+    expect(getMarketAvailabilityLabel(paused, { ...market, status: LIVE_MARKET_STATUS.SUSPENDED }, now)).toBe('Temporarily suspended');
+    expect(getMarketAvailabilityLabel({ ...paused, sport: 'FOOTBALL', live: { ...paused.live, phase: 'FIRST_HALF' } },
+      { ...market, status: LIVE_MARKET_STATUS.SUSPENDED }, now)).toBe('Event betting unavailable');
+  });
+
+  it('does not retain markets after the match, for football or for a first snapshot', () => {
+    const final = tennis(9, { phase: 'FULL_TIME', bettingStatus: 'CLOSED', currentMarkets: [] });
+    expect(applyLiveSnapshotUpdate([window], final).events[0]).toBe(final);
+    const football = { ...point, sport: 'FOOTBALL' };
+    expect(applyLiveSnapshotUpdate([{ ...window, sport: 'FOOTBALL' }], football).events[0]).toBe(football);
+    expect(applyLiveSnapshotUpdate([], point).events[0]).toBe(point);
+  });
+
+  it('never revives an older window after missed updates, but keeps it on an equal-sequence poll', () => {
+    const late = tennis(40, { bettingStatus: 'SUSPENDED', currentMarkets: [] });
+    expect(applyLiveSnapshotUpdate([window], late).events[0].live.currentMarkets).toEqual([]);
+    expect(mergeAuthoritativeEventList([window], [late])[0].live.currentMarkets).toEqual([]);
+    const paused = applyLiveSnapshotUpdate([window], point).events[0];
+    expect(mergeAuthoritativeEventList([paused], [point])[0].live.currentMarkets).toEqual(paused.live.currentMarkets);
   });
 });

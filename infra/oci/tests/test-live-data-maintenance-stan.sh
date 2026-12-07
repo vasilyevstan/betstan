@@ -365,6 +365,57 @@ grep -Fq 'acme-challenge' "$stub_state/server-snippet" ||
   fail "an already fenced legacy snippet was not migrated to the ACME-safe snippet"
 run_maintenance release
 
+fence_status_output() {
+  PATH="$stub_bin:$PATH" \
+  STUB_STATE_DIR="$stub_state" \
+  STATE_FILE="$state_file" \
+  OCI_K8S_NAMESPACE=betstan-oci \
+  WAIT_ATTEMPTS=2 \
+  WAIT_SECONDS=1 \
+    "$SCRIPT" fence-status
+}
+run_maintenance fence-writes
+grep -Fxq 'location = /maintenance.json {' "$stub_state/server-snippet" ||
+  fail "the write fence did not publish the maintenance flag location"
+grep -Fxq "  return 200 '{\"maintenance\":true}';" "$stub_state/server-snippet" ||
+  fail "the maintenance flag did not report maintenance"
+fence_status_output | grep -Fq 'fence=true' ||
+  fail "the fence with the maintenance flag was not reported as fenced"
+run_maintenance release
+if grep -Fq 'maintenance.json' "$stub_state/server-snippet"; then
+  fail "fence release retained the maintenance flag"
+fi
+fence_status_output | grep -Fq 'fence=false' ||
+  fail "the released fence was not reported as unfenced"
+# A fence held by the previous release (no maintenance flag) stays recognised and is upgraded.
+sed '/^location = \/maintenance.json {$/,$d' <<'EOF' >"$stub_state/server-snippet"
+set $betstan_www_redirect "";
+if ($host = "www.betstan.xyz") {
+  set $betstan_www_redirect "1";
+}
+if ($uri ~ ^/\.well-known/acme-challenge/) {
+  set $betstan_www_redirect "";
+}
+if ($betstan_www_redirect) {
+  return 308 https://betstan.xyz$request_uri;
+}
+if ($request_method !~ ^(GET|HEAD|OPTIONS)$) {
+  return 503;
+}
+location = /maintenance.json {
+EOF
+fence_status_output | grep -Fq 'fence=true' ||
+  fail "a fence held without the maintenance flag was not reported as fenced"
+run_maintenance fence-writes
+grep -Fq 'location = /maintenance.json' "$stub_state/server-snippet" ||
+  fail "a fence held without the maintenance flag was not upgraded"
+sed -i.bak 's/"maintenance":true/"maintenance":false/' "$stub_state/server-snippet"
+if run_maintenance fence-writes >/dev/null 2>&1; then
+  fail "an altered maintenance flag snippet was accepted"
+fi
+mv "$stub_state/server-snippet.bak" "$stub_state/server-snippet"
+run_maintenance release
+
 printf '2\n' >"$stub_state/unstable/event"
 : >"$stub_state/kubectl.log"
 run_maintenance enter

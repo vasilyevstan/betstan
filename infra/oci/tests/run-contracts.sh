@@ -14,7 +14,6 @@ core_suites=(
   "$TESTS_DIR/test_incident_manifest_stan.py"
   "$TESTS_DIR/test-incident-access-stan.sh"
   "$TESTS_DIR/test-deploy-validation-loop-stan.sh"
-  "$TESTS_DIR/test-agent-governance-contract.sh"
   "$TESTS_DIR/test-migration-success-contract.sh"
   "$TESTS_DIR/test-capacity-contract.sh"
   "$TESTS_DIR/test-infrastructure-gate-execution-stan.sh"

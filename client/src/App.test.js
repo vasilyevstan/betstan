@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import App from './App';
+import { MAINTENANCE_POLL_MS } from './hook/useMaintenanceNotice';
 
 jest.mock('axios', () => ({
   get: jest.fn(),
@@ -509,5 +510,79 @@ describe('App auth routes', () => {
 
     expect(screen.getByTestId('events')).toBeInTheDocument();
     expect(screen.queryByText('Forgot password page')).not.toBeInTheDocument();
+  });
+});
+
+describe('App maintenance notice', () => {
+  const realSetInterval = window.setInterval;
+  const notice = () => screen.queryByText('Scheduled maintenance:', { exact: false });
+  const answer = (body, ok = true) => ({ ok, json: async () => body });
+  let poll;
+
+  beforeEach(() => {
+    axios.get.mockReset();
+    axios.post.mockReset();
+    axios.get.mockResolvedValue({ data: { currentUser: null } });
+    axios.post.mockResolvedValue({});
+    poll = undefined;
+    window.fetch = jest.fn();
+    jest.spyOn(window, 'setInterval').mockImplementation((callback, ms, ...rest) => {
+      if (ms === MAINTENANCE_POLL_MS) {
+        poll = callback;
+        return 0;
+      }
+      return realSetInterval(callback, ms, ...rest);
+    });
+  });
+
+  afterEach(() => {
+    window.setInterval.mockRestore();
+    delete window.fetch;
+    delete document.visibilityState;
+  });
+
+  const check = async (response) => {
+    window.fetch.mockResolvedValueOnce(response);
+    await act(async () => { poll(); });
+  };
+
+  it('shows the banner only while the write fence reports maintenance', async () => {
+    window.fetch.mockResolvedValueOnce(answer({ maintenance: true }));
+    await act(async () => { renderApp('/'); });
+    expect(window.fetch).toHaveBeenCalledWith('/maintenance.json', { cache: 'no-store' });
+    expect(screen.getByRole('status')).toHaveTextContent('Scheduled maintenance: betting is temporarily paused.');
+    expect(screen.getByRole('status')).toHaveClass('alert', 'alert-warning');
+
+    await check(answer({ maintenance: false }));
+    expect(notice()).not.toBeInTheDocument();
+  });
+
+  it('keeps the last state when the answer is unreadable', async () => {
+    window.fetch.mockResolvedValueOnce(answer({ maintenance: false }));
+    await act(async () => { renderApp('/'); });
+    expect(notice()).not.toBeInTheDocument();
+
+    await check(answer({ maintenance: true }));
+    expect(notice()).toBeInTheDocument();
+    await check(answer({ maintenance: false }, false));
+    await check({ ok: true, json: async () => { throw new SyntaxError('index.html'); } });
+    await check(answer({ maintenance: 'no' }));
+    window.fetch.mockRejectedValueOnce(new TypeError('offline'));
+    await act(async () => { poll(); });
+    expect(notice()).toBeInTheDocument();
+  });
+
+  it('does not poll a hidden tab and checks again when it becomes visible', async () => {
+    window.fetch.mockResolvedValueOnce(answer({ maintenance: false }));
+    await act(async () => { renderApp('/'); });
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    await act(async () => { poll(); });
+    expect(window.fetch).toHaveBeenCalledTimes(1);
+
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+    window.fetch.mockResolvedValueOnce(answer({ maintenance: true }));
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(window.fetch).toHaveBeenCalledTimes(2);
+    expect(notice()).toBeInTheDocument();
   });
 });

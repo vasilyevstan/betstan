@@ -239,16 +239,21 @@ services retain their own data according to their domain responsibilities.
 Choose **Football** or **Tennis** in public Backoffice. Football is the legacy
 default. Tennis requires two different players and uses the same visibility,
 live and cash-back controls. A tennis card offers **Who will win?**, **Correct
-score (sets)** and **Opening game winner**. The first-listed player's score is
-shown first: `2–1` means that player wins two sets to one, not two games to one.
+score (sets)** and **Opening game winner**. Set scores name the winner first:
+`Alex Rowan 2–1` means Alex Rowan wins two sets to one, not two games to one.
+The pre-match card, live card, Slip, My Bets and Risk Centre use the same wording;
+Backoffice market templates say `First player` or `Second player`.
 
 Gamecenter simulates best-of-three singles with advantage games and a
 seven-point, win-by-two tiebreak at 6–6. Its live slot lasts up to ten minutes;
 a match can finish sooner. The scoreboard shows sets, games, points and the
 server. Predefined live markets cover match winner, correct set score,
 current set, current and next game, next point, next rally out and deuce.
-**Next out** grades the player who hits the ball out; a double fault does not
-count. **Deuce** grades the first 40–40 in the specified ordinary game; there
+Prices reopen every 30 seconds. While the next points are played, the card keeps
+the last markets visible as **Prices paused** and disabled until the next prices
+arrive; reloading the page in that pause shows the list of tennis market types.
+**Who hits the next rally ball out?** grades the player who hits the ball out,
+so the point goes to the opponent; a double fault does not count. **Deuce** grades the first 40–40 in the specified ordinary game; there
 is no deuce market in a tiebreak. An unresolved occurrence that never takes
 place is void, not a losing pick.
 
