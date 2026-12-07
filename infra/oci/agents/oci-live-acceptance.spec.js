@@ -389,7 +389,7 @@ const selectLiveMarket = async ({
 
 const readOwnedBet = async (page, slipId) => {
   const response = await page.request.get('/api/bet');
-  expect(response.ok()).toBeTruthy();
+  await expectResponseOk(response, 'GET /api/bet');
   const bets = await response.json();
   expect(Array.isArray(bets)).toBe(true);
   return findBySlipId(bets, slipId);
@@ -445,7 +445,7 @@ const waitForCashBackState = async (page, slipId, operationId, states) => {
     const response = await page.request.get(
       `/api/bet/${slipId}/cash-back/operations/${operationId}`,
     );
-    expect(response.ok()).toBeTruthy();
+    await expectResponseOk(response, 'GET cash-back operation');
     operation = await response.json();
     expect(operation.slipId).toBe(slipId);
     expect(operation.operationId).toBe(operationId);
@@ -576,7 +576,7 @@ const placeAdditionalAcceptanceBet = async (page, fixture, betKind) => {
       && response.request().method() === 'POST'
     ));
     await board(page, betKind).getByRole('button', { name: 'BET!' }).click();
-    expect((await placed).ok()).toBeTruthy();
+    await expectResponseOk(await placed, `${betKind} placement`);
     let bet;
     await expect.poll(async () => {
       bet = await readOwnedBet(page, slipId);
@@ -599,11 +599,11 @@ const setAcceptanceVisibility = async (request, eventIds, visibility) => {
     const response = await request.post('/api/backoffice/event_visibility', {
       data: { eventId, visibility },
     });
-    expect(response.ok()).toBeTruthy();
+    await expectResponseOk(response, `Set ${visibility} visibility`);
     expect((await response.json()).visibility).toBe(visibility);
     await expect.poll(async () => {
       const catalogue = await request.get(`/api/event/events/${eventId}/markets`);
-      expect(catalogue.ok()).toBeTruthy();
+      await expectResponseOk(catalogue, 'GET event markets');
       const body = await catalogue.json();
       // Event keeps a full-time result public; a resulted fixture is already closed to betting.
       if (
@@ -616,6 +616,28 @@ const setAcceptanceVisibility = async (request, eventIds, visibility) => {
   }));
   expect(outcomes.filter(outcome => outcome.status === 'rejected')).toEqual([]);
 };
+
+const expectResponseOk = async (response, label) => {
+  const detail = response.ok() ? '' : `: HTTP ${response.status()} ${await responseErrorMessage(response)}`;
+  expect(response.ok(), `${label}${detail}`).toBeTruthy();
+};
+
+// Timed phase markers: the list reporter prints them live and a failure names its phase.
+let journeyStartedAt = null;
+let journeyCurrentPhase = 'setup';
+const journeyPhase = (name) => {
+  journeyStartedAt ??= Date.now();
+  journeyCurrentPhase = name;
+  const elapsed = Math.round((Date.now() - journeyStartedAt) / 1000);
+  console.log(`[journey +${elapsed}s] ${name}`);
+  test.info().annotations.push({ type: 'phase', description: `+${elapsed}s ${name}` });
+};
+
+test.afterEach(async ({}, testInfo) => {
+  if (testInfo.status !== testInfo.expectedStatus) {
+    console.error(`[journey] failed during phase: ${journeyCurrentPhase}`);
+  }
+});
 
 test.afterEach(async ({ request }) => {
   const eventIds = [...publishedFixtureIds];
@@ -689,12 +711,13 @@ test('production live matches, dual slips, and settlement stay coherent', async 
     const response = await publicContext.request.post('/api/backoffice/new_event', {
       data: fixture,
     });
-    expect(response.ok()).toBeTruthy();
+    await expectResponseOk(response, 'Create fixture');
     const body = await response.json();
     fixture.eventId = body.event.eventId;
     fixture.name = body.event.name;
   };
   const futureFixture = fixtures[2];
+  journeyPhase('create future fixture and log in');
   await createFixture(futureFixture);
 
   await page.goto('/login?ui=v2&theme=dark', { waitUntil: 'domcontentloaded' });
@@ -719,9 +742,10 @@ test('production live matches, dual slips, and settlement stay coherent', async 
     }
   }
   expect(loginResponse).toBeTruthy();
-  expect(loginResponse.ok()).toBeTruthy();
+  await expectResponseOk(loginResponse, 'UI login');
   await expect(page.getByTitle('Backoffice')).toBeVisible();
 
+  journeyPhase('public board and Backoffice');
   const publicPage = await publicContext.newPage();
   const publicEventsLoaded = publicPage.waitForResponse(
     (response) => (
@@ -748,6 +772,7 @@ test('production live matches, dual slips, and settlement stay coherent', async 
   ).toBeVisible();
   await publicPage.close();
 
+  journeyPhase('tennis fixture');
   const tennisMode = execFileSync('bash', ['-c',
     'source ./infra/oci/scripts/lib.sh && oci_tennis_creation_source_flag "$1"',
     'tennis-acceptance', requiredEnv('SOURCE_SHA')], { encoding: 'utf8' }).trim();
@@ -765,6 +790,7 @@ test('production live matches, dual slips, and settlement stay coherent', async 
     tennisJourney = await startTennisJourney(page, tennis);
   }
 
+  journeyPhase('create and publish football fixtures');
   for (const fixture of fixtures.slice(0, 2)) {
     await createFixture(fixture);
   }
@@ -777,7 +803,7 @@ test('production live matches, dual slips, and settlement stay coherent', async 
       },
     },
   );
-  expect(idempotentVisibility.ok()).toBeTruthy();
+  await expectResponseOk(idempotentVisibility, 'Idempotent visibility');
   expect((await idempotentVisibility.json()).visibility).toBe('OFFLINE');
 
   const acceptanceEventIds = fixtures
@@ -855,6 +881,7 @@ test('production live matches, dual slips, and settlement stay coherent', async 
 
   const futureArticle = page.getByRole('article', { name: futureFixture.name });
   await expect(futureArticle.getByText('1X2', { exact: true })).toBeVisible();
+  journeyPhase('admission policy and pre-match board');
   // Use the saved admission policy as the oracle, not the browser's visibility projection.
   const policyResponse = await publicContext.request.get('/api/backoffice/risk-centre');
   expect(policyResponse.status()).toBe(200);
@@ -892,6 +919,7 @@ test('production live matches, dual slips, and settlement stay coherent', async 
   await openSlipTab(page, 'PRE_MATCH');
   await page.getByLabel('Wager for PRE-MATCH SLIP').fill('10');
 
+  journeyPhase('pre-kickoff LIVE placement');
   const liveBoard = board(page, 'LIVE');
   for (const fixture of fixtures.slice(0, 2)) {
     await selectLiveMarket({
@@ -944,7 +972,7 @@ test('production live matches, dual slips, and settlement stay coherent', async 
   ));
   await liveBoard.getByRole('button', { name: 'BET!' }).click();
   const preKickoffPlacementResponse = await preKickoffPlacementResponsePromise;
-  expect(preKickoffPlacementResponse.ok()).toBeTruthy();
+  await expectResponseOk(preKickoffPlacementResponse, 'Pre-kickoff LIVE placement');
 
   await expect.poll(async () => {
     const bets = await (await page.request.get('/api/bet')).json();
@@ -983,6 +1011,7 @@ test('production live matches, dual slips, and settlement stay coherent', async 
     timeout: 30000,
   });
 
+  journeyPhase('kickoff and Live now');
   await expect(page.getByRole('heading', { name: 'Live now' })).toBeVisible({
     timeout: 100000,
   });
@@ -1041,6 +1070,7 @@ test('production live matches, dual slips, and settlement stay coherent', async 
   let acceptedLiveBet;
   let acceptedLiveQuote;
 
+  journeyPhase('in-play LIVE placement');
   // A single moving event clock keeps this in-play acceptance deterministic.
   // The separate pre-kickoff placement above covers the multi-event slip.
   for (
@@ -1071,7 +1101,7 @@ test('production live matches, dual slips, and settlement stay coherent', async 
     ));
     await liveBoard.getByRole('button', { name: 'BET!' }).click();
     const placementResponse = await placementResponsePromise;
-    expect(placementResponse.ok()).toBeTruthy();
+    await expectResponseOk(placementResponse, 'In-play LIVE placement');
 
     await expect.poll(async () => {
       const bets = await (await page.request.get('/api/bet')).json();
@@ -1141,6 +1171,7 @@ test('production live matches, dual slips, and settlement stay coherent', async 
   expect(acceptedLiveQuote).toBeDefined();
   expect(liveSlipId).toBeDefined();
 
+  journeyPhase('LIVE cash back');
   if (cashBackMode === 'active') {
     const cashBackPage = await page.context().newPage();
     const fullLiveBet = await placeAdditionalAcceptanceBet(
@@ -1159,6 +1190,7 @@ test('production live matches, dual slips, and settlement stay coherent', async 
     await cashBackPage.close();
   }
 
+  journeyPhase('wait for both football matches to finish (natural full match, up to 13 min)');
   await openSlipTab(page, 'PRE_MATCH');
   await expect(page.getByLabel('Wager for PRE-MATCH SLIP')).toHaveValue('10');
   await expect(page.getByLabel('Wager for PRE-MATCH SLIP')).toBeEnabled();
@@ -1377,6 +1409,7 @@ test('production live matches, dual slips, and settlement stay coherent', async 
     [...ALL_LIVE_MARKET_TYPES].sort(),
   );
 
+  journeyPhase('LIVE settlement');
   const liveEventEvidence = eventEvidence.find(
     ({ eventId }) => eventId === fixtures[0].eventId,
   );
@@ -1451,6 +1484,7 @@ test('production live matches, dual slips, and settlement stay coherent', async 
   expect(liveRow.settlementReason).toBe(SETTLEMENT_REASON);
   expect(liveRow.settlementSequence).toBe(liveEventEvidence.finalSequence);
 
+  journeyPhase('pre-match placement, settlement and cash back');
   const boardsBeforePreMatchSubmit = await (
     await page.request.get('/api/slip/boards')
   ).json();
@@ -1475,7 +1509,7 @@ test('production live matches, dual slips, and settlement stay coherent', async 
     expect(unavailable.errors[0].code).toBe('AUTHORITY_UNAVAILABLE');
     expect(unavailable.operationId).toBeUndefined();
     const history = await page.request.get(`/api/bet/${preMatchSlipId}/cash-back/history`);
-    expect(history.ok()).toBeTruthy();
+    await expectResponseOk(history, 'GET cash-back history');
     expect((await history.json()).items).toEqual([]);
     cashBackEvidence.compatibility = {
       newAdmissionRefused: true, historyReadable: true, noPendingIdentifier: true,
@@ -1553,6 +1587,7 @@ test('production live matches, dual slips, and settlement stay coherent', async 
     await recoveryPage.close();
   }
 
+  journeyPhase('manual result and My Bets');
   const manualResult = await publicContext.request.post('/api/backoffice/result', {
     data: {
       eventId: futureFixture.eventId,
@@ -1560,7 +1595,7 @@ test('production live matches, dual slips, and settlement stay coherent', async 
       awayResult: 0,
     },
   });
-  expect(manualResult.ok()).toBeTruthy();
+  await expectResponseOk(manualResult, 'Manual result');
   await publicContext.close();
   await expect.poll(async () => {
     const bets = await (await page.request.get('/api/bet')).json();
@@ -1617,6 +1652,7 @@ test('production live matches, dual slips, and settlement stay coherent', async 
   await expect(preMatchHistory).toContainText('WIN');
   if (cashBackMode === 'active') await expect(preMatchHistory).toContainText('PARTIAL CASH BACK');
 
+  journeyPhase('finish tennis journey and write evidence');
   const tennis = tennisJourney ? await finishTennisJourney(page, tennisJourney) : { mode: 'disabled' };
   await page.evaluate(() => window.__liveAcceptance.source.close());
   const browserErrors = await browserErrorAudit();
