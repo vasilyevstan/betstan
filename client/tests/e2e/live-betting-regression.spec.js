@@ -1820,6 +1820,60 @@ test('paired live cards contain long tennis names and group only the remaining s
   }
 });
 
+test('a paused market keeps its name readable and wraps the long status below it', async ({ page }, testInfo) => {
+  const state = createLiveBettingMockState();
+  const football = state.events.find(event => event.live);
+  const market = football.live.currentMarkets[0];
+  const name = 'Kai Lane - Jules Nash';
+  const types = ['TENNIS_MATCH_WINNER', 'TENNIS_CORRECT_SET_SCORE', 'TENNIS_CURRENT_SET_WINNER', 'TENNIS_CURRENT_GAME_WINNER',
+    'TENNIS_NEXT_GAME_WINNER', 'TENNIS_NEXT_POINT_WINNER', 'TENNIS_NEXT_OUT', 'TENNIS_DEUCE'];
+  state.events = [football, { ...football, eventId: 'paused-court', sport: 'TENNIS', home: 'Kai Lane', away: 'Jules Nash', name,
+    live: { ...football.live, phase: 'TENNIS_PLAY', bettingStatus: 'SUSPENDED', incidentHistory: [],
+      tennisScore: { sets: [], homeGames: 0, awayGames: 0, homePoints: 0, awayPoints: 2, tiebreak: false, server: 'AWAY' },
+      currentMarkets: types.map((marketType, index) => ({ ...market, marketType, marketId: `paused-${index}`,
+        selections: market.selections.map(selection => ({ ...selection, selectionId: `paused-${index}:${selection.selectionId}` })) })) } }];
+  const feed = await installFakeEventSource(page);
+  await installAppApiMocks(page, state);
+  for (const [width, height] of [[1280, 900], [1600, 1000], [768, 1000], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    await page.goto('/?theme=dark');
+    await feed.waitForSource();
+    await feed.openAll();
+    const card = page.getByRole('article', { name, exact: true });
+    await expect(card.getByText('Prices paused', { exact: true })).toBeVisible();
+    await expect(card.getByText('Temporarily suspended', { exact: true })).toHaveCount(types.length);
+    const headers = await card.locator('.event-market-card__header').evaluateAll(nodes => nodes.map(node => ({
+      header: node.getBoundingClientRect().width,
+      name: node.querySelector('.event-market-card__name').getBoundingClientRect().width,
+      overflows: node.scrollWidth > node.clientWidth + 1,
+    })));
+    expect(headers).toHaveLength(types.length);
+    for (const header of headers) {
+      expect(header.name, `${width}px market name width`).toBeGreaterThanOrEqual(Math.min(header.header, 72) - 1);
+      expect(header.overflows, `${width}px header overflow`).toBe(false);
+    }
+    expect(await hasDocumentHorizontalOverflow(page)).toBe(false);
+    if (width === 1280 || width === 390) await card.screenshot({ path: testInfo.outputPath(`paused-markets-${width}.png`) });
+  }
+  state.events[1].live.bettingStatus = 'OPEN';
+  for (const width of [600, 900, 1200, 1280, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto('/?theme=dark');
+    await feed.waitForSource();
+    await feed.openAll();
+    await expect(page.getByRole('article', { name, exact: true }).getByText('8 markets', { exact: true })).toBeVisible();
+    for (const article of [name, 'Raptors - Sharks']) {
+      const beside = await page.getByRole('article', { name: article, exact: true }).locator('.event-market-card__header')
+        .evaluateAll(nodes => nodes.map(node => {
+          const label = node.querySelector('.event-market-card__name').getBoundingClientRect();
+          return node.querySelector('.event-market-status').getBoundingClientRect().top < label.bottom;
+        }));
+      expect(beside.length, `${article} markets`).toBeGreaterThan(0);
+      expect(beside.every(Boolean), `${width}px ${article}: OPEN stays beside the market name`).toBe(true);
+    }
+  }
+});
+
 test('countdown product controls stay balanced through live-card layout transitions', async ({ page }) => {
   const state = buildResponsiveLayoutState();
   const liveFeed = await installFakeEventSource(page);

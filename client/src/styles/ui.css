@@ -3506,14 +3506,17 @@ body {
 
 .event-market-card__header {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 0.5rem;
+  gap: 0.25rem 0.5rem;
   min-width: 0;
 }
 
+/* The name keeps a readable basis; a long status ("Temporarily suspended") wraps below it
+   instead of squeezing the name to a few letters per line in narrow market cards. */
 .event-market-card__title {
-  flex: 1 1 7rem;
+  flex: 1 1 4.5rem;
   min-width: 0;
   overflow-wrap: break-word;
 }
