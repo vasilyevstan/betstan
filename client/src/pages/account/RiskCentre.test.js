@@ -165,6 +165,20 @@ describe('event stress and choice switches', () => {
     });
   });
 
+  it('names the tennis set-score winner in event analysis and keeps football choice labels', async () => {
+    const state = fixture();
+    state.detail.event = { ...state.detail.event, name: 'Alex Rowan - Bea Quinn', sport: 'TENNIS' };
+    state.list.events[0] = { ...state.list.events[0], ...state.detail.event };
+    state.detail.choices = [{ ...state.detail.choices[0], label: '1–2', outcomeKey: 'SETS_1_2', marketName: 'Correct set score' },
+      { ...state.detail.choices[0], id: 'c'.repeat(64), label: 'Alex Rowan', outcomeKey: 'HOME', marketName: 'Match winner' }];
+    render(<MemoryRouter initialEntries={['/backoffice/events/event-a/analysis']}>
+      <Routes><Route path="/backoffice/events/:eventId/analysis" element={<RiskCentre eventAnalysis />} /></Routes>
+    </MemoryRouter>);
+    expect(await screen.findByText('Bea Quinn 2–1')).toBeVisible();
+    expect(screen.getByRole('switch', { name: 'Allow Bea Quinn 2–1 in Correct set score for Alex Rowan - Bea Quinn' })).toBeInTheDocument();
+    expect(screen.getByText('Alex Rowan')).toBeVisible();
+  });
+
   it('ignores an old event response after direct navigation and switches only the current event choice', async () => {
     const state = fixture();
     let finishOldRead;

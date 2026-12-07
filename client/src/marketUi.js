@@ -13,7 +13,10 @@ export const describeMarketRule = (rule, parameters) => {
   const player = rule.player === 'HOME' ? 'First player' : 'Second player';
   if (rule.kind === 'MATCH_WINNER') return `${player} wins the match`;
   if (rule.kind === 'OPENING_GAME_WINNER') return `${player} wins the opening game`;
-  if (rule.kind === 'CORRECT_SET_SCORE') return `Final sets: ${rule.homeSets}–${rule.awaySets}`;
+  if (rule.kind === 'CORRECT_SET_SCORE') {
+    const winner = rule.homeSets > rule.awaySets ? 'First player' : 'Second player';
+    return `Final sets: ${winner} ${Math.max(rule.homeSets, rule.awaySets)}–${Math.min(rule.homeSets, rule.awaySets)}`;
+  }
   const sets = rule.sets?.parameter ? parameters?.[rule.sets.parameter] ?? `[${rule.sets.parameter}]` : rule.sets;
   if (rule.kind === 'PLAYER_SETS') return `${player} wins exactly ${sets} ${sets === 1 ? 'set' : 'sets'}`;
   if (rule.kind === 'TOTAL_SETS') return `Exactly ${sets} sets played`;

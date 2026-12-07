@@ -5,6 +5,7 @@ import useSlipBoards from '../hook/useSlipBoards';
 import {
   BET_KIND,
   formatDeclineReason,
+  formatLegacyLiveSelectionLabel,
   formatMarketStatus,
   getBetKindLabel,
   selectionKeysForRow,
@@ -167,6 +168,7 @@ const SlipBoardPanel = ({
     <div className="slip-board__picks">{rows.map((row) => {
       const rowId = getRowId(row);
       const reveal = revealKey && selectionKeysForRow(row, betKind).includes(revealKey);
+      const pick = row.sport === 'TENNIS' ? formatLegacyLiveSelectionLabel(row.oddsName, row, 'selected') : row.oddsName;
       return <div className="slip-row-card" key={rowId ?? `${row.eventId}-${row.oddsId}`} ref={reveal ? revealRowRef : null}>
         <div>
           <div>{row.eventName}</div>
@@ -174,7 +176,7 @@ const SlipBoardPanel = ({
           <div className="slip-row-card__meta">{row.sport === 'TENNIS' ? 'Match start' : 'Kickoff'} {formatTimestamp(row.eventTime ?? row.timestamp)}</div>
         </div>
         <button
-          aria-label={`Remove ${row.oddsName} from ${getBetKindLabel(betKind)} slip`}
+          aria-label={`Remove ${pick} from ${getBetKindLabel(betKind)} slip`}
           className="btn-close slip-row-close"
           disabled={isBusy}
           type="button"
@@ -182,7 +184,7 @@ const SlipBoardPanel = ({
         />
         <div className="slip-row-card__pick">
           <span>{row.productName}</span>
-          {!row.marketBet && <span className="slip-row-card__selection">{row.oddsName}</span>}
+          {!row.marketBet && <span className="slip-row-card__selection">{pick}</span>}
         </div>
         <strong className="slip-row-card__odds">{row.oddsValue}</strong>
         {row.marketBet && <div className="slip-row-card__manifest">

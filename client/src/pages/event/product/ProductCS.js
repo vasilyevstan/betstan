@@ -1,10 +1,10 @@
 import React, { useRef, useState } from 'react';
 import axios from 'axios';
-import { BET_KIND, getPreMatchSelectionKey } from '../../../liveBettingUtils';
+import { BET_KIND, formatTennisSetScore, getPreMatchSelectionKey } from '../../../liveBettingUtils';
 
 const PLACEMENT_ERROR = 'Selection could not be added to your slip. Please try again.';
 
-const HandleCS = ({ eventId, onSelectionPlaced, product, resulted, selectedSelectionKeys, uiVariant }) => {
+const HandleCS = ({ away, eventId, home, onSelectionPlaced, product, resulted, selectedSelectionKeys, uiVariant }) => {
   const [placementError, setPlacementError] = useState('');
   const placementAttemptSequence = useRef(0);
 
@@ -31,10 +31,12 @@ const HandleCS = ({ eventId, onSelectionPlaced, product, resulted, selectedSelec
         const selectionKey = getPreMatchSelectionKey({ eventId, productId: product.id, oddsId: option.id });
         const isSelected = selectionKey ? selectedSelectionKeys?.has(selectionKey) : false;
         const selectedClass = isSelected ? ' product-button--selected' : '';
+        const label = (product.type === 'TENNIS_CORRECT_SET_SCORE'
+          && formatTennisSetScore(option.outcomeKey ?? option.id, home, away)) || option.name;
 
         return <button
           key={option.id}
-          aria-label={`Select ${product.name} ${option.name} at ${option.value}`}
+          aria-label={`Select ${product.name} ${label} at ${option.value}`}
           aria-pressed={Boolean(isSelected)}
           className={`btn product-button product-button--${uiVariant ?? 'v1'} product-button--labelled${selectedClass}${resulted ? ' disabled' : ''}`}
           disabled={resulted}
@@ -42,7 +44,7 @@ const HandleCS = ({ eventId, onSelectionPlaced, product, resulted, selectedSelec
           onClick={() => handleClick(product.id, option.id, selectionKey)}
         >
           {isSelected ? <span className="state-mark" aria-hidden="true" /> : null}
-          <span className="product-button__label">{option.name}</span>
+          <span className="product-button__label">{label}</span>
           <strong className="product-button__value">{option.value}</strong>
         </button>;
       })}
