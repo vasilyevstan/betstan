@@ -7309,6 +7309,19 @@ subprocess.run(["git", "init", "--quiet", "--initial-branch=history-fixture",
 (history_repository / ".git/objects/info/alternates").write_text(
     source_objects + "\n" + str(Path(sys.argv[3]) / ".git/objects") + "\n")
 os.environ.update(GIT_DIR=str(history_repository / ".git"), GIT_WORK_TREE=sys.argv[2])
+# Historical sources still carried the retired live-data workflows.
+retired_index = {**os.environ, "GIT_INDEX_FILE": str(history_repository / "retired-index")}
+subprocess.run(["git", "read-tree", source_tree], check=True, env=retired_index)
+for retired in ("oci-live-data-rollout", "oci-live-betting-activate"):
+    retired_blob = subprocess.check_output([
+        "git", "hash-object", "-w",
+        str(Path(sys.argv[2]) / f"infra/oci/tests/fixtures/{retired}-retired.yml"),
+    ], text=True).strip()
+    subprocess.run([
+        "git", "update-index", "--add", "--cacheinfo",
+        f"100644,{retired_blob},.github/workflows/{retired}.yml",
+    ], check=True, env=retired_index)
+source_tree = subprocess.check_output(["git", "write-tree"], text=True, env=retired_index).strip()
 def history_commit(message, parents=()):
     return subprocess.check_output([
         "git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
