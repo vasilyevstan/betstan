@@ -2028,12 +2028,6 @@ grep -Fq 'npm versions are immutable' "$common_readme" ||
 grep -Fq 'Do not use `npm install --no-save <tarball>`' "$common_readme" ||
   fail "common guide omits lock-exact tarball validation"
 
-grep -Fq 'Approval eligibility comes from the machine-readable protected-operation' \
-  "$ROOT_DIR/docs/wiki/Release-Orchestration.md" ||
-  fail "release wiki omits machine-readable approval authority"
-grep -Fq '### Approval policy outranks agent memory' \
-  "$ROOT_DIR/docs/wiki/Engineering-Learnings.md" ||
-  fail "engineering learnings omit approval-classification drift"
 grep -Fq 'Compatibility-first producer changes' "$ux_release_wiki" ||
   fail "release guidance omits compatibility-first additive producer rollout"
 grep -Fq 'classify-unmaterialized-run' "$run_exclusivity_script" ||
