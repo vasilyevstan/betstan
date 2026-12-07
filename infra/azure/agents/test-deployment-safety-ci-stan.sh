@@ -2,7 +2,6 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
-AZURE_WORKFLOW="$ROOT_DIR/.github/workflows/production-deploy.yml"
 OCI_WORKFLOW="$ROOT_DIR/.github/workflows/oci-production-deploy.yml"
 BUILD_WORKFLOW="$ROOT_DIR/.github/workflows/production-build.yml"
 OCI_DEPLOY_SCRIPT="$ROOT_DIR/infra/oci/scripts/deploy.sh"
@@ -770,7 +769,7 @@ path = pathlib.Path(sys.argv[1])
 compile(path.read_bytes(), str(path), "exec")
 PY
 
-python3 -I - "$AZURE_WORKFLOW" "$OCI_WORKFLOW" "$BUILD_WORKFLOW" "$OCI_DEPLOY_SCRIPT" <<'PY'
+python3 -I - "$OCI_WORKFLOW" "$BUILD_WORKFLOW" "$OCI_DEPLOY_SCRIPT" <<'PY'
 import copy
 import hashlib
 import json
@@ -781,34 +780,24 @@ import subprocess
 import sys
 import tempfile
 
-azure_workflow = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
-oci_workflow = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
-build_workflow_path = pathlib.Path(sys.argv[3])
+oci_workflow = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+build_workflow_path = pathlib.Path(sys.argv[2])
 build_workflow_bytes = build_workflow_path.read_bytes()
 build_workflow = build_workflow_bytes.decode("utf-8")
 build_workflow_blob = hashlib.sha1(
     f"blob {len(build_workflow_bytes)}\0".encode("utf-8")
     + build_workflow_bytes
 ).hexdigest()
-oci_deploy_script = pathlib.Path(sys.argv[4]).read_text(encoding="utf-8")
+oci_deploy_script = pathlib.Path(sys.argv[3]).read_text(encoding="utf-8")
 
 trusted_build_workflow_blob = "1e3118276cc4746e824303245339c25de4411c15"
 lean_build_workflow_blob = "7f036e038c780d929417ea7e9f6227bdf9d5fb89"
 native_dispatch_build_workflow_blob = "8d9f264ea75645a7eb2571bfdfa3d771d4f61c84"
 regression_build_workflow_blob = "e1235e30437714325cda6b655368eefe66bc9d76"
+retired_lane_build_workflow_blob = "f293998b1990d1896442595924963d1aa47d6fe8"
 trusted_build_restoration = build_workflow_blob == trusted_build_workflow_blob
-
-expected_azure_order = [
-    "auth",
-    "bet",
-    "client",
-    "event",
-    "moderation",
-    "resulting",
-    "slip",
-    "backoffice",
-    "gamemaster",
-]
+# The legacy AKS / Docker Hub lane is retired: no Docker image job remains.
+retired_lane = build_workflow_blob == retired_lane_build_workflow_blob
 expected_oci_order = [
     "telemetry",
     "auth",
@@ -833,8 +822,18 @@ approved_action_refs = {
 if build_workflow_blob in (
     native_dispatch_build_workflow_blob,
     regression_build_workflow_blob,
+    retired_lane_build_workflow_blob,
 ):
     approved_action_refs["actions/github-script"] = "ed597411d8f924073f98dfc5c65a23a2325f34cd"
+if retired_lane:
+    for repository in (
+        "docker/setup-buildx-action",
+        "docker/login-action",
+        "docker/build-push-action",
+    ):
+        del approved_action_refs[repository]
+short_sha_action = "actions/checkout" if retired_lane else "docker/login-action"
+wrong_sha_action = "actions/setup-node" if retired_lane else "docker/build-push-action"
 full_sha_pattern = re.compile(r"^[0-9a-f]{40}$")
 
 
@@ -847,18 +846,12 @@ if build_workflow_blob not in (
     lean_build_workflow_blob,
     native_dispatch_build_workflow_blob,
     regression_build_workflow_blob,
+    retired_lane_build_workflow_blob,
 ):
     fail(
         "production-build.yml is neither the trusted restoration nor "
         "the reviewed lean workflow"
     )
-
-
-def parse_rollouts(text: str) -> list[str]:
-    match = re.search(r"rollouts=\(\n(?P<body>.*?)\n\s*\)", text, re.S)
-    if not match:
-        fail("Azure deploy workflow rollout list is missing")
-    return re.findall(r"'([^|']+)\|", match.group("body"))
 
 
 def parse_services(text: str) -> list[str]:
@@ -932,6 +925,10 @@ def mutate_once(text: str, needle: str, replacement: str) -> str:
 
 
 def validate_build_output_defaults(document: dict) -> list[str]:
+    if retired_lane:
+        if "build" in document.get("jobs", {}):
+            return ["retired Docker Hub image build job must not return"]
+        return []
     steps = document.get("jobs", {}).get("build", {}).get("steps", [])
     matches = [step for step in steps if step.get("id") == "build"]
     expected_env = {
@@ -943,24 +940,6 @@ def validate_build_output_defaults(document: dict) -> list[str]:
     return []
 
 
-if parse_rollouts(azure_workflow) != expected_azure_order:
-    fail("Azure deploy workflow rollout order changed")
-provenance_marker = "python3 infra/azure/agents/image_provenance_stan.py"
-provider_markers = (
-    "- name: Azure login",
-    "az aks get-credentials",
-    "baseline-capture-stan.sh",
-    "shared-mongo-operation-lock-stan.sh",
-    "kubectl ",
-)
-if provenance_marker not in azure_workflow:
-    fail("Azure deploy workflow is missing immutable provenance validation")
-provenance_index = azure_workflow.index(provenance_marker)
-if any(
-    marker in azure_workflow and azure_workflow.index(marker) < provenance_index
-    for marker in provider_markers
-):
-    fail("Azure provenance validation does not precede every provider or mutation boundary")
 if parse_services(oci_deploy_script) != expected_oci_order:
     fail("OCI deploy script rollout order changed")
 
@@ -980,8 +959,8 @@ negative_cases = {
     "short-sha": (
         mutate_once(
             build_workflow,
-            f"docker/login-action@{approved_action_refs['docker/login-action']}",
-            "docker/login-action@dbcb813823bdd20940b903addbd779551569679",
+            f"{short_sha_action}@{approved_action_refs[short_sha_action]}",
+            f"{short_sha_action}@{approved_action_refs[short_sha_action][:-1]}",
         ),
         "is not pinned to a full 40-character lowercase hex commit SHA",
     ),
@@ -996,10 +975,10 @@ negative_cases = {
     "wrong-full-sha": (
         mutate_once(
             build_workflow,
-            f"docker/build-push-action@{approved_action_refs['docker/build-push-action']}",
-            "docker/build-push-action@0000000000000000000000000000000000000000",
+            f"{wrong_sha_action}@{approved_action_refs[wrong_sha_action]}",
+            f"{wrong_sha_action}@0000000000000000000000000000000000000000",
         ),
-        "expected docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc",
+        f"expected {wrong_sha_action}@{approved_action_refs[wrong_sha_action]}",
     ),
     "unknown-action": (
         mutate_once(
@@ -1022,30 +1001,15 @@ for name, (candidate, expected_fragment) in negative_cases.items():
 build_document = json.loads(subprocess.check_output(
     ["ruby", "-ryaml", "-rjson", "-e",
      "puts JSON.generate(YAML.load_stream(File.read(ARGV.fetch(0))).first)",
-     sys.argv[3]],
+     str(build_workflow_path)],
     text=True,
 ))
 output_errors = validate_build_output_defaults(build_document)
 if output_errors:
     fail("\n".join(output_errors))
 
-for text, label in (
-    (azure_workflow, "Azure deploy workflow"),
-    (oci_deploy_script, "OCI deploy script"),
-):
-    if "gamemaster must rollout last" not in text:
-        fail(f"{label} lost the gamemaster-last guard")
-
-for expected_fragment in (
-    "IMAGE_PROVENANCE_FILE: artifacts/deploy-provenance/images.tsv",
-    "SECONDARY_PUBLIC_URL: ${{ format('https://www.{0}', env.APP_DOMAIN) }}",
-    "LIVE_BETTING_READINESS_MODE: dark",
-    "LIVE_READINESS_REQUEST_TIMEOUT: \"15\"",
-    "LIVE_READINESS_SSE_TIMEOUT: \"20\"",
-    "path: artifacts/deploy-validation/live-readiness",
-):
-    if expected_fragment not in azure_workflow:
-        fail(f"Azure deploy workflow missing readiness wiring: {expected_fragment}")
+if "gamemaster must rollout last" not in oci_deploy_script:
+    fail("OCI deploy script lost the gamemaster-last guard")
 
 for expected_fragment in (
     "IMAGE_PROVENANCE_FILE: artifacts/oci-deploy/images.tsv",
@@ -1111,13 +1075,10 @@ def run_change_scope(paths, event_name="pull_request"):
 deployment_scope_fixtures = {
     "none": (["docs/wiki/Quality-Gates.md"], "none"),
     "meta": ([".github/workflows/production-build.yml"], "meta"),
-    "deploy": ([".github/workflows/production-deploy.yml"], "full"),
-    "rollback-workflow": (
-        [".github/workflows/production-rollback.yml"], "full"
-    ),
     "baseline": (["infra/azure/agents/baseline-capture-stan.sh"], "full"),
-    "deploy-operator": (["infra/azure/agents/deploy-stan.sh"], "full"),
-    "rollback": (["infra/azure/agents/rollback-application-stan.sh"], "full"),
+    "rollback-readiness": (
+        ["infra/azure/agents/rollback-readiness-stan.sh"], "full"
+    ),
     "shared-lock": (
         ["infra/azure/agents/shared-mongo-operation-lock-stan.sh"], "full"
     ),
@@ -1126,12 +1087,21 @@ deployment_scope_fixtures = {
     ),
     "rename-old-and-new": (
         [
-            "infra/azure/agents/rollback-application-stan.sh",
-            "docs/archive/rollback-application-stan.sh",
+            "infra/azure/agents/rollback-readiness-stan.sh",
+            "docs/archive/rollback-readiness-stan.sh",
         ],
         "full",
     ),
 }
+if not retired_lane:
+    deployment_scope_fixtures.update({
+        "deploy": ([".github/workflows/production-deploy.yml"], "full"),
+        "rollback-workflow": (
+            [".github/workflows/production-rollback.yml"], "full"
+        ),
+        "deploy-operator": (["infra/azure/agents/deploy-stan.sh"], "full"),
+        "rollback": (["infra/azure/agents/rollback-application-stan.sh"], "full"),
+    })
 for name, (paths, expected_scope) in deployment_scope_fixtures.items():
     actual_scope = run_change_scope(paths)["deployment_safety"]
     if actual_scope != expected_scope:
@@ -1216,7 +1186,10 @@ selector_fixtures = {
         },
     ),
 }
-if build_workflow_blob == regression_build_workflow_blob:
+if build_workflow_blob in (
+    regression_build_workflow_blob,
+    retired_lane_build_workflow_blob,
+):
     for participant in ("backoffice", "bet", "gamemaster"):
         selector_fixtures[f"transport-{participant}"] = (
             [f"{participant}/src/index.ts"],
@@ -1317,19 +1290,28 @@ if quality_gate_result({
     "COVERAGE_RESULT": "success",
 }) != 0:
     fail("fully selected quality aggregation fixture failed")
-build_condition = build_document["jobs"]["build"]["if"]
-for required_result in (
-    "needs.deploy-runtime-script-validate.result == 'success'",
-    "needs.auth-container-smoke.result == 'success'",
-):
-    if required_result not in build_condition:
-        fail(f"push build can bypass required result: {required_result}")
+if not retired_lane:
+    build_condition = build_document["jobs"]["build"]["if"]
+    for required_result in (
+        "needs.deploy-runtime-script-validate.result == 'success'",
+        "needs.auth-container-smoke.result == 'success'",
+    ):
+        if required_result not in build_condition:
+            fail(f"push build can bypass required result: {required_result}")
 print(
     "production_build_quality_aggregation=PASS "
     f"cases={len(quality_gate_negative_fixtures) + 2}"
 )
 
+if retired_lane:
+    candidate = copy.deepcopy(build_document)
+    candidate["jobs"]["build"] = {"steps": [{"id": "build"}]}
+    if not validate_build_output_defaults(candidate):
+        fail("retired Docker Hub build job fixture unexpectedly passed")
+    print("production_build_retired_image_job=PASS cases=2")
 for key in ("DOCKER_BUILD_SUMMARY", "DOCKER_BUILD_RECORD_UPLOAD"):
+    if retired_lane:
+        break
     for value in (None, "true"):
         candidate = copy.deepcopy(build_document)
         build_step = next(
@@ -1342,15 +1324,16 @@ for key in ("DOCKER_BUILD_SUMMARY", "DOCKER_BUILD_RECORD_UPLOAD"):
             build_step["env"][key] = value
         if not validate_build_output_defaults(candidate):
             fail(f"build-output fixture unexpectedly passed: {key}={value}")
-wrong_scope = copy.deepcopy(build_document)
-wrong_scope_step = next(
-    step for step in wrong_scope["jobs"]["build"]["steps"]
-    if step.get("id") == "build"
-)
-wrong_scope["jobs"]["build"]["env"] = wrong_scope_step.pop("env")
-if not validate_build_output_defaults(wrong_scope):
-    fail("job-wide build output settings unexpectedly passed")
-print("production_build_output_defaults=PASS cases=6")
+if not retired_lane:
+    wrong_scope = copy.deepcopy(build_document)
+    wrong_scope_step = next(
+        step for step in wrong_scope["jobs"]["build"]["steps"]
+        if step.get("id") == "build"
+    )
+    wrong_scope["jobs"]["build"]["env"] = wrong_scope_step.pop("env")
+    if not validate_build_output_defaults(wrong_scope):
+        fail("job-wide build output settings unexpectedly passed")
+    print("production_build_output_defaults=PASS cases=6")
 
 for required_test in (
     "./infra/azure/agents/pre-commit-infra-check-stan.sh",
@@ -1358,7 +1341,6 @@ for required_test in (
     "./infra/azure/agents/test-deploy-validation-loop-stan.sh",
     "./infra/azure/agents/test-live-betting-readiness-stan.sh",
     "./infra/azure/agents/test-live-betting-rollback-readiness-stan.sh",
-    "./infra/azure/agents/test-production-rollback-stan.sh",
     "./infra/azure/agents/test-shared-mongo-operation-lock-stan.sh",
 ):
     if required_test not in build_workflow:
@@ -1387,10 +1369,8 @@ for required_fragment in (
     "if: needs.change-scope.outputs.deployment_safety != 'none'",
     "if: needs.change-scope.outputs.coverage_needed == 'true'",
     '"git", "diff", "--no-renames", "--name-only"',
-    ".github/workflows/production-rollback.yml",
     "infra/azure/agents/baseline-capture-stan.sh",
-    "infra/azure/agents/deploy-stan.sh",
-    "infra/azure/agents/rollback-application-stan.sh",
+    "infra/azure/agents/rollback-readiness-stan.sh",
     "infra/azure/agents/production-run-exclusivity-stan.sh",
     "infra/azure/agents/shared-mongo-operation-lock-stan.sh",
 ):

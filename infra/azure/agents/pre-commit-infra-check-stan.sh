@@ -5,7 +5,7 @@ set -euo pipefail
 #          common commit-safety mistakes before pushing a branch.
 # Usage:
 #   ./infra/azure/agents/pre-commit-infra-check-stan.sh
-#   INFRA_DIRS="infra/k8s-prod infra/k8s" ./infra/azure/agents/pre-commit-infra-check-stan.sh
+#   INFRA_DIRS="infra/k8s infra/k8s-dev" ./infra/azure/agents/pre-commit-infra-check-stan.sh
 
 INFRA_DIRS="${INFRA_DIRS:-infra .github/workflows}"
 INGRESS_GUARD="${INGRESS_GUARD:-infra/azure/agents/ingress-routing-guard-stan.sh}"
@@ -225,7 +225,6 @@ fi
 echo ""
 echo "=== running ingress routing guard ==="
 if [[ -x "$INGRESS_GUARD" ]]; then
-  "$INGRESS_GUARD"
   INGRESS_PROFILE=local-dev \
   INGRESS_FILE=infra/k8s-dev/ingress-srv.yaml \
   LEGACY_INGRESS_FILE=infra/k8s-dev/ingress-srv-nip.yaml \
@@ -237,7 +236,7 @@ fi
 # ── 4. Warn on hard-coded non-internal IPs in new k8s manifests ──────────────
 echo ""
 echo "=== checking for hard-coded public IPs in k8s manifests ==="
-for dir in infra/k8s-prod infra/k8s infra/k8s-stage; do
+for dir in infra/k8s; do
   [[ -d "$dir" ]] || continue
   while IFS= read -r -d '' f; do
     # Match IPs that are not internal (10.x, 127.x, 0.0.0.0) and not nip.io lines

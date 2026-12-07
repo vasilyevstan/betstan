@@ -4,14 +4,15 @@ BetStan no longer uses Azure. Azure-only provisioning, stage, diagnostic and
 retirement tooling is archived in [`archive/azure/`](../../../archive/azure/README.md).
 The helpers below are generic PR, CLI-authority, lock and guard tooling; they
 keep this historical path and are optional diagnostics, not merge gates. The
-Azure deploy, rollback and migration workflows they still mention are disabled.
+legacy AKS / Docker Hub lane (`production-deploy`, `production-rollback`, the
+Docker Hub image job, `infra/k8s-prod`, `infra/k8s-stage`) is retired; the
+Azure migration workflows they still mention are disabled.
 
-- `deploy-stan.sh` — applies Kubernetes manifests only after the shared-Mongo topology guard passes.
 - `reconcile-nodepool-profile-stan.sh` — unused legacy AKS node-pool helper. It stays here only because the protected quality workflow still syntax-checks this path; archive it with the next quality-workflow change.
 - `branch-policy-guard-stan.sh` — enforces feature/hotfix-to-dev and only-dev-to-master PR pairs.
 - `test-branch-policy-guard-stan.sh` — tests accepted and rejected branch pairs.
 - `test-workflow-run-provenance-stan.sh` — rejects wrong-SHA artifacts and untrusted build/deploy workflow runs.
-- `production-workflow-inventory-stan.sh` — derives and validates the exact governed Azure-plus-OCI production workflow set matched by a promotion diff.
+- `production-workflow-inventory-stan.sh` — derives and validates the exact governed `production-build`-plus-OCI production workflow set matched by a promotion diff.
 - `copilot-cli-protected-operation-policy-stan.sh` — one policy for every protected workflow, operation, input set, title, environment, SHA role, and automatic lineage.
 - `copilot_cli_authority_stan.py` — canonical transport-input hashing plus private dispatch intents, one-run authority state, approval receipts, reconciliation, and inert retirement.
 - `copilot-cli-dispatch-stan.sh` — validates an operation request, persists a pre-dispatch intent and durable output capture, dispatches exactly once, binds the returned run ID, and issues its private authority record.
@@ -23,7 +24,7 @@ Azure deploy, rollback and migration workflows they still mention are disabled.
 - `smoke-liveness-stan.sh` — ingress + homepage + auth API + endpoint liveness checks.
 - `deploy-validation-loop-stan.sh` — retries smoke+functional validation and captures diagnostics artifacts on failure.
 - `validation-loop-stan.sh` — repeats health + HTTPS + E2E checks until pass/fail limit.
-- `ingress-routing-guard-stan.sh` — static guard that fails when prod ingress host/path routing is unsafe.
+- `ingress-routing-guard-stan.sh` — static guard that fails when ingress host/path routing is unsafe (local-dev manifest by default; the production profile needs an explicit `INGRESS_FILE`).
 - `shared-mongo-topology-guard-stan.sh` — blocks normal deployment unless the validated one-Mongo topology and eight shared URIs are live.
 - `shared-mongo-operation-lock-stan.sh` — serializes migration, rollback, cleanup, and deployment through a resource-versioned ConfigMap lock with a bounded lease/expiry handoff; its incident-only `replace-expired-active` mode performs one complete-preimage active-to-active replacement and never falls back to generic acquisition.
 - `consolidate-production-mongo-stan.sh` — exact-SHA preflight, migrate, cleanup, and rollback operator for the seven-database move into auth Mongo.
@@ -105,23 +106,19 @@ The script outputs:
 
 ## CI/CD and data-safety posture
 
-- `production-build` runs on `master` and tags each image with the exact approved SHA.
+- `production-build` runs the quality gates on `master`; it no longer builds or pushes images (GHCR images come from `oci-production-build`).
 - `production-build` pull requests into `dev` or `master` run the full quality gates.
 - `branch-policy` permits normal branches into `dev` and only `dev` into `master`.
 - Promotion statuses are base-scoped and published on both the current head and unique merge snapshot; validation requires both copies to point to the same trusted runs.
 - `oci-production-build` publishes images after a successful `master` `production-build`; `oci-release` deploys one exact SHA ([Release Orchestration](../../../docs/wiki/Release-Orchestration.md)).
-- Emergency manual dispatch is limited to the central workflows, requires a full master SHA, and pauses at the reviewer-protected `production-emergency` environment.
 - OCI is primary production at `https://betstan.xyz`. `www.betstan.xyz`
-  redirects to the apex and the `nip.io` endpoint is diagnostic only. Azure
-  deployment remains a separately approved recreation path and must never
-  redirect production away from OCI implicitly.
+  redirects to the apex and the `nip.io` endpoint is diagnostic only. The
+  legacy AKS deployment lane is retired and is no longer a recreation path.
 - The Azure-to-OCI workflow is an exact logical replacement with a persisted
   phase/heartbeat contract and stop-only recovery. Azure remains the source
   until OCI passes; post-migration retirement is separately gated.
 - Retired central and per-service workflow identities remain disabled so historical runs cannot be rerun.
-- Deploy workflow requires the validated shared-Mongo marker, one ready auth Mongo StatefulSet/PVC, no legacy Mongo StatefulSets/PVCs, and all eight exact shared URIs.
-- Deploy workflow now runs `deploy-validation-loop-stan.sh` as required post-rollout gate and uploads diagnostics artifacts on failure.
-- `production-build` includes `ingress-routing-guard-stan.sh` so PRs fail if prod ingress misses required host/api routes.
+- `production-build` runs `ingress-routing-guard-stan.sh` on the local-dev ingress through the pre-commit infra check.
 
 ## Deploy validation loop settings
 
@@ -143,7 +140,6 @@ Operator guidance:
   - `context.txt` (reason + effective inputs)
   - `kubectl-nodes.txt`, `kubectl-events.txt`, `kubectl-default-workloads.txt`
   - `service-ops.txt`, `node-logs.txt`
-- In GitHub Actions (`production-deploy`), these files are uploaded by `Upload deploy diagnostics` when the job fails.
 
 ## Shared Mongo migration flow
 

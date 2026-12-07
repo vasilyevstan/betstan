@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Purpose: fail fast when prod ingress host/path routing is unsafe.
+# Purpose: fail fast when ingress host/path routing is unsafe. The legacy AKS
+# production ingress is retired, so the default is the local-dev manifest; the
+# production profile requires an explicit INGRESS_FILE.
 
-INGRESS_FILE="${INGRESS_FILE:-infra/k8s-prod/ingress-srv.yaml}"
-LEGACY_INGRESS_FILE="${LEGACY_INGRESS_FILE:-infra/k8s-prod/ingress-srv-nip.yaml}"
-INGRESS_PROFILE="${INGRESS_PROFILE:-production}"
+INGRESS_FILE="${INGRESS_FILE:-infra/k8s-dev/ingress-srv.yaml}"
+LEGACY_INGRESS_FILE="${LEGACY_INGRESS_FILE:-infra/k8s-dev/ingress-srv-nip.yaml}"
+INGRESS_PROFILE="${INGRESS_PROFILE:-local-dev}"
 
 [[ "$INGRESS_PROFILE" == "production" || "$INGRESS_PROFILE" == "local-dev" ]] || {
   echo "ERROR: unsupported ingress profile: $INGRESS_PROFILE" >&2

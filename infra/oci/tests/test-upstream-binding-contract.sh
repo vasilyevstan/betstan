@@ -18790,10 +18790,17 @@ request = dict(
     failed_deploy_run_id="54",
     **incident_continuation_defaults,
 )
-workflows = subprocess.check_output([
+# The validator reads the protected-workflow inventory from its subject commit's policy: the historical
+# control_source here, the checkout's policy for native_source below. Serve history for both inventories.
+source_policy = subprocess.check_output([
+    "git", "show", f"{control_source}:infra/azure/agents/copilot-cli-protected-operation-policy-stan.sh",
+], text=True)
+workflows = sorted(set(subprocess.check_output(
+    ["bash", "-s", "--", "workflows"], input=source_policy, text=True,
+).splitlines()) | set(subprocess.check_output([
     str(root / "infra/azure/agents/copilot-cli-protected-operation-policy-stan.sh"),
     "workflows",
-], text=True).splitlines()
+], text=True).splitlines()))
 for workflow in set(workflows) - {
     "common-package-publish.yml", "production-build.yml", "oci-production-build.yml",
 }:

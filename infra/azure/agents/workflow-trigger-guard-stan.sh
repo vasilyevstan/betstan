@@ -28,8 +28,6 @@ reject_literal() {
 }
 
 build_workflow=".github/workflows/production-build.yml"
-deploy_workflow=".github/workflows/production-deploy.yml"
-rollback_workflow=".github/workflows/production-rollback.yml"
 branch_workflow=".github/workflows/branch-policy.yml"
 policy_script=".github/scripts/publish-pr-policy.js"
 oci_live_disable_workflow=".github/workflows/oci-live-betting-disable.yml"
@@ -37,8 +35,8 @@ oci_rollback_workflow=".github/workflows/oci-production-rollback.yml"
 ghcr_package_workflow=".github/workflows/ghcr-package-management.yml"
 
 for file in \
-  "$build_workflow" "$deploy_workflow" "$branch_workflow" "$policy_script" \
-  "$rollback_workflow" "$oci_rollback_workflow" "$oci_live_disable_workflow" \
+  "$build_workflow" "$branch_workflow" "$policy_script" \
+  "$oci_rollback_workflow" "$oci_live_disable_workflow" \
   "$ghcr_package_workflow"; do
   [[ -f "$file" ]] || fail "required workflow missing: $file"
 done
@@ -77,6 +75,8 @@ retired=(
   .github/workflows/deploy-resulting.yaml
   .github/workflows/deploy-slip.yaml
   .github/workflows/deploy-stage-shared-db.yml
+  .github/workflows/production-deploy.yml
+  .github/workflows/production-rollback.yml
 )
 for file in "${retired[@]}"; do
   [[ ! -e "$file" ]] || fail "retired workflow identity still exists: $file"
@@ -85,84 +85,13 @@ done
 require_literal "$build_workflow" "name: production-build" "production build identity"
 require_literal "$build_workflow" "      - master" "master push trigger"
 require_literal "$build_workflow" "      - dev" "dev PR trigger"
-require_literal "$build_workflow" "production-emergency" "protected emergency environment"
 reject_literal "$build_workflow" "  workflow_dispatch:" "manual or branch-selected build trigger"
-require_literal "$build_workflow" "github.run_attempt == 1" "first-attempt-only image publication"
-require_literal "$build_workflow" 'ref: ${{ env.IMAGE_TAG }}' "exact-SHA checkout"
-require_literal "$build_workflow" "Reject stale master build" "stale master build guard"
-require_literal "$build_workflow" '${{ matrix.image }}:${{ env.IMAGE_TAG }}' "exact-SHA image tag"
 reject_literal "$build_workflow" '${{ matrix.image }}:latest' "mutable latest image publication"
-require_literal "$build_workflow" 'id: build' "digest-producing build step"
-require_literal "$build_workflow" 'steps.build.outputs.digest' "OCI digest capture"
-require_literal "$build_workflow" 'image-provenance-${{ matrix.service }}-${{ github.run_id }}-${{ github.run_attempt }}' "attempt-bound image provenance"
+reject_literal "$build_workflow" "docker/build-push-action" "retired Docker Hub image publication"
+reject_literal "$build_workflow" "production-emergency" "retired legacy AKS environment"
 require_literal "$build_workflow" "auth-container-smoke:" "production auth container smoke gate"
 require_literal "$build_workflow" "./node_modules/.bin/tsc --noEmit" "locked TypeScript gate"
 require_literal "$build_workflow" "workflow-trigger-guard-stan.sh" "self-validation guard"
-
-require_literal "$deploy_workflow" "name: production-deploy" "production deploy identity"
-require_literal "$deploy_workflow" "  workflow_dispatch:" "manual deployment trigger"
-reject_literal "$deploy_workflow" "  workflow_run:" "automatic deployment trigger"
-require_literal "$deploy_workflow" "if: github.run_attempt == 1" "first-attempt-only deployment"
-require_literal "$deploy_workflow" "approved_sha:" "manual approved SHA input"
-require_literal "$deploy_workflow" "build_run_id:" "exact build run input"
-require_literal "$deploy_workflow" '[ "$GITHUB_REF_NAME" = "master" ]' "master dispatch guard"
-require_literal "$deploy_workflow" '[ "$event" = "push" ]' "trusted push-event guard"
-require_literal "$deploy_workflow" '[ "$head_branch" = "master" ]' "master build guard"
-require_literal "$deploy_workflow" '[ "$head_repository" = "$REPO" ]' "head-repository guard"
-require_literal "$deploy_workflow" '[ "$conclusion" = "success" ]' "successful-build guard"
-require_literal "$deploy_workflow" '[ "$run_attempt" = "1" ]' "first-attempt build guard"
-require_literal "$deploy_workflow" 'actions/runs/$BUILD_RUN_ID/attempts/1' "immutable build-attempt lookup"
-require_literal "$deploy_workflow" "Validate exact SHA and trusted build run" "exact workflow identity guard"
-require_literal "$deploy_workflow" '[ "$workflow_path" = ".github/workflows/production-build.yml" ]' "upstream workflow path guard"
-require_literal "$deploy_workflow" "production-emergency" "protected emergency environment"
-require_literal "$deploy_workflow" 'run-name: deploy ${{ inputs.approved_sha }}' "SHA-specific deploy run name"
-require_literal "$deploy_workflow" "image_provenance_stan.py" "immutable image provenance validation"
-require_literal "$deploy_workflow" "shared-mongo-topology-guard-stan.sh" "validated shared-Mongo topology guard"
-require_literal "$deploy_workflow" "shared-mongo-operation-lock-stan.sh acquire" "database operation lock acquisition"
-require_literal "$deploy_workflow" "shared-mongo-operation-lock-stan.sh release" "database operation lock release"
-require_literal "$deploy_workflow" "Release database operation lock" "always-run database lock cleanup"
-require_literal "$deploy_workflow" '[[ "$image_id" =~ @sha256:[0-9a-f]{64}$ ]]' "serving OCI image ID verification"
-require_literal "$deploy_workflow" 'deploy-provenance-${{ github.run_id }}-${{ github.run_attempt }}' "attempt-specific provenance"
-require_literal "$deploy_workflow" 'deploy-validation-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}' "attempt-specific diagnostics"
-require_literal "$deploy_workflow" "APP_E2E_BASE_URL:" "explicit browser validation target"
-require_literal "$deploy_workflow" "https://betstan.xyz" "public HTTPS browser validation target"
-reject_literal "$deploy_workflow" "APP_E2E_BASE_URL: \${{ vars.APP_E2E_BASE_URL || '' }}" "empty browser validation fallback"
-require_literal "$deploy_workflow" "ingress/gaming-ingress-service-nip" "legacy ingress cleanup"
-require_literal "$deploy_workflow" "certificate/betstan-nip-tls" "legacy certificate cleanup"
-require_literal "$deploy_workflow" "secret/betstan-nip-tls" "legacy TLS secret cleanup"
-reject_literal "$deploy_workflow" "kubectl apply -f infra/k8s-prod/ingress-srv-nip.yaml" "legacy public ingress application"
-
-require_literal "$rollback_workflow" "name: production-rollback" "production rollback identity"
-require_literal "$rollback_workflow" "run-name: rollback \${{ inputs.target_sha }}" "SHA-specific rollback run name"
-require_literal "$rollback_workflow" "  workflow_dispatch:" "manual rollback trigger"
-reject_literal "$rollback_workflow" "  workflow_run:" "automatic rollback trigger"
-reject_literal "$rollback_workflow" "  push:" "push-triggered rollback"
-reject_literal "$rollback_workflow" "  schedule:" "scheduled rollback"
-require_literal "$rollback_workflow" "  actions: read" "read-only actions permission"
-require_literal "$rollback_workflow" "  contents: read" "read-only contents permission"
-reject_literal "$rollback_workflow" "  actions: write" "write-capable actions permission"
-reject_literal "$rollback_workflow" "  contents: write" "write-capable contents permission"
-require_literal "$rollback_workflow" "if: github.run_attempt == 1" "first-attempt-only rollback"
-require_literal "$rollback_workflow" "baseline_source_run_id:" "baseline source run input"
-require_literal "$rollback_workflow" "baseline_source_run_attempt:" "baseline source run attempt input"
-require_literal "$rollback_workflow" "baseline_artifact_name:" "baseline artifact input"
-require_literal "$rollback_workflow" "confirmation:" "manual rollback confirmation input"
-require_literal "$rollback_workflow" 'CONFIRMATION: ${{ inputs.confirmation }}' "environment-bound rollback confirmation"
-require_literal "$rollback_workflow" '[ "$GITHUB_REF_NAME" = "master" ]' "master rollback branch guard"
-require_literal "$rollback_workflow" '[ "$CONFIRMATION" = "ROLLBACK PRODUCTION EXACT DIGEST" ]' "exact rollback confirmation"
-reject_literal "$rollback_workflow" '[ "${{ inputs.confirmation }}"' "direct rollback input interpolation"
-require_literal "$rollback_workflow" '[[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]' "exact rollback target SHA validation"
-require_literal "$rollback_workflow" '[[ "$BASELINE_SOURCE_RUN_ID" =~ ^[1-9][0-9]*$ ]]' "numeric rollback provenance run ID validation"
-require_literal "$rollback_workflow" '[ "$BASELINE_SOURCE_RUN_ATTEMPT" = "1" ]' "first-attempt rollback provenance guard"
-require_literal "$rollback_workflow" '[ "$BASELINE_ARTIFACT_NAME" = "production-baseline-${BASELINE_SOURCE_RUN_ID}-${BASELINE_SOURCE_RUN_ATTEMPT}" ]' "exact rollback provenance artifact binding"
-require_literal "$rollback_workflow" '[ "$GITHUB_RUN_ATTEMPT" = "1" ]' "in-step rerun rejection"
-require_literal "$rollback_workflow" "git merge-base --is-ancestor" "master-history rollback guard"
-require_literal "$rollback_workflow" "shared-mongo-operation-lock-stan.sh acquire" "rollback operation lock acquisition"
-require_literal "$rollback_workflow" "shared-mongo-operation-lock-stan.sh release" "rollback operation lock release"
-require_literal "$rollback_workflow" "actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09" "reviewed checkout pin"
-require_literal "$rollback_workflow" "actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f" "reviewed upload-artifact pin"
-require_literal "$rollback_workflow" "azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906" "reviewed azure/login pin"
-require_literal "$rollback_workflow" "azure/aks-set-context@60623acbdcbbdcf799ad50a1adf8703874339f8b" "reviewed aks-set-context pin"
 
 require_literal "$oci_rollback_workflow" "name: oci-production-rollback" "OCI production rollback identity"
 require_literal "$oci_rollback_workflow" "run-name: oci-rollback \${{ inputs.target_sha }}" "OCI rollback run name"
@@ -313,7 +242,7 @@ workflow_set="$(
   ./infra/azure/agents/production-workflow-inventory-stan.sh |
     sed -n 's/^production_workflows=//p'
 )"
-oci_workflow_set="common-package-publish,ghcr-package-management,oci-capacity-acquire,oci-infrastructure,oci-live-betting-disable,oci-production-build,oci-production-deploy,oci-production-rollback,oci-release,production-build,production-deploy,production-rollback"
+oci_workflow_set="common-package-publish,ghcr-package-management,oci-capacity-acquire,oci-infrastructure,oci-live-betting-disable,oci-production-build,oci-production-deploy,oci-production-rollback,oci-release,production-build"
 [[ "$workflow_set" == "$oci_workflow_set" ]] ||
   fail "unexpected production workflow set: ${workflow_set:-none}"
 

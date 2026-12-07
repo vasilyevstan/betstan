@@ -10,9 +10,6 @@ on:
       - master
     types: [opened, synchronize, reopened]
 
-env:
-  IMAGE_TAG: ${{ github.sha }}
-
 permissions:
   contents: read
 
@@ -96,17 +93,12 @@ jobs:
                       deployment_safety = "meta"
                   if (
                       path in {
-                          ".github/workflows/production-deploy.yml",
-                          ".github/workflows/production-rollback.yml",
                           "infra/azure/agents/baseline-capture-stan.sh",
-                          "infra/azure/agents/deploy-stan.sh",
                           "infra/azure/agents/deploy-validation-loop-stan.sh",
-                          "infra/azure/agents/rollback-application-stan.sh",
                           "infra/azure/agents/rollback-readiness-stan.sh",
                           "infra/azure/agents/production-run-exclusivity-stan.sh",
                           "infra/azure/agents/shared-mongo-operation-lock-stan.sh",
                           "infra/azure/agents/test-deploy-validation-loop-stan.sh",
-                          "infra/azure/agents/test-production-rollback-stan.sh",
                           "infra/azure/agents/test-production-run-exclusivity-stan.sh",
                           "infra/azure/agents/test-shared-mongo-operation-lock-stan.sh",
                       }
@@ -160,7 +152,7 @@ jobs:
           ruby <<'RUBY'
           require "yaml"
 
-          directories = %w[infra/k8s infra/k8s-prod infra/k8s-stage]
+          directories = %w[infra/k8s]
           files = directories.flat_map do |directory|
             Dir.glob(File.join(directory, "**", "*.{yaml,yml}"))
           end.sort
@@ -350,21 +342,17 @@ jobs:
           bash -n \
             infra/azure/agents/deploy-validation-loop-stan.sh \
             infra/azure/agents/baseline-capture-stan.sh \
-            infra/azure/agents/deploy-stan.sh \
             infra/azure/agents/live-betting-readiness-lib.sh \
             infra/azure/agents/live-betting-readiness-stan.sh \
             infra/azure/agents/live-betting-readiness-test-lib.sh \
-            infra/azure/agents/rollback-application-stan.sh \
             infra/azure/agents/shared-mongo-operation-lock-stan.sh \
             infra/azure/agents/test-deploy-validation-loop-stan.sh \
             infra/azure/agents/test-live-betting-readiness-stan.sh \
             infra/azure/agents/test-live-betting-rollback-readiness-stan.sh \
-            infra/azure/agents/test-production-rollback-stan.sh \
             infra/azure/agents/test-shared-mongo-operation-lock-stan.sh
           ./infra/azure/agents/test-deploy-validation-loop-stan.sh
           ./infra/azure/agents/test-live-betting-readiness-stan.sh
           ./infra/azure/agents/test-live-betting-rollback-readiness-stan.sh
-          ./infra/azure/agents/test-production-rollback-stan.sh
           ./infra/azure/agents/test-shared-mongo-operation-lock-stan.sh
 
   auth-container-smoke:
@@ -526,6 +514,17 @@ jobs:
           ./node_modules/.bin/playwright install --with-deps chromium
           npm run test:e2e -- --workers=1
 
+      - name: Upload client browser regression report
+        if: failure() && matrix.service == 'client'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: client-e2e-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            client/playwright-report
+            client/test-results
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Run isolated real cash-back transport
         if: matrix.service == 'resulting'
         env:
@@ -588,109 +587,3 @@ jobs:
           else
             [ "$COVERAGE_RESULT" = "skipped" ] || exit 1
           fi
-
-  build:
-    needs: [change-scope, manifest-static-validate, ingress-routing-guard, deploy-runtime-script-validate, workflow-trigger-guard, deployment-safety-contracts, auth-container-smoke, coverage-gate]
-    if: >
-      always() &&
-      github.event_name == 'push' &&
-      github.run_attempt == 1 &&
-      needs.change-scope.result == 'success' &&
-      needs.manifest-static-validate.result == 'success' &&
-      needs.ingress-routing-guard.result == 'success' &&
-      needs.deploy-runtime-script-validate.result == 'success' &&
-      needs.workflow-trigger-guard.result == 'success' &&
-      needs.deployment-safety-contracts.result == 'success' &&
-      needs.auth-container-smoke.result == 'success' &&
-      needs.coverage-gate.result == 'success'
-    runs-on: ubuntu-latest
-    environment:
-      name: production-emergency
-
-    strategy:
-      matrix:
-        include:
-          - service: auth
-            image: stanvasilyev/gaming_auth
-          - service: bet
-            image: stanvasilyev/gaming_bet
-          - service: backoffice
-            image: stanvasilyev/gaming_backoffice
-          - service: client
-            image: stanvasilyev/gaming_client
-          - service: event
-            image: stanvasilyev/gaming_event
-          - service: gamemaster
-            image: stanvasilyev/gaming_gamemaster
-          - service: moderation
-            image: stanvasilyev/gaming_moderation
-          - service: resulting
-            image: stanvasilyev/gaming_resulting
-          - service: slip
-            image: stanvasilyev/gaming_slip
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          ref: ${{ env.IMAGE_TAG }}
-
-      - name: Reject stale master build
-        run: |
-          set -euo pipefail
-          git fetch --quiet origin master:refs/remotes/origin/master
-          [ "$IMAGE_TAG" = "$(git rev-parse origin/master)" ] || {
-            echo "Refusing stale production build $IMAGE_TAG" >&2
-            exit 1
-          }
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
-
-      - name: Log in to Docker Hub
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME || secrets.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN || secrets.DOCKER_PASSWORD }}
-
-      - name: Build and push ${{ matrix.service }}
-        id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        env:
-          DOCKER_BUILD_SUMMARY: "false"
-          DOCKER_BUILD_RECORD_UPLOAD: "false"
-        with:
-          context: ./${{ matrix.service }}
-          file: ./${{ matrix.service }}/Dockerfile
-          push: true
-          tags: ${{ matrix.image }}:${{ env.IMAGE_TAG }}
-          cache-from: type=gha,scope=${{ matrix.service }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
-
-      - name: Record immutable image provenance
-        env:
-          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
-          IMAGE_REPOSITORY: ${{ matrix.image }}
-          SERVICE: ${{ matrix.service }}
-        run: |
-          set -euo pipefail
-          [[ "$IMAGE_TAG" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
-          image_ref="${IMAGE_REPOSITORY}:${IMAGE_TAG}@${IMAGE_DIGEST}"
-          mkdir -p artifacts/image-provenance
-          printf '%s\n' \
-            "service=$SERVICE" \
-            "repository=$IMAGE_REPOSITORY" \
-            "image_sha=$IMAGE_TAG" \
-            "digest=$IMAGE_DIGEST" \
-            "image_ref=$image_ref" \
-            "build_run_id=$GITHUB_RUN_ID" \
-            "build_run_attempt=$GITHUB_RUN_ATTEMPT" \
-            > "artifacts/image-provenance/${SERVICE}.env"
-
-      - name: Upload immutable image provenance
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: image-provenance-${{ matrix.service }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: artifacts/image-provenance/${{ matrix.service }}.env
-          if-no-files-found: error
