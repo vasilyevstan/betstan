@@ -77,6 +77,24 @@ On a Phase A failure the workflow re-holds the writers at zero replicas,
 keeps production fenced and releases the lock. Fix forward with a new `master`
 SHA and a new `oci-release` run, which starts from the held state.
 
+**Maintenance banner.** While the fence is installed, the ingress answers
+`GET /maintenance.json` with `{"maintenance":true}` (`no-store`); without the
+fence the client's own file returns `{"maintenance":false}`. The client checks
+it on load, every 30 seconds while the tab is visible and when the tab becomes
+visible again, and shows "Scheduled maintenance: betting is temporarily
+paused." under the header. Every write, including that path, still returns 503.
+`fence-status` accepts the previous fenced snippet and `fence-writes` upgrades
+it. A release can show the banner only when its fence starts after a client
+that polls is already deployed.
+
+**Why every release is fenced.** A client-only release without the fence was
+evaluated and not adopted: every build produces new digests for all images,
+and deploy and readiness require the exact per-service provenance digest set,
+so deploying one image would mix provenance. The fence lasts about 18 minutes,
+about 12 of which are the backfill and slip-index migration jobs, which are
+normally no-ops. Skipping them when a fenced dry-run proves the data complete
+is the next safe way to shorten it.
+
 ### Phase B: unfenced and dark
 
 1. Public validation and readiness checks.
