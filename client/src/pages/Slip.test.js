@@ -359,6 +359,19 @@ describe('Slip', () => {
     expect(within(liveSection()).getByText('Awaiting live moderation and approval…')).toBeInTheDocument();
   });
 
+  it('names the winner of a stored tennis set-score pick and leaves football picks unchanged', async () => {
+    boardsResponse = getBoardsPayload({
+      [BET_KIND.PRE_MATCH]: buildBoard(BET_KIND.PRE_MATCH, {
+        rows: [{ ...buildRow({ oddsName: '1–2' }), _id: 'tennis-row', sport: 'TENNIS', home: 'Alex Rowan', away: 'Bea Quinn',
+          eventName: 'Alex Rowan - Bea Quinn', oddsId: 'sets_SETS_1_2' }, buildRow({ oddsName: '2–1' })],
+      }),
+    });
+    await renderSlip();
+    expect(screen.getByText('Bea Quinn 2–1')).toBeVisible();
+    expect(screen.getByRole('button', { name: /^Remove Bea Quinn 2–1 from/ })).toBeInTheDocument();
+    expect(screen.getByText('2–1')).toBeVisible();
+  });
+
   it('keeps the recorded risk title through board normalization without attributing it to an unaffected row', async () => {
     const affected = buildRow({ moderation: { rowId: 'risk-row', declineReason: 'RISK_POLICY', reasonCodes: ['RISK_MIN_STAKE'] } });
     boardsResponse = getBoardsPayload({

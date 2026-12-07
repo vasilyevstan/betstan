@@ -31,6 +31,21 @@ describe('ProductCS', () => {
     axios.post.mockResolvedValue({});
   });
 
+  it('names the tennis set-score winner from the outcome identity and leaves other labels unchanged', () => {
+    render(<ProductCS eventId="t" home="Alex Rowan" away="Bea Quinn" selectedSelectionKeys={new Set()}
+      product={{ id: 'sets', type: 'TENNIS_CORRECT_SET_SCORE', name: 'Correct score (sets)', odds: [
+        { id: 'sets_SETS_1_2', outcomeKey: 'SETS_1_2', name: '1–2', value: 4.1 },
+        { id: 'sets_SETS_2_0', name: '2–0', value: 3 },
+        { id: 'unknown', name: 'Other', value: 9 },
+      ] }} />);
+    expect(screen.getByRole('button', { name: 'Select Correct score (sets) Bea Quinn 2–1 at 4.1' })).toHaveTextContent('Bea Quinn 2–1');
+    expect(screen.getByRole('button', { name: 'Select Correct score (sets) Alex Rowan 2–0 at 3' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Select Correct score (sets) Other at 9' })).toBeInTheDocument();
+    render(<ProductCS eventId="f" selectedSelectionKeys={new Set()}
+      product={{ id: 'cs', name: 'Correct score', odds: [{ id: 'x_SETS_2_0', name: '2-0', value: 7 }] }} />);
+    expect(screen.getByRole('button', { name: 'Select Correct score 2-0 at 7' })).toBeInTheDocument();
+  });
+
   it('places a selected score through fixed event and product identifiers', async () => {
     const onSelectionPlaced = jest.fn();
     render(

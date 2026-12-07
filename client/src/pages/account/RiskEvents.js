@@ -2,6 +2,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { Link } from 'react-router-dom';
+import { formatTennisSetScore } from '../../liveBettingUtils';
 
 const API = '/api/backoffice/risk-centre/events';
 const action = 'btn backoffice-control backoffice-action';
@@ -34,6 +35,11 @@ const validChoice = choice => choice && /^[a-f0-9]{64}$/.test(choice.id)
   && (choice.advice === 'LOWER_ODDS'
     ? Number.isFinite(choice.suggestedOdds) && choice.suggestedOdds >= 1.01 && choice.suggestedOdds <= 1000
     : choice.suggestedOdds === null);
+const choiceLabel = (choice, event) => {
+  if (event.sport !== 'TENNIS') return choice.label;
+  const [home, away] = event.name.split(' - ');
+  return formatTennisSetScore(choice.outcomeKey, home, away) || choice.label;
+};
 const formatMinor = value => {
   if (value === null) return 'Unavailable';
   const amount = BigInt(value);
@@ -139,7 +145,7 @@ function EventAnalysis({ eventId, revision, disabled, canSwitch, onSwitch, onRef
           {choices[0].origin === 'TEMPLATE' ? <Link className={action} to={`/backoffice/events/${encodeURIComponent(eventId)}/markets${search}`}>Manage odds</Link> : null}
         </div>
         <ul className="risk-choice-list">{choices.map(choice => <li className="risk-choice" key={choice.id}>
-          <div className="risk-choice__identity"><strong>{choice.label}</strong>
+          <div className="risk-choice__identity"><strong>{choiceLabel(choice, data.event)}</strong>
             {!choice.sourceOpen ? <small>Paused or unavailable at source</small> : null}
             {choice.singleBlockedByOtherRule ? <small>Another rule still blocks this single</small> : null}
           </div>
@@ -157,7 +163,7 @@ function EventAnalysis({ eventId, revision, disabled, canSwitch, onSwitch, onRef
             {choice.switchConflict ? <small>Switch rule changed; review it in Rules</small> : <>
               <span className={`market-pill market-pill--${choice.off ? 'danger' : 'positive'}`}>{choice.off ? 'Off' : 'On'}</span>
               <button type="button" className={action} role="switch" aria-checked={!choice.off}
-                aria-label={`Allow ${choice.label} in ${choice.marketName} for ${data.event.name}`}
+                aria-label={`Allow ${choiceLabel(choice, data.event)} in ${choice.marketName} for ${data.event.name}`}
                 disabled={locked || !canSwitch}
                 onClick={event => {
                   switchFocus.current = document.activeElement === event.currentTarget ? event.currentTarget : null;
