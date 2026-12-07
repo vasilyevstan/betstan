@@ -114,14 +114,6 @@ def automatic(
     }
 
 
-PRODUCTION_ROLLBACK_INPUTS = [
-    "target_sha",
-    "baseline_source_run_id",
-    "baseline_source_run_attempt",
-    "baseline_artifact_name",
-    "confirmation",
-]
-
 OCI_DEPLOY_INPUTS = [
     "approved_sha",
     "build_run_id",
@@ -501,44 +493,6 @@ POLICIES = {
         full_shas=["source_sha"],
         subject_input="source_sha",
         subject_relation="current",
-    ),
-    "production-build": automatic(
-        "production-build",
-        "production-build.yml",
-        "push",
-        "production-emergency",
-        "promotion",
-    ),
-    "production-deploy": dispatch(
-        "production-deploy",
-        "production-deploy.yml",
-        "production-emergency",
-        "deploy {subject_sha}",
-        ["approved_sha", "build_run_id"],
-        positive=["build_run_id"],
-        full_shas=["approved_sha"],
-        subject_input="approved_sha",
-        subject_relation="current",
-    ),
-    "production-rollback": dispatch(
-        "production-rollback",
-        "production-rollback.yml",
-        "production-emergency",
-        "rollback {target_sha}",
-        PRODUCTION_ROLLBACK_INPUTS,
-        fixed={
-            "baseline_source_run_attempt": "1",
-            "confirmation": "ROLLBACK PRODUCTION EXACT DIGEST",
-        },
-        positive=["baseline_source_run_id"],
-        full_shas=["target_sha"],
-        templates={
-            "baseline_artifact_name":
-                "production-baseline-{input:baseline_source_run_id}-"
-                "{input:baseline_source_run_attempt}",
-        },
-        target_input="target_sha",
-        target_relation="ancestor",
     ),
     "oci-production-build": automatic(
         "oci-production-build",

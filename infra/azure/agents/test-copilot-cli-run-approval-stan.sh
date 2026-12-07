@@ -237,7 +237,7 @@ for name in (
     "copilot_cli_authority_stan.py", "production-run-exclusivity-stan.sh",
 ):
     shutil.copy2(source / "infra/azure/agents" / name, scripts / name)
-workflow = repo / ".github/workflows/production-deploy.yml"
+workflow = repo / ".github/workflows/oci-release.yml"
 workflow.parent.mkdir(parents=True)
 shutil.copy2(source / workflow.relative_to(repo), workflow)
 binding_validator = repo / "infra/oci/scripts/upstream_run_binding_stan.py"
@@ -252,7 +252,7 @@ git("remote", "add", "origin", "https://github.com/example/repo.git")
 git("add", ".")
 git("-c", "commit.gpgSign=false", "commit", "-qm", "context fixture")
 sha = git("rev-parse", "HEAD")
-blob = git("rev-parse", "HEAD:.github/workflows/production-deploy.yml")
+blob = git("rev-parse", "HEAD:.github/workflows/oci-release.yml")
 provider = bin_dir / "gh"
 provider.write_text("#!" + sys.executable + "\n" + r'''
 import json, os, subprocess, sys
@@ -276,7 +276,7 @@ if args[:2] == ["repo", "view"]:
 else:
     assert os.environ.get("GH_REPO") == "example/repo", "nested repository context drift"
     if args[:2] == ["workflow", "run"]:
-        assert args[2] == "production-deploy.yml"
+        assert args[2] == "oci-release.yml"
         json.load(sys.stdin)
         print("https://github.com/example/repo/actions/runs/7001")
         raise SystemExit(0)
@@ -290,23 +290,23 @@ else:
         endpoint = args[1]
         if endpoint == prefix + "git/ref/heads/master":
             data = {"object": {"sha": os.environ.get("CONTEXT_MASTER", sha)}}
-        elif endpoint == prefix + "actions/workflows/production-deploy.yml":
-            data = {"id": 302, "path": ".github/workflows/production-deploy.yml", "state": "active"}
-        elif endpoint == prefix + f"contents/.github/workflows/production-deploy.yml?ref={sha}":
+        elif endpoint == prefix + "actions/workflows/oci-release.yml":
+            data = {"id": 318, "path": ".github/workflows/oci-release.yml", "state": "active"}
+        elif endpoint == prefix + f"contents/.github/workflows/oci-release.yml?ref={sha}":
             data = {"sha": blob}
         elif endpoint == prefix + f"commits/{sha}/pulls":
             data = [{"merged_at": "2026-01-01T00:00:00Z", "merge_commit_sha": sha,
                      "base": {"ref": "master"}, "head": {"ref": "dev"},
                      "labels": [{"name": "copilot-cli-managed"}]}]
         elif endpoint == prefix + "actions/runs/7001":
-            data = {"id": 7001, "workflow_id": 302, "path": ".github/workflows/production-deploy.yml",
-                    "display_title": f"deploy {sha}", "event": "workflow_dispatch", "head_sha": sha,
+            data = {"id": 7001, "workflow_id": 318, "path": ".github/workflows/oci-release.yml",
+                    "display_title": f"oci-release {sha}", "event": "workflow_dispatch", "head_sha": sha,
                     "head_branch": "master", "head_repository": {"full_name": "example/repo"},
                     "run_attempt": 1, "status": "waiting", "conclusion": None}
         elif endpoint == prefix + "actions/runs/7001/jobs?per_page=100":
             data = {"total_count": 1, "jobs": [{"id": 1, "run_id": 7001, "status": "waiting"}]}
         elif endpoint == prefix + "actions/runs/7001/pending_deployments":
-            data = [{"environment": {"id": 901, "name": "production-emergency"},
+            data = [{"environment": {"id": 901, "name": "oci-production"},
                      "current_user_can_approve": not (context / "approved").exists(),
                      "wait_timer": 0, "wait_timer_started_at": None}]
         elif endpoint == prefix + "actions/runs/7001/approvals":
@@ -326,9 +326,9 @@ provider.chmod(0o700)
 request = context / "request.json"
 request.write_text(json.dumps({
     "schemaVersion": "betstan.copilot-cli-dispatch-request.v1",
-    "repository": "example/repo", "operation": "production-deploy",
+    "repository": "example/repo", "operation": "oci-release",
     "controlSha": sha, "subjectSha": sha, "targetSha": None,
-    "inputs": {"approved_sha": sha, "build_run_id": "42"},
+    "inputs": {"approved_sha": sha},
 }))
 request.chmod(0o600)
 env = dict(
@@ -336,7 +336,7 @@ env = dict(
     CONTEXT_FIXTURE=str(context), CONTEXT_SHA=sha, CONTEXT_BLOB=blob, CONTEXT_GIT=real_git,
     GH_HOST="unrelated.invalid", GH_REPO="unrelated/ambient",
     COPILOT_CLI_AUTHORITY_DIR=str(context / "authority"),
-    COPILOT_CLI_AUTO_APPROVE="true", EXPECTED_OPERATION="production-deploy",
+    COPILOT_CLI_AUTO_APPROVE="true", EXPECTED_OPERATION="oci-release",
     COPILOT_CLI_MATERIALIZATION_ATTEMPTS="2", COPILOT_CLI_MATERIALIZATION_SLEEP_SECONDS="0",
 )
 dispatcher = scripts / "copilot-cli-dispatch-stan.sh"
@@ -414,8 +414,6 @@ PY
 workflow_id_for() {
   case "$1" in
     production-build.yml) echo 301 ;;
-    production-deploy.yml) echo 302 ;;
-    production-rollback.yml) echo 303 ;;
     oci-production-build.yml) echo 304 ;;
     oci-production-deploy.yml) echo 305 ;;
     oci-production-rollback.yml) echo 306 ;;
@@ -3268,7 +3266,7 @@ STUB_OCI_RUNTIME_MODE=oke COPILOT_CLI_AUTO_APPROVE=true \
 grep -qF "status=APPROVED" "$output_file"
 jq -e '.state == "consumed"' "$authority_dir/$STUB_RUN_ID.json" >/dev/null
 
-load_record_stub production-deploy
+load_record_stub oci-release
 PROSPECTIVE_PROMOTION_PR=224 STUB_EXPECT_ACTUAL_MASTER_EXCLUSIVITY=true \
   run_approver "$STUB_RUN_ID" >"$output_file"
 grep -qF "status=ELIGIBLE" "$output_file"
@@ -3282,7 +3280,7 @@ if STUB_WORKFLOW_STATE=active \
 fi
 grep -qF "required approval state" "$error_file"
 
-load_record_stub production-deploy
+load_record_stub oci-release
 if STUB_WORKFLOW_STATE=disabled_manually \
   run_approver "$STUB_RUN_ID" >"$output_file" 2>"$error_file"; then
   echo "disabled active workflow unexpectedly passed approval validation" >&2
@@ -3290,7 +3288,7 @@ if STUB_WORKFLOW_STATE=disabled_manually \
 fi
 grep -qF "required approval state" "$error_file"
 
-load_record_stub production-deploy
+load_record_stub oci-release
 rm -f "$workflow_state_count_file"
 post_count_before=0
 [[ -f "$post_count_file" ]] && post_count_before="$(cat "$post_count_file")"
@@ -3307,7 +3305,7 @@ observed_post_count=0
 [[ "$observed_post_count" = "$post_count_before" ]]
 rm -f "$workflow_state_count_file"
 
-load_record_stub production-deploy
+load_record_stub oci-release
 post_count_before=0
 [[ -f "$post_count_file" ]] && post_count_before="$(cat "$post_count_file")"
 if STUB_PROMOTION_FAIL_WHEN_INFLIGHT=true COPILOT_CLI_AUTO_APPROVE=true \
@@ -3322,7 +3320,7 @@ observed_post_count=0
 [[ -f "$post_count_file" ]] && observed_post_count="$(cat "$post_count_file")"
 [[ "$observed_post_count" = "$post_count_before" ]]
 
-load_record_stub production-deploy
+load_record_stub oci-release
 post_count_before=0
 [[ -f "$post_count_file" ]] && post_count_before="$(cat "$post_count_file")"
 if STUB_EXCLUSIVITY_FAIL_WHEN_INFLIGHT=true COPILOT_CLI_AUTO_APPROVE=true \
@@ -3352,7 +3350,7 @@ observed_post_count=0
 [[ -f "$post_count_file" ]] && observed_post_count="$(cat "$post_count_file")"
 [[ "$observed_post_count" = "$post_count_before" ]]
 
-load_record_stub production-deploy
+load_record_stub oci-release
 if STUB_DIRTY_CHECKOUT=true \
   run_approver "$STUB_RUN_ID" >"$output_file" 2>"$error_file"; then
   echo "untracked approval checkout unexpectedly passed" >&2
@@ -3360,7 +3358,7 @@ if STUB_DIRTY_CHECKOUT=true \
 fi
 grep -qF "approval checkout is not clean" "$error_file"
 
-load_record_stub production-deploy
+load_record_stub oci-release
 post_count_before="$(cat "$post_count_file")"
 if STUB_STATUS_FAIL_WHEN_INFLIGHT=true COPILOT_CLI_AUTO_APPROVE=true \
   run_approver "$STUB_RUN_ID" --approve >"$output_file" 2>"$error_file"; then
@@ -3373,7 +3371,7 @@ jq -e '.state == "issued" and .inflightApproval == null' \
 [[ "$(cat "$post_count_file")" = "$post_count_before" ]]
 
 # A review comment and can_approve=false cannot stand in for an exact receipt.
-printf '%s\t901\tproduction-deploy\n' "$STUB_RUN_ID" >>"$approval_history_file"
+printf '%s\t901\toci-release\n' "$STUB_RUN_ID" >>"$approval_history_file"
 if STUB_CAN_APPROVE=false COPILOT_CLI_AUTO_APPROVE=true \
   run_approver "$STUB_RUN_ID" --approve >"$output_file" 2>"$error_file"; then
   echo "unreceipted non-approvable gate unexpectedly passed" >&2
@@ -3532,7 +3530,7 @@ done
 [[ "$(cat "$authority_dir/$STUB_RUN_ID.json")" = "$receipt_before" ]]
 echo "copilot_cli_approved_wait_tests=PASS"
 
-load_record_stub production-rollback
+load_record_stub oci-production-rollback
 if STUB_ENV_ID=903 STUB_POST_FAIL=true COPILOT_CLI_AUTO_APPROVE=true \
   run_approver "$STUB_RUN_ID" --approve >"$output_file" 2>"$error_file"; then
   echo "ambiguous GitHub approval unexpectedly passed" >&2
@@ -3601,9 +3599,12 @@ path, sha = sys.argv[1:]
 record = json.load(open(path, encoding="utf-8"))
 record["targetSha"] = sha
 record["inputs"]["target_sha"] = sha
-record["displayTitle"] = f"rollback {sha}"
+record["displayTitle"] = f"oci-rollback {sha}"
 canonical = json.dumps(
-    record["inputs"],
+    {
+        name: str(value).lower() if isinstance(value, bool) else value
+        for name, value in record["inputs"].items()
+    },
     ensure_ascii=True,
     sort_keys=True,
     separators=(",", ":"),
@@ -3698,7 +3699,7 @@ if run_approver "$STUB_RUN_ID" >"$output_file" 2>"$error_file"; then
 fi
 grep -qF "workflow run mismatch: event" "$error_file"
 
-load_record_stub production-deploy
+load_record_stub oci-release
 STUB_ATTEMPT=2
 export STUB_ATTEMPT
 if run_approver "$STUB_RUN_ID" >"$output_file" 2>"$error_file"; then
@@ -3707,7 +3708,7 @@ if run_approver "$STUB_RUN_ID" >"$output_file" 2>"$error_file"; then
 fi
 grep -qF "run attempt" "$error_file"
 
-load_record_stub production-deploy
+load_record_stub oci-release
 STUB_PENDING_ENV=wrong-environment
 export STUB_PENDING_ENV
 if run_approver "$STUB_RUN_ID" >"$output_file" 2>"$error_file"; then
@@ -3743,7 +3744,7 @@ if run_approver "$STUB_RUN_ID" >"$output_file" 2>"$error_file"; then
 fi
 grep -qF "local and GitHub workflow blobs differ" "$error_file"
 
-load_record_stub production-deploy
+load_record_stub oci-release
 if STUB_MASTER_SHA="$TARGET_SHA" \
   run_approver "$STUB_RUN_ID" >"$output_file" 2>"$error_file"; then
   echo "stale current-master control unexpectedly passed" >&2
@@ -3751,71 +3752,15 @@ if STUB_MASTER_SHA="$TARGET_SHA" \
 fi
 grep -qF "checkout at exact current master" "$error_file"
 
-load_record_stub production-deploy
+load_record_stub oci-release
 STUB_RUN_ID=8999
-STUB_TITLE="deploy $SHA"
+STUB_TITLE="oci-release $SHA"
 export STUB_RUN_ID STUB_TITLE
 if run_approver "$STUB_RUN_ID" >"$output_file" 2>"$error_file"; then
   echo "human dispatch without a record unexpectedly passed" >&2
   exit 1
 fi
 grep -qF "authority record does not exist" "$error_file"
-
-STUB_OPERATION=production-build
-STUB_RUN_ID=9001
-STUB_WORKFLOW=production-build.yml
-STUB_WORKFLOW_ID="$(workflow_id_for "$STUB_WORKFLOW")"
-STUB_TITLE="promote current master"
-STUB_EVENT=push
-STUB_ENV=production-emergency
-export STUB_OPERATION STUB_RUN_ID STUB_WORKFLOW STUB_WORKFLOW_ID STUB_TITLE STUB_EVENT STUB_ENV
-COPILOT_CLI_AUTHORITY_DIR="$authority_dir" \
-EXPECTED_OPERATION=production-build \
-EXPECTED_CONTROL_SHA="$SHA" \
-  "$APPROVER" "$STUB_RUN_ID" >"$output_file"
-grep -qF "authority=promotion" "$output_file"
-jq -e '.state == "issued" and .operation == "production-build"' \
-  "$authority_dir/$STUB_RUN_ID.json" >/dev/null
-post_count_before="$(cat "$post_count_file")"
-if STUB_POST_FAIL=true COPILOT_CLI_AUTO_APPROVE=true \
-  COPILOT_CLI_AUTHORITY_DIR="$authority_dir" \
-  EXPECTED_OPERATION=production-build \
-  EXPECTED_CONTROL_SHA="$SHA" \
-    "$APPROVER" "$STUB_RUN_ID" --approve >"$output_file" 2>"$error_file"; then
-  echo "ambiguous promotion approval unexpectedly passed" >&2
-  exit 1
-fi
-grep -qF "authority remains inflight" "$error_file"
-jq -e '.state == "inflight"' "$authority_dir/$STUB_RUN_ID.json" >/dev/null
-[[ "$(cat "$post_count_file")" = "$((post_count_before + 1))" ]]
-if COPILOT_CLI_AUTO_APPROVE=true \
-  COPILOT_CLI_AUTHORITY_DIR="$authority_dir" \
-  EXPECTED_OPERATION=production-build \
-  EXPECTED_CONTROL_SHA="$SHA" \
-    "$APPROVER" "$STUB_RUN_ID" --approve >"$output_file" 2>"$error_file"; then
-  echo "inflight promotion approval unexpectedly replayed" >&2
-  exit 1
-fi
-grep -qF "automatic authority record is not issued or safely consumed" "$error_file"
-[[ "$(cat "$post_count_file")" = "$((post_count_before + 1))" ]]
-COPILOT_CLI_AUTO_APPROVE=true \
-  COPILOT_CLI_AUTHORITY_DIR="$authority_dir" \
-  EXPECTED_OPERATION=production-build \
-  EXPECTED_CONTROL_SHA="$SHA" \
-    "$APPROVER" "$STUB_RUN_ID" --reconcile >"$output_file"
-grep -qF "status=RETRY_READY" "$output_file"
-jq -e '.state == "issued" and .inflightApproval == null' \
-  "$authority_dir/$STUB_RUN_ID.json" >/dev/null
-
-if STUB_HUMAN_PROMOTION=true \
-  COPILOT_CLI_AUTHORITY_DIR="$authority_dir" \
-  EXPECTED_OPERATION=production-build \
-  EXPECTED_CONTROL_SHA="$SHA" \
-    "$APPROVER" "$STUB_RUN_ID" >"$output_file" 2>"$error_file"; then
-  echo "human master promotion unexpectedly passed" >&2
-  exit 1
-fi
-grep -qF "not bound to exactly one CLI-managed dev promotion" "$error_file"
 
 STUB_OPERATION=oci-production-build
 STUB_RUN_ID=9101
@@ -3841,6 +3786,16 @@ EXPECTED_UPSTREAM_RUN_ID="$STUB_UPSTREAM_RUN_ID" \
 grep -qF "authority=promotion-upstream" "$output_file"
 jq -e '.state == "issued" and .operation == "oci-production-build"' \
   "$authority_dir/$STUB_RUN_ID.json" >/dev/null
+if STUB_HUMAN_PROMOTION=true \
+  COPILOT_CLI_AUTHORITY_DIR="$authority_dir" \
+  EXPECTED_OPERATION="$STUB_OPERATION" \
+  EXPECTED_CONTROL_SHA="$SHA" \
+  EXPECTED_UPSTREAM_RUN_ID="$STUB_UPSTREAM_RUN_ID" \
+    "$APPROVER" "$STUB_RUN_ID" >"$output_file" 2>"$error_file"; then
+  echo "human master promotion unexpectedly passed" >&2
+  exit 1
+fi
+grep -qF "not bound to exactly one CLI-managed dev promotion" "$error_file"
 post_count_before="$(cat "$post_count_file")"
 if STUB_POST_FAIL=true STUB_POST_ACCEPTED_AMBIGUOUS=true \
   COPILOT_CLI_AUTO_APPROVE=true \

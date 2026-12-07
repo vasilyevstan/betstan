@@ -37,6 +37,8 @@ or deploy an older SHA. Production mutations stay serialized.
 A push to `master` runs `production-build.yml` (CI and quality gates). Its
 success triggers `oci-production-build.yml` through `workflow_run`, which
 publishes ARM64 images to public GHCR and records them by digest.
+`production-build` itself builds no images: the legacy AKS / Docker Hub lane
+(`production-deploy`, `production-rollback`) is retired.
 Documentation-only changes need no runtime release.
 
 ## Release

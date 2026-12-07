@@ -7,8 +7,10 @@ single-node k3s cluster. Public application images are stored in GitHub
 Container Registry and deployed by immutable digest.
 
 Azure is no longer used. Azure-only provisioning, stage, diagnostic and
-retirement tooling is archived, unexecuted, under `archive/azure/`, and the
-Azure deploy, rollback and migration workflows are disabled. Generic
+retirement tooling is archived, unexecuted, under `archive/azure/`. The legacy
+AKS / Docker Hub lane (`production-deploy`, `production-rollback`, Docker Hub
+images, `infra/k8s-prod/`, `infra/k8s-stage/`) is retired and removed, and the
+Azure migration workflows are disabled. Generic
 delivery-safety helpers that still live under `infra/azure/agents/` remain
 active for the OCI flow.
 

@@ -11,7 +11,6 @@ if [[ "$shard" != azure ]]; then
 fi
 # Guarded production-build suites that no OCI shard owns.
 for suite in \
-  test-production-rollback-stan.sh \
   test-live-betting-readiness-stan.sh \
   test-shared-mongo-operation-lock-stan.sh; do
   printf '> %s\n' "$suite"

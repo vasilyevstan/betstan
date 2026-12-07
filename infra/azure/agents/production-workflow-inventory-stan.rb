@@ -7,8 +7,6 @@ directory = ARGV.fetch(0)
 
 AZURE_WORKFLOWS = %w[
   production-build
-  production-deploy
-  production-rollback
 ].freeze
 OCI_WORKFLOWS = %w[
   oci-capacity-acquire
@@ -26,7 +24,6 @@ PACKAGE_WORKFLOWS = %w[
 REQUIRED_SET = (AZURE_WORKFLOWS + OCI_WORKFLOWS + PACKAGE_WORKFLOWS).sort.freeze
 PROTECTED_ENVIRONMENTS = {
   "common-package-publish" => "common-package-release",
-  "production-rollback" => "production-emergency",
   "oci-capacity-acquire" => "oci-capacity-acquire",
   "oci-infrastructure" => "oci-infrastructure",
   "oci-live-betting-disable" => "oci-production",
@@ -41,12 +38,6 @@ ROLLBACK_ACTION_PINS = {
     "actions/checkout" => "fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
     "actions/setup-node" => "a0853c24544627f65ddf259abe73b1d18a591444",
     "actions/upload-artifact" => "b7c566a772e6b6bfb58ed0dc250532a479d7789f"
-  },
-  "production-rollback" => {
-    "actions/checkout" => "fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
-    "actions/upload-artifact" => "b7c566a772e6b6bfb58ed0dc250532a479d7789f",
-    "azure/login" => "a641126d1b8aa4d1fa005f4f92df94a3a4c4c906",
-    "azure/aks-set-context" => "60623acbdcbbdcf799ad50a1adf8703874339f8b"
   },
   "oci-production-rollback" => {
     "actions/checkout" => "fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
@@ -618,120 +609,6 @@ def validate_common_package_publish_workflow!(file, document, content)
     content,
     /if:\s*always\(\) && steps\.registry\.outcome == 'failure'/,
     "#{name} must fail after retaining incomplete registry evidence"
-  )
-end
-
-def validate_azure_rollback_workflow!(file, document, content)
-  name = "production-rollback"
-  unless File.basename(file) == "#{name}.yml"
-    fail_inventory("#{name} must use .github/workflows/#{name}.yml")
-  end
-
-  validate_dispatch_only_workflow!(name, document)
-  validate_required_workflow_dispatch_inputs!(
-    name,
-    document,
-    %w[
-      target_sha
-      baseline_source_run_id
-      baseline_source_run_attempt
-      baseline_artifact_name
-      confirmation
-    ]
-  )
-  validate_exact_permissions!(name, document, { "actions" => "read", "contents" => "read" })
-  validate_environment!(name, document)
-  validate_expected_action_pins!(name, content)
-
-  require_content(
-    content,
-    %r{run-name:\s*rollback\s+\$\{\{\s*inputs\.target_sha\s*\}\}},
-    "#{name} run name must identify the rollback target SHA"
-  )
-  require_content(
-    content,
-    /github\.run_attempt\s*==\s*1/,
-    "#{name} must reject rerun attempts"
-  )
-  require_content(
-    content,
-    /\[\s*"\$GITHUB_REF_NAME"\s*=\s*"master"\s*\]/,
-    "#{name} must reject non-master dispatches"
-  )
-  require_content(
-    content,
-    /CONFIRMATION:\s*\$\{\{\s*inputs\.confirmation\s*\}\}/,
-    "#{name} must bind the production rollback confirmation through the environment"
-  )
-  require_content(
-    content,
-    /\[\s*"\$CONFIRMATION"\s*=\s*"ROLLBACK PRODUCTION EXACT DIGEST"\s*\]/,
-    "#{name} must require the exact production rollback confirmation phrase"
-  )
-  reject_content(
-    content,
-    /\[\s*"\$\{\{\s*inputs\.confirmation\s*\}\}"/,
-    "#{name} must not interpolate the rollback confirmation in shell code"
-  )
-  require_content(
-    content,
-    /\[\[\s*"\$TARGET_SHA"\s*=~\s*\^\[0-9a-f\]\{40\}\$\s*\]\]/,
-    "#{name} must validate a complete lowercase target SHA"
-  )
-  require_content(
-    content,
-    /\[\[\s*"\$BASELINE_SOURCE_RUN_ID"\s*=~\s*\^\[1-9\]\[0-9\]\*\$\s*\]\]/,
-    "#{name} must validate a numeric baseline source run ID"
-  )
-  require_content(
-    content,
-    /\[\s*"\$BASELINE_SOURCE_RUN_ATTEMPT"\s*=\s*"1"\s*\]/,
-    "#{name} must bind rollback provenance to the first deploy attempt"
-  )
-  require_content(
-    content,
-    /\[\s*"\$BASELINE_ARTIFACT_NAME"\s*=\s*"production-baseline-\$\{BASELINE_SOURCE_RUN_ID\}-\$\{BASELINE_SOURCE_RUN_ATTEMPT\}"\s*\]/,
-    "#{name} must bind rollback provenance to the exact baseline artifact"
-  )
-  require_content(
-    content,
-    /\[\s*"\$GITHUB_RUN_ATTEMPT"\s*=\s*"1"\s*\]/,
-    "#{name} must reject rerun attempts inside the validation step"
-  )
-  require_content(
-    content,
-    %r{git fetch --quiet origin master:refs/remotes/origin/master},
-    "#{name} must resolve current master before rollback"
-  )
-  require_content(
-    content,
-    /\[\s*"\$TARGET_SHA"\s*!=\s*"\$current_master"\s*\]/,
-    "#{name} must reject rollbacks to the current master commit"
-  )
-  require_content(
-    content,
-    /git merge-base --is-ancestor "\$TARGET_SHA" "\$current_master"/,
-    "#{name} must require the rollback target to remain on master history"
-  )
-  require_content(
-    content,
-    /shared-mongo-operation-lock-stan\.sh acquire/,
-    "#{name} must acquire the reviewed rollback operation lock"
-  )
-  require_content(
-    content,
-    /shared-mongo-operation-lock-stan\.sh release/,
-    "#{name} must always release the reviewed rollback operation lock"
-  )
-  require_content(
-    content,
-    /rollback-application-stan\.sh/,
-    "#{name} must call the reviewed rollback executor"
-  )
-  require_content(
-    content,
-    /production-rollback-\$\{\{\s*github\.run_id\s*\}\}-\$\{\{\s*github\.run_attempt\s*\}\}/,
-    "#{name} must upload attempt-bound rollback diagnostics"
   )
 end
 
@@ -1671,9 +1548,6 @@ unless names == REQUIRED_SET
     "expected #{REQUIRED_SET.join(",")}; found #{names.join(",")}"
   )
 end
-
-file, document, content = documents.fetch("production-rollback")
-validate_azure_rollback_workflow!(file, document, content)
 
 PACKAGE_WORKFLOWS.each do |name|
   file, document, content = documents.fetch(name)

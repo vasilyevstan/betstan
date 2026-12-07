@@ -45,17 +45,6 @@ legacy_mongo_count="$(
 [[ "$legacy_mongo_count" == "7" ]] ||
   fail "expected seven rollback-only Mongo manifests"
 
-grep -Fq 'shared-mongo-topology-guard-stan.sh' \
-  "$ROOT_DIR/.github/workflows/production-deploy.yml" ||
-  fail "production deploy does not enforce the shared topology"
-grep -Fq 'shared-mongo-operation-lock-stan.sh acquire' \
-  "$ROOT_DIR/.github/workflows/production-deploy.yml" ||
-  fail "production deploy does not acquire the database operation lock"
-grep -Fq 'shared-mongo-operation-lock-stan.sh release' \
-  "$ROOT_DIR/.github/workflows/production-deploy.yml" ||
-  fail "production deploy does not release the database operation lock"
-grep -Fq '"$lock_script" acquire' "$ROOT_DIR/infra/azure/agents/deploy-stan.sh" ||
-  fail "direct deploy does not acquire the database operation lock"
 [[ -x "$LOCK_SCRIPT" ]] ||
   fail "shared database operation lock helper is missing"
 [[ -f "$MIGRATION_AGENT" ]] ||
