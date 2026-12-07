@@ -1286,8 +1286,7 @@ for api_contract_probe in \
   "$OCI_DIR/scripts/baseline-capture-stan.sh" \
   "$OCI_DIR/scripts/rollback-readiness-stan.sh" \
   "$OCI_DIR/scripts/rollback-application-stan.sh" \
-  "$ROOT_DIR/infra/azure/agents/baseline-capture-stan.sh" \
-  "$ROOT_DIR/infra/azure/agents/rollback-application-stan.sh"; do
+  "$ROOT_DIR/infra/azure/agents/baseline-capture-stan.sh"; do
   grep -Fq '"/api/bet/stats|array"' "$api_contract_probe" ||
     fail "bet stats rollback contract is not array-shaped: $api_contract_probe"
 done
@@ -1976,7 +1975,6 @@ pr_context_labels_test="$ROOT_DIR/infra/azure/agents/test-pr-context-labels-stan
 pr_policy="$ROOT_DIR/.github/scripts/publish-pr-policy.js"
 pr_policy_test="$ROOT_DIR/.github/scripts/test-publish-pr-policy.js"
 pr_template="$ROOT_DIR/.github/pull_request_template.md"
-azure_deploy_workflow="$ROOT_DIR/.github/workflows/production-deploy.yml"
 oci_live_readiness="$OCI_DIR/agents/live-betting-readiness-stan.sh"
 
 [[ -x "$pr_context_labels" ]] ||
@@ -2066,8 +2064,6 @@ grep -Fq 'Consistency verification and exact source; specialist result when need
 grep -Fq 'verification source and any evidence gap' \
   "$ROOT_DIR/CONTRIBUTING.md" ||
   fail "contributor policy omits verification source and unresolved evidence gaps"
-grep -Fq './infra/azure/agents/shared-mongo-topology-guard-stan.sh' \
-  "$azure_deploy_workflow"
 grep -Fq 'export REQUIRED_MONGO_TOPOLOGY_MODE=shared' "$oci_live_readiness"
 grep -Fq 'export NAMESPACE="${NAMESPACE:-${OCI_K8S_NAMESPACE:-betstan-oci}}"' \
   "$oci_live_readiness" ||
@@ -2077,7 +2073,7 @@ grep -Fq 'export EXPECTED_SHARED_MONGO_PVC=gaming-auth-mongo-data' \
 grep -Fq 'export SHARED_MONGO_MIGRATION_EVIDENCE_CONFIGMAP=betstan-oci-migration-journal' \
   "$oci_live_readiness"
 if grep -Eiq 'at least (eight|8) Mongo PVC' \
-  "$deployment_safety_agent" "$azure_deploy_workflow" "$deploy_workflow"; then
+  "$deployment_safety_agent" "$deploy_workflow"; then
   fail "current production safety sources retain the retired eight-PVC gate"
 fi
 
@@ -2780,16 +2776,20 @@ trusted_workflow_blob = "1e3118276cc4746e824303245339c25de4411c15"
 lean_workflow_blob = "7f036e038c780d929417ea7e9f6227bdf9d5fb89"
 native_dispatch_workflow_blob = "8d9f264ea75645a7eb2571bfdfa3d771d4f61c84"
 regression_workflow_blob = "e1235e30437714325cda6b655368eefe66bc9d76"
+retired_lane_workflow_blob = "f293998b1990d1896442595924963d1aa47d6fe8"
 workflow_blob = Digest::SHA1.hexdigest(
   "blob #{workflow_text.bytesize}\0#{workflow_text}"
 )
 unless [
   trusted_workflow_blob, lean_workflow_blob,
   native_dispatch_workflow_blob, regression_workflow_blob,
+  retired_lane_workflow_blob,
 ].include?(workflow_blob)
   abort("production-build is not an approved exact workflow")
 end
 lean_workflow = workflow_blob != trusted_workflow_blob
+# The legacy AKS / Docker Hub lane is retired: production-build no longer builds images.
+retired_lane = workflow_blob == retired_lane_workflow_blob
 expected_checkout = "actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09"
 approved_action_refs = {
   "actions/checkout" => "fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
@@ -2800,8 +2800,13 @@ approved_action_refs = {
   "docker/build-push-action" => "c3c9e263c25d99ce0380d002d59b67737d91b0dc",
   "actions/upload-artifact" => "b7c566a772e6b6bfb58ed0dc250532a479d7789f",
 }
-if [native_dispatch_workflow_blob, regression_workflow_blob].include?(workflow_blob)
+if [native_dispatch_workflow_blob, regression_workflow_blob, retired_lane_workflow_blob].include?(workflow_blob)
   approved_action_refs["actions/github-script"] = "ed597411d8f924073f98dfc5c65a23a2325f34cd"
+end
+if retired_lane
+  %w[docker/setup-buildx-action docker/login-action docker/build-push-action].each do |repository|
+    approved_action_refs.delete(repository)
+  end
 end
 approved_action_refs.freeze
 expected_syntax_targets = [
@@ -2814,7 +2819,6 @@ expected_full_exec_targets = [
   "./infra/azure/agents/test-deploy-validation-loop-stan.sh",
   "./infra/azure/agents/test-live-betting-readiness-stan.sh",
   "./infra/azure/agents/test-live-betting-rollback-readiness-stan.sh",
-  "./infra/azure/agents/test-production-rollback-stan.sh",
   "./infra/azure/agents/test-shared-mongo-operation-lock-stan.sh",
 ]
 
@@ -2939,7 +2943,8 @@ def validate_workflow(
   expected_syntax_targets:,
   expected_exec_targets:,
   expected_full_exec_targets:,
-  lean_workflow:
+  lean_workflow:,
+  retired_lane:
 )
   errors = []
   document = load_workflow_document(workflow_text)
@@ -2995,18 +3000,22 @@ def validate_workflow(
   errors << "deployment-safety-contracts checkout action is no longer pinned" unless checkout_step["uses"] == expected_checkout
   errors << "deployment-safety-contracts checkout step changed shape" unless checkout_step.keys.sort == %w[name uses]
 
-  build_job = jobs["build"] || {}
-  errors << "build must depend on deployment-safety-contracts" unless Array(build_job["needs"]).include?("deployment-safety-contracts")
-  unless build_job["if"].to_s.include?("needs.deployment-safety-contracts.result == 'success'")
-    errors << "build no longer blocks on deployment-safety failure"
-  end
-  build_step = Array(build_job["steps"]).find { |step| step["id"] == "build" } || {}
-  expected_build_env = {
-    "DOCKER_BUILD_SUMMARY" => "false",
-    "DOCKER_BUILD_RECORD_UPLOAD" => "false",
-  }
-  unless build_step["env"] == expected_build_env
-    errors << "image build must disable new summary and build-record publishing at step scope"
+  if retired_lane
+    errors << "retired Docker Hub build job must stay removed" if jobs.key?("build")
+  else
+    build_job = jobs["build"] || {}
+    errors << "build must depend on deployment-safety-contracts" unless Array(build_job["needs"]).include?("deployment-safety-contracts")
+    unless build_job["if"].to_s.include?("needs.deployment-safety-contracts.result == 'success'")
+      errors << "build no longer blocks on deployment-safety failure"
+    end
+    build_step = Array(build_job["steps"]).find { |step| step["id"] == "build" } || {}
+    expected_build_env = {
+      "DOCKER_BUILD_SUMMARY" => "false",
+      "DOCKER_BUILD_RECORD_UPLOAD" => "false",
+    }
+    unless build_step["env"] == expected_build_env
+      errors << "image build must disable new summary and build-record publishing at step scope"
+    end
   end
   return errors unless lean_workflow
 
@@ -3101,6 +3110,7 @@ errors = validate_workflow(
   expected_exec_targets: expected_exec_targets,
   expected_full_exec_targets: expected_full_exec_targets,
   lean_workflow: lean_workflow,
+  retired_lane: retired_lane,
 )
 abort(errors.join("\n")) unless errors.empty?
 
@@ -3145,8 +3155,8 @@ negative_cases = {
   "short-sha" => [
     mutate_once(
       workflow_text,
-      "docker/login-action@dbcb813823bdd20940b903addbd779551569679f",
-      "docker/login-action@dbcb813823bdd20940b903addbd779551569679"
+      "actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+      "actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c0"
     ),
     "is not pinned to a full 40-character lowercase hex commit SHA",
   ],
@@ -3161,10 +3171,10 @@ negative_cases = {
   "wrong-full-sha" => [
     mutate_once(
       workflow_text,
-      "docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc",
-      "docker/build-push-action@0000000000000000000000000000000000000000"
+      "actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444",
+      "actions/setup-node@0000000000000000000000000000000000000000"
     ),
-    "expected docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc",
+    "expected actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444",
   ],
   "unknown-action" => [
     mutate_once(
@@ -3174,27 +3184,40 @@ negative_cases = {
     ),
     "references an unreviewed third-party action",
   ],
-  "ungated-build" => [
+}
+if retired_lane
+  negative_cases["reintroduced-build-job"] = [
     mutate_once(
       workflow_text,
-      "      needs.deployment-safety-contracts.result == 'success' &&\n",
-      ""
+      "\n  auth-container-smoke:\n",
+      "\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo build\n\n  auth-container-smoke:\n"
     ),
-    "build no longer blocks on deployment-safety failure",
-  ],
-  "missing-build-summary-setting" => [
-    mutate_once(workflow_text, "          DOCKER_BUILD_SUMMARY: \"false\"\n", ""),
-    "image build must disable new summary and build-record publishing at step scope",
-  ],
-  "missing-build-record-setting" => [
-    mutate_once(workflow_text, "          DOCKER_BUILD_RECORD_UPLOAD: \"false\"\n", ""),
-    "image build must disable new summary and build-record publishing at step scope",
-  ],
-  "enabled-build-record-publishing" => [
-    mutate_once(workflow_text, "DOCKER_BUILD_RECORD_UPLOAD: \"false\"", "DOCKER_BUILD_RECORD_UPLOAD: \"true\""),
-    "image build must disable new summary and build-record publishing at step scope",
-  ],
-}
+    "retired Docker Hub build job must stay removed",
+  ]
+else
+  negative_cases.merge!(
+    "ungated-build" => [
+      mutate_once(
+        workflow_text,
+        "      needs.deployment-safety-contracts.result == 'success' &&\n",
+        ""
+      ),
+      "build no longer blocks on deployment-safety failure",
+    ],
+    "missing-build-summary-setting" => [
+      mutate_once(workflow_text, "          DOCKER_BUILD_SUMMARY: \"false\"\n", ""),
+      "image build must disable new summary and build-record publishing at step scope",
+    ],
+    "missing-build-record-setting" => [
+      mutate_once(workflow_text, "          DOCKER_BUILD_RECORD_UPLOAD: \"false\"\n", ""),
+      "image build must disable new summary and build-record publishing at step scope",
+    ],
+    "enabled-build-record-publishing" => [
+      mutate_once(workflow_text, "DOCKER_BUILD_RECORD_UPLOAD: \"false\"", "DOCKER_BUILD_RECORD_UPLOAD: \"true\""),
+      "image build must disable new summary and build-record publishing at step scope",
+    ],
+  )
+end
 
 negative_cases.each do |name, (candidate, expected_error)|
   candidate_errors = validate_workflow(
@@ -3205,6 +3228,7 @@ negative_cases.each do |name, (candidate, expected_error)|
     expected_exec_targets: expected_exec_targets,
     expected_full_exec_targets: expected_full_exec_targets,
     lean_workflow: true,
+    retired_lane: retired_lane,
   )
   if candidate_errors.empty?
     abort("#{name} fixture unexpectedly passed")

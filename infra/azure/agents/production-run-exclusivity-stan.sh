@@ -477,8 +477,11 @@ if detail["path"] in paths and detail["head_branch"] == "master":
 PY
 }
 
-"$POLICY_SCRIPT" workflows |
-  sed 's#^#.github/workflows/#' >"$tmp_workflows"
+# production-build has no protected environment but still starts OCI promotion.
+{
+  "$POLICY_SCRIPT" workflows
+  printf '%s\n' production-build.yml
+} | sed 's#^#.github/workflows/#' >"$tmp_workflows"
 
 observation_master=""
 if [[ "$OBSERVE_TRANSITION" = true ]]; then
@@ -509,8 +512,8 @@ paths = {
     for line in open(sys.argv[2], encoding="utf-8")
     if line.strip()
 }
-if len(paths) != 18:
-    raise SystemExit("protected-operation policy must enumerate exactly 18 workflows")
+if len(paths) != 16:
+    raise SystemExit("production run inventory must enumerate exactly 16 workflows")
 strict = sys.argv[3] == "true"
 def object_pairs(pairs):
     result = {}

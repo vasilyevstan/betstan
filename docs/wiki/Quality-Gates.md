@@ -25,7 +25,7 @@ live branch protection for the authoritative names.
 | Area | What it proves |
 |---|---|
 | Manifest validation | Kubernetes YAML parses |
-| Infrastructure hygiene | No hard-coded secrets; safe production host and API routing |
+| Infrastructure hygiene | No hard-coded secrets; safe local-dev host and API routing |
 | Script validation | Deployment and runtime scripts parse; focused contract tests pass |
 | Workflow trigger guard | Production-capable workflows keep their triggers and trust boundaries |
 | Deployment safety contracts | Readiness, rollback and recovery invariants stay intact |

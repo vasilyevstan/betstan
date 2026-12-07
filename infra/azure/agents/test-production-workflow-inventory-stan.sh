@@ -31,8 +31,6 @@ for child in root.iterdir():
 PY
   rm -f -- "$local_extra_paths_file"
   cp "$ROOT_DIR/.github/workflows/production-build.yml" "$tmp_dir/"
-  cp "$ROOT_DIR/.github/workflows/production-deploy.yml" "$tmp_dir/"
-  cp "$ROOT_DIR/.github/workflows/production-rollback.yml" "$tmp_dir/"
   cp "$ROOT_DIR/.github/workflows/common-package-publish.yml" "$tmp_dir/"
 
   cat > "$tmp_dir/oci-validate.yml" <<'YAML'
@@ -674,8 +672,8 @@ YAML
     >>"$destination_root/rogue-npm-publisher.yml"
 }
 
-azure_set="common-package-publish,production-build,production-deploy,production-rollback"
-full_set="common-package-publish,ghcr-package-management,oci-capacity-acquire,oci-infrastructure,oci-live-betting-disable,oci-production-build,oci-production-deploy,oci-production-rollback,oci-release,production-build,production-deploy,production-rollback"
+azure_set="common-package-publish,production-build"
+full_set="common-package-publish,ghcr-package-management,oci-capacity-acquire,oci-infrastructure,oci-live-betting-disable,oci-production-build,oci-production-deploy,oci-production-rollback,oci-release,production-build"
 install_pr_gh_stub
 
 canonical_inventory="$(WORKFLOW_DIR="$ROOT_DIR/.github/workflows" "$INVENTORY")"
@@ -1420,64 +1418,6 @@ assert_fail "unexpected production workflow" "rogue-production"
 
 reset_fixtures
 write_complete_oci_set
-python3 - "$tmp_dir/production-rollback.yml" <<'PY'
-from pathlib import Path
-path = Path(__import__("sys").argv[1])
-text = path.read_text()
-path.write_text(text.replace("on:\n  workflow_dispatch:", "on:\n  push:\n    branches: [master]\n  workflow_dispatch:", 1))
-PY
-assert_fail "automatic production rollback" "production-rollback must be workflow_dispatch-only"
-
-reset_fixtures
-write_complete_oci_set
-sed -i.bak 's/actions: read/actions: write/' "$tmp_dir/production-rollback.yml"
-rm "$tmp_dir/production-rollback.yml.bak"
-assert_fail "production rollback with write permissions" \
-  "production-rollback must set exact permissions actions=read,contents=read"
-
-reset_fixtures
-write_complete_oci_set
-sed -i.bak \
-  's#actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09#actions/checkout@v4#' \
-  "$tmp_dir/production-rollback.yml"
-rm "$tmp_dir/production-rollback.yml.bak"
-assert_fail "floating production rollback action ref" \
-  "must pin actions/checkout to a full 40-character lowercase hex commit SHA"
-
-reset_fixtures
-write_complete_oci_set
-sed -i.bak \
-  's#azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906#azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5#' \
-  "$tmp_dir/production-rollback.yml"
-rm "$tmp_dir/production-rollback.yml.bak"
-assert_fail "retired Azure login pin" \
-  "must pin azure/login to a641126d1b8aa4d1fa005f4f92df94a3a4c4c906"
-
-reset_fixtures
-write_complete_oci_set
-sed -i.bak \
-  's#azure/aks-set-context@60623acbdcbbdcf799ad50a1adf8703874339f8b#azure/aks-set-context@c7eb093e5a5d47caa333f64974d5fd1cd4bf069d#' \
-  "$tmp_dir/production-rollback.yml"
-rm "$tmp_dir/production-rollback.yml.bak"
-assert_fail "retired AKS context pin" \
-  "must pin azure/aks-set-context to 60623acbdcbbdcf799ad50a1adf8703874339f8b"
-
-reset_fixtures
-write_complete_oci_set
-sed -i.bak '/\[ "\$GITHUB_REF_NAME" = "master" \]/d' "$tmp_dir/production-rollback.yml"
-rm "$tmp_dir/production-rollback.yml.bak"
-assert_fail "production rollback without master guard" \
-  "production-rollback must reject non-master dispatches"
-
-reset_fixtures
-write_complete_oci_set
-sed -i.bak '/BASELINE_ARTIFACT_NAME/d' "$tmp_dir/production-rollback.yml"
-rm "$tmp_dir/production-rollback.yml.bak"
-assert_fail "production rollback without artifact provenance binding" \
-  "production-rollback must bind rollback provenance to the exact baseline artifact"
-
-reset_fixtures
-write_complete_oci_set
 python3 - "$tmp_dir/oci-production-rollback.yml" <<'PY'
 from pathlib import Path
 path = Path(__import__("sys").argv[1])
@@ -2202,16 +2142,6 @@ jobs:
       - run: echo unsafe
 YAML
 assert_pr_fail "PR unknown production workflow" "rogue-production"
-
-prepare_pr_remote
-python3 - "$pr_remote_root/.github/workflows/production-rollback.yml" <<'PY'
-from pathlib import Path
-path = Path(__import__("sys").argv[1])
-text = path.read_text()
-path.write_text(text.replace("on:\n  workflow_dispatch:", "on:\n  push:\n    branches: [master]\n  workflow_dispatch:", 1))
-PY
-assert_pr_fail "PR automatic production rollback" \
-  "production-rollback must be workflow_dispatch-only"
 
 prepare_pr_remote
 sed -i.bak \

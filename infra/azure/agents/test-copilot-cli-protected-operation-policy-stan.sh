@@ -16,15 +16,20 @@ bash -n "$POLICY"
 "$POLICY" all >"$policy_file"
 
 operation_count="$("$POLICY" operations | wc -l | tr -d ' ')"
-[[ "$operation_count" = "45" ]] || {
-  echo "expected 45 protected operations, got $operation_count" >&2
+[[ "$operation_count" = "42" ]] || {
+  echo "expected 42 protected operations, got $operation_count" >&2
   exit 1
 }
 
 inventory="$(
   WORKFLOW_DIR="$ROOT_DIR/.github/workflows" "$INVENTORY"
 )"
-inventory_names="${inventory#production_workflows=}"
+# production-build has no protected environment since the legacy AKS lane retired.
+inventory_names="$(
+  tr ',' '\n' <<<"${inventory#production_workflows=}" |
+    grep -vx 'production-build' |
+    paste -sd, -
+)"
 # Retired workflows keep historical operations for past-run validation only.
 policy_names="$(
   "$POLICY" workflows | sed -E 's/\.ya?ml$//' |

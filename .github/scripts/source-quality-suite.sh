@@ -145,7 +145,7 @@ JS
     require_tools ruby
     ruby <<'RUBY'
 require "yaml"
-directories = %w[infra/k8s infra/k8s-prod infra/k8s-stage]
+directories = %w[infra/k8s]
 directories.each { |directory| abort "Missing #{directory}" unless Dir.exist?(directory) }
 files = directories.flat_map do |directory|
   Dir.glob(File.join(directory, "**", "*.{yaml,yml}"))
@@ -171,8 +171,8 @@ RUBY
     [[ -x infra/azure/agents/ingress-routing-guard-stan.sh ]] ||
       fail "ingress guard must be executable"
     unset INGRESS_PROFILE INGRESS_FILE LEGACY_INGRESS_FILE
-    # Precommit owns the production and local-dev ingress invocations plus the
-    # infrastructure secret scan; running the production guard again duplicates it.
+    # Precommit owns the local-dev ingress invocation plus the infrastructure
+    # secret scan; running the guard again here would duplicate it.
     INFRA_DIRS='infra .github/workflows' \
       INGRESS_GUARD=infra/azure/agents/ingress-routing-guard-stan.sh \
       bash infra/azure/agents/pre-commit-infra-check-stan.sh
@@ -183,7 +183,6 @@ RUBY
     ruby -ryaml -e '
       %w[
         .github/workflows/production-build.yml
-        .github/workflows/production-deploy.yml
         .github/workflows/oci-live-betting-disable.yml
         .github/workflows/oci-production-deploy.yml
       ].each { |file| YAML.load_stream(File.read(file)) }
@@ -220,7 +219,6 @@ RUBY
       infra/azure/agents/test-deployment-safety-ci-stan.sh
       infra/azure/agents/test-live-betting-readiness-stan.sh
       infra/azure/agents/test-live-betting-rollback-readiness-stan.sh
-      infra/azure/agents/test-production-rollback-stan.sh
       infra/oci/agents/deploy-validation-loop-stan.sh
       infra/oci/agents/live-betting-readiness-stan.sh
       infra/oci/scripts/deploy.sh
@@ -259,7 +257,6 @@ RUBY
     ./infra/azure/agents/test-deploy-validation-loop-stan.sh
     ./infra/azure/agents/test-live-betting-readiness-stan.sh
     ./infra/azure/agents/test-live-betting-rollback-readiness-stan.sh
-    ./infra/azure/agents/test-production-rollback-stan.sh
     ;;
 
   oci-core|oci-live|oci-provenance|oci-rollback)

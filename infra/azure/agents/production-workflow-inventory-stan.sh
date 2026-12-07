@@ -455,14 +455,6 @@ grep -qx "production-build" <<<"$workflow_set" || {
   echo "production-build was not found in the workflow inventory" >&2
   exit 1
 }
-grep -qx "production-deploy" <<<"$workflow_set" || {
-  echo "production-deploy was not found in the workflow inventory" >&2
-  exit 1
-}
-grep -qx "production-rollback" <<<"$workflow_set" || {
-  echo "production-rollback was not found in the workflow inventory" >&2
-  exit 1
-}
 grep -qx "oci-production-rollback" <<<"$workflow_set" || {
   echo "oci-production-rollback was not found in the workflow inventory" >&2
   exit 1

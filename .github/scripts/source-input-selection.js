@@ -18,7 +18,7 @@ const CONTRACT_SUITES = [
   ...["core", "live", "provenance", "rollback"].map((shard) => [`oci-${shard}`, `oci-${shard}`]),
 ];
 const CONTRACT_SELECTION_ROOTS = {
-  manifest: ["infra/k8s/", "infra/k8s-prod/", "infra/k8s-stage/"],
+  manifest: ["infra/k8s/"],
   ingress: ["infra/", ".github/workflows/", ".gitignore", "artifacts/"],
   workflow: [".github/", "infra/azure/agents/"],
   "runtime-contracts": ["infra/", ".github/"],

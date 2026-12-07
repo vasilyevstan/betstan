@@ -256,37 +256,38 @@ path, sha, repository, mode = sys.argv[1:]
 request = {
     "schemaVersion": "betstan.copilot-cli-dispatch-request.v1",
     "repository": repository,
-    "operation": "production-deploy",
+    "operation": "oci-restore-held-runtime",
     "controlSha": sha,
     "subjectSha": sha,
     "targetSha": None,
     "inputs": {
         "approved_sha": sha,
-        "build_run_id": "42",
+        "failed_run_id": "42",
+        "confirmation": "RESTORE FAILED HOLD BASELINE",
     },
 }
 if mode == "unknown-input":
     request["inputs"]["extra"] = "no"
 elif mode == "alternate":
-    request["inputs"]["build_run_id"] = "43"
+    request["inputs"]["failed_run_id"] = "43"
 elif mode == "crash":
-    request["inputs"]["build_run_id"] = "44"
+    request["inputs"]["failed_run_id"] = "44"
 elif mode == "inert":
-    request["inputs"]["build_run_id"] = "45"
+    request["inputs"]["failed_run_id"] = "45"
 elif mode == "delayed":
-    request["inputs"]["build_run_id"] = "46"
+    request["inputs"]["failed_run_id"] = "46"
 elif mode == "url-less":
-    request["inputs"]["build_run_id"] = "47"
+    request["inputs"]["failed_run_id"] = "47"
 elif mode == "url-less-nonzero":
-    request["inputs"]["build_run_id"] = "48"
+    request["inputs"]["failed_run_id"] = "48"
 elif mode == "blocked":
-    request["inputs"]["build_run_id"] = "49"
+    request["inputs"]["failed_run_id"] = "49"
 elif mode == "state-race":
-    request["inputs"]["build_run_id"] = "50"
+    request["inputs"]["failed_run_id"] = "50"
 elif mode == "ungated":
-    request["inputs"]["build_run_id"] = "51"
+    request["inputs"]["failed_run_id"] = "51"
 elif mode == "executed":
-    request["inputs"]["build_run_id"] = "52"
+    request["inputs"]["failed_run_id"] = "52"
 elif mode == "common":
     request["operation"] = "common-package-publish"
     request["inputs"] = {
@@ -301,7 +302,7 @@ PY
 }
 
 git() {
-  local workflow="production-deploy.yml"
+  local workflow="oci-restore-held-runtime.yml"
   [[ "${STUB_COMMON_REQUEST:-false}" != "true" ]] || workflow="common-package-publish.yml"
   if [[ "$1" = "-C" ]]; then
     shift 2
@@ -340,7 +341,7 @@ git() {
 }
 
 gh() {
-  local workflow="production-deploy.yml" title="deploy $SHA"
+  local workflow="oci-restore-held-runtime.yml" title="oci-restore-held-runtime $SHA"
   if [[ "${STUB_COMMON_REQUEST:-false}" = "true" ]]; then
     workflow="common-package-publish.yml"
     title="common-package publish $SHA"
@@ -1043,7 +1044,7 @@ concurrent_request_a="$tmp_dir/concurrent-request-a.json"
 concurrent_request_b="$tmp_dir/concurrent-request-b.json"
 concurrent_normalized_a="$tmp_dir/concurrent-normalized-a.json"
 concurrent_normalized_b="$tmp_dir/concurrent-normalized-b.json"
-"$POLICY" get production-deploy >"$concurrent_policy"
+"$POLICY" get oci-restore-held-runtime >"$concurrent_policy"
 chmod 600 "$concurrent_policy"
 python3 - \
   "$concurrent_request_a" \
@@ -1055,20 +1056,21 @@ import os
 import sys
 
 request_a, request_b, sha, repository = sys.argv[1:]
-for path, build_run_id in (
+for path, failed_run_id in (
     (request_a, "9101"),
     (request_b, "9102"),
 ):
     request = {
         "schemaVersion": "betstan.copilot-cli-dispatch-request.v1",
         "repository": repository,
-        "operation": "production-deploy",
+        "operation": "oci-restore-held-runtime",
         "controlSha": sha,
         "subjectSha": sha,
         "targetSha": None,
         "inputs": {
             "approved_sha": sha,
-            "build_run_id": build_run_id,
+            "failed_run_id": failed_run_id,
+            "confirmation": "RESTORE FAILED HOLD BASELINE",
         },
     }
     with open(path, "w", encoding="utf-8") as handle:
@@ -1274,12 +1276,12 @@ record="$authority_dir/7001.json"
 [[ "$(stat -c '%a' "$record" 2>/dev/null || stat -f '%Lp' "$record")" = "600" ]]
 jq -e '
   .state == "issued" and
-  .operation == "production-deploy" and
+  .operation == "oci-restore-held-runtime" and
   .runId == 7001 and
   .controlSha == $sha and
   .subjectSha == $sha and
   .targetSha == null and
-  .inputs.build_run_id == "42"
+  .inputs.failed_run_id == "42"
 ' --arg sha "$SHA" "$record" >/dev/null
 expected_hash="$(python3 - "$captured_inputs_file" <<'PY'
 import hashlib
@@ -1432,7 +1434,7 @@ fi
 [[ "$(cat "$dispatch_count_file")" = "6" ]]
 crash_intent="$(
   for candidate in "$authority_dir"/request-*.json; do
-    if [[ "$(jq -r '.inputs.build_run_id' "$candidate")" = "44" ]]; then
+    if [[ "$(jq -r '.inputs.failed_run_id' "$candidate")" = "44" ]]; then
       printf '%s\n' "$candidate"
     fi
   done
@@ -1797,10 +1799,11 @@ import sys
 path, sha, repository = sys.argv[1:]
 payload = (
     '{"schemaVersion":"betstan.copilot-cli-dispatch-request.v1",'
-    f'"repository":"{repository}","operation":"production-deploy",'
-    '"operation":"production-deploy",'
+    f'"repository":"{repository}","operation":"oci-restore-held-runtime",'
+    '"operation":"oci-restore-held-runtime",'
     f'"controlSha":"{sha}","subjectSha":"{sha}","targetSha":null,'
-    f'"inputs":{{"approved_sha":"{sha}","build_run_id":"42"}}}}'
+    f'"inputs":{{"approved_sha":"{sha}","failed_run_id":"42",'
+    '"confirmation":"RESTORE FAILED HOLD BASELINE"}}'
 )
 with open(path, "w", encoding="utf-8") as handle:
     handle.write(payload)
@@ -1890,9 +1893,9 @@ def identified(run, run_id):
             "url": f'https://api.github.com/repos/{f["repository"]}/actions/runs/{run_id}'}
 def concurrent_run():
     return identified({**f["runs"][0], "workflow_id": 998,
-                       "path": ".github/workflows/production-deploy.yml",
+                       "path": ".github/workflows/oci-release.yml",
                        "status": "queued", "event": "workflow_dispatch", "head_sha": f["master"],
-                       "display_title": f'deploy {f["master"]}'}, f["newRun"] + 5)
+                       "display_title": f'oci-release {f["master"]}'}, f["newRun"] + 5)
 def output(value):
     query = args[args.index("--jq") + 1] if "--jq" in args else ""
     if query == ".object.sha":
@@ -2150,7 +2153,7 @@ elif endpoint == "actions/artifacts/9145/zip":
 elif endpoint.startswith("actions/workflows/") and "/runs?" in endpoint:
     output({"total_count": 0, "workflow_runs": []})
 elif endpoint == "actions/workflows/998":
-    output({"id": 998, "path": ".github/workflows/production-deploy.yml", "state": "active"})
+    output({"id": 998, "path": ".github/workflows/oci-release.yml", "state": "active"})
 elif endpoint == "actions/workflows/999":
     output({"id": 999, "path": ".github/workflows/oci-infrastructure.yml", "state": "disabled_manually"})
 elif endpoint.startswith("compare/"):
@@ -2479,7 +2482,8 @@ def local_prepare(d):
             require_disabled_workflow=True,
         )
         candidates.append(a.semantic_ghost_evidence(evidence, facts)["candidate"])
-    paths = subprocess.check_output([policy_script, "workflows"], text=True).splitlines()
+    # Mirrors production-run-exclusivity-stan.sh: policy workflows plus production-build.
+    paths = subprocess.check_output([policy_script, "workflows"], text=True).splitlines() + ["production-build.yml"]
     inventory = {"paths": sorted(".github/workflows/" + p for p in paths),
                  "statuses": ["queued", "in_progress", "waiting", "requested", "pending"],
                  "limitPerStatus": 100}
@@ -3093,8 +3097,8 @@ for _ in range(3):
 for action in ("--prepare-disabled-ghosts", "--dispatch-prepared", "--discard-prepared"):
     d = setup()
     wrong = copy.deepcopy(request)
-    wrong["operation"] = "production-deploy"
-    wrong["inputs"] = {"approved_sha": master, "build_run_id": "42"}
+    wrong["operation"] = "oci-release"
+    wrong["inputs"] = {"approved_sha": master}
     write(d / "request.json", wrong)
     run(d, action, ok=False)
     assert (d / "dispatches").read_text() == "0"
@@ -4392,7 +4396,7 @@ TARGETS = {
     },
 }
 
-policy_paths = subprocess.check_output([policy_script, "workflows"], text=True).splitlines()
+policy_paths = subprocess.check_output([policy_script, "workflows"], text=True).splitlines() + ["production-build.yml"]
 inventory = {"paths": sorted(".github/workflows/" + p for p in policy_paths),
              "statuses": ["queued", "in_progress", "waiting", "requested", "pending"],
              "limitPerStatus": 100}
