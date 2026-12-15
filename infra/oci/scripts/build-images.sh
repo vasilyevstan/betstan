@@ -40,6 +40,27 @@ if [[ "$PUSH_IMAGES" == "1" ]]; then
   fi
 fi
 
+inspect_pushed_manifest() (
+  local ref="$1" delay output status stderr_file
+  stderr_file="$(mktemp)"
+  trap 'rm -f -- "$stderr_file"' EXIT
+  for delay in 1 2 0; do
+    if output="$(docker buildx imagetools inspect "$ref" --raw 2>"$stderr_file")"; then
+      cat "$stderr_file" >&2
+      printf '%s\n' "$output"
+      return 0
+    else
+      status=$?
+    fi
+    if [[ "$delay" == 0 || "$(<"$stderr_file")" != "ERROR: $ref: not found" ]]; then
+      cat "$stderr_file" >&2
+      return "$status"
+    fi
+    echo "GHCR has not returned pushed digest $ref; retrying the read in ${delay}s" >&2
+    sleep "$delay"
+  done
+)
+
 oci_prepare_private_dir "$OUTPUT_DIR"
 services=(auth bet backoffice client event gamemaster moderation resulting slip telemetry)
 if [[ "${IMAGE_MODE:-build}" == client ]]; then
@@ -105,7 +126,7 @@ for service in "${services[@]}"; do
     [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] ||
       oci_die "build did not return an immutable digest for $service"
     image_ref="${repository}@${digest}"
-    manifest_json="$(docker buildx imagetools inspect "$image_ref" --raw)"
+    manifest_json="$(inspect_pushed_manifest "$image_ref")"
     platform_digest="$(
       jq -r --arg fallback "$digest" '
         if has("manifests") then

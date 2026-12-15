@@ -539,6 +539,9 @@ state="${MOCK_DOCKER_STATE:?}"
 tags="$state/tags.tsv"
 mkdir -p "$state"
 touch "$tags"
+if [[ -n "${MOCK_POST_PUSH:-}" ]]; then
+  printf '%s\n' "$*" >>"$state/commands"
+fi
 
 tag_digest() {
   awk -F '\t' -v tag="$1" '$1 == tag { count++; value=$2 } END {
@@ -602,6 +605,18 @@ if [[ "$1" == "buildx" && "$2" == "imagetools" && "$3" == "inspect" ]]; then
     [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
   fi
   if [[ "$arguments" == *"--raw"* ]]; then
+    case "${MOCK_POST_PUSH:-}" in
+      delayed|missing)
+        if [[ "$MOCK_POST_PUSH" == missing || ! -f "$state/missed" ]]; then
+          touch "$state/missed"
+          echo 'partial response'
+          echo "ERROR: $ref: not found" >&2
+          exit 1
+        fi
+        ;;
+      denied) echo "ERROR: $ref: denied" >&2; exit 1 ;;
+      unrelated) echo "ERROR: another manifest: not found" >&2; exit 1 ;;
+    esac
     if observed_platform="$(platform_digest "$digest")" &&
         [[ "$observed_platform" != "$digest" ]]; then
       jq -n --arg digest "$observed_platform" '{
@@ -671,6 +686,32 @@ build_env=(
   "REPAIR_EXISTING_TAGS=1"
   "SOURCE_DATE_EPOCH=1700000000"
 )
+for mode in delayed missing denied unrelated; do
+  state="$WORK_DIR/post-push-$mode"
+  result=0
+  env "${build_env[@]}" SOURCE_SHA="$CURRENT_SHA" IMAGE_MODE=client PUSH_IMAGES=1 \
+    MOCK_DOCKER_STATE="$state" MOCK_POST_PUSH="$mode" REPAIR_EXISTING_TAGS=0 \
+    OUTPUT_DIR="$state/build" "$OCI_DIR/scripts/build-images.sh" \
+    >"$WORK_DIR/$mode.log" 2>&1 || result=$?
+  [[ "$(grep -c '^buildx build ' "$state/commands")" == 1 ]] ||
+    fail "post-push $mode repeated the image build"
+  reads=1
+  if [[ "$mode" == delayed ]]; then
+    reads=2
+    [[ "$result" == 0 && -s "$state/build/client.env" ]] ||
+      fail "delayed digest visibility prevented publication"
+    [[ "$(grep -c '^buildx imagetools create ' "$state/commands")" == 1 ]] ||
+      fail "delayed digest visibility repeated tag creation"
+  else
+    if [[ "$mode" == missing ]]; then reads=3; fi
+    [[ "$result" != 0 && ! -s "$state/tags.tsv" && ! -e "$state/build/client.env" ]] ||
+      fail "post-push $mode published an unverified image"
+  fi
+  ref="ghcr.io/vasilyevstan/betstan-images@sha256:$(printf '%064d' 4)"
+  [[ "$(grep -Fxc "buildx imagetools inspect $ref --raw" "$state/commands")" == "$reads" ]] ||
+    fail "post-push $mode did not bound reads of the exact digest"
+done
+
 mkdir -p "$WORK_DIR/docker-state"
 printf 'ghcr.io/vasilyevstan/betstan-images:arm64-auth-%s\tsha256:%064d\tsha256:%064d\n' \
   "$CURRENT_SHA" 99 1 >"$WORK_DIR/docker-state/tags.tsv"
