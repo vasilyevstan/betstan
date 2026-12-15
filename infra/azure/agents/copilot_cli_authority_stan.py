@@ -2759,6 +2759,7 @@ def validate_unmaterialized_run_evidence(
     expected_path=None,
     expected_head_sha=None,
     require_disabled_workflow=False,
+    allow_retired_workflow=False,
 ):
     if not isinstance(repository, str) or not re.fullmatch(
         r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+",
@@ -2845,6 +2846,14 @@ def validate_unmaterialized_run_evidence(
         if require_disabled_workflow
         else {"active", "disabled_manually"}
     )
+    if (
+        allow_retired_workflow and require_disabled_workflow and record is None
+        and path in {
+            ".github/workflows/oci-live-data-rollout.yml",
+            ".github/workflows/oci-live-betting-activate.yml",
+        }
+    ):
+        permitted_workflow_states.add("deleted")
     if (
         type(workflow.get("id")) is not int
         or workflow["id"] != workflow_id
@@ -3073,6 +3082,7 @@ def command_classify_unmaterialized_run(args):
         expected_path=args.expected_path,
         expected_head_sha=args.expected_head_sha,
         require_disabled_workflow=args.require_disabled_workflow,
+        allow_retired_workflow=args.allow_retired_workflow and not args.semantic_evidence,
     )
     if args.semantic_evidence:
         if args.expected_path not in PREPARED_TRANSITION_WORKFLOWS.values():
@@ -6931,6 +6941,7 @@ def build_parser():
         "--require-disabled-workflow",
         action="store_true",
     )
+    classify_unmaterialized.add_argument("--allow-retired-workflow", action="store_true")
     classify_unmaterialized.add_argument(
         "--minimum-age-seconds",
         required=True,

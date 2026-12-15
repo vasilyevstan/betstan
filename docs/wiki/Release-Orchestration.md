@@ -41,6 +41,20 @@ publishes ARM64 images to public GHCR and records them by digest.
 (`production-deploy`, `production-rollback`) is retired.
 Documentation-only changes need no runtime release.
 
+If GHCR reports the just-pushed digest as missing, publication retries only
+that exact manifest read after one and two seconds. It never repeats a push
+or tag write. A persistent miss or a different error stops publication.
+For a partial generation still at the tip of `master`, use the protected
+`repair-build` operation with the failed build and its successful upstream,
+not a rerun. A newer `master` must publish its own generation.
+
+The dispatcher still checks queued runs from the retired data and activation
+workflows. Deletion alone is not enough: the original guarded source, strict
+ancestry and zero execution must all be proven. For a disabled capacity run
+whose metadata changed, the untouched first attempt must match the current
+run except for its update time, and a later dispatch for the same source
+must have succeeded. These checks never cancel a run or grant approval.
+
 ## Stream readiness
 
 When a diagnostic endpoint is configured, readiness observes its event

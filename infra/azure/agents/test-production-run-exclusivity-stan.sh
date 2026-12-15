@@ -133,6 +133,10 @@ run_title() {
 }
 
 workflow_state() {
+  if [[ -n "${STUB_WORKFLOW_STATE:-}" ]]; then
+    printf '%s\n' "$STUB_WORKFLOW_STATE"
+    return
+  fi
   case "${STUB_MODE:-none}" in
     active-unmaterialized-data|active-unmaterialized-activation|\
     active-unmaterialized-capacity|prospective-active-unmaterialized-data)
@@ -406,15 +410,20 @@ runs = payload["workflow_runs"] if form == "inventory" else [payload]
 for run in runs:
     run["repository"] = {"id": 101, "full_name": repository}
     run.setdefault("head_repository", {"full_name": repository})["id"] = 101
+    run["previous_attempt_url"] = None
     run["url"] = f"https://api.github.com/repos/{repository}/actions/runs/{run['"'"'id'"'"']}"
     run.setdefault("html_url", f"https://github.com/{repository}/actions/runs/{run['"'"'id'"'"']}")
     if form == "inventory":
+        if mode == "rerun-inventory-unmaterialized-capacity":
+            run["run_attempt"] = 2
         run["display_title"] = title
         run["conclusion"] = None
         run["created_at"] = run["updated_at"] if mode.startswith("recent-") else "1970-01-01T00:00:00Z"
         run["run_started_at"] = run["created_at"]
     if mode == "pr-validation":
         run["head_branch"] = "dev"
+    if "refreshed-" in mode:
+        run["updated_at"] = "1970-01-01T00:16:40Z"
 print(json.dumps(payload, separators=(",", ":")))
 ' "$1" "$REPOSITORY" "$(run_title)" "${STUB_MODE:-none}"
 }
@@ -473,6 +482,8 @@ elif mode == "outside-relabel":
     run["head_branch"] = "master"
 elif mode == "non-first-attempt":
     run["run_attempt"] = 2
+elif mode == "untouched":
+    run["updated_at"] = run["created_at"]
 elif mode == "ambiguous":
     print(json.dumps(run), json.dumps(run)); sys.exit()
 elif mode == "duplicate":
@@ -509,6 +520,18 @@ emit_successful_runs() {
   case "${STUB_MODE:-none}" in
     large-success-history-unmaterialized-data)
       python3 -c 'import json; print(json.dumps({"total_count":101,"workflow_runs":[{}]*100}))'
+      ;;
+    refreshed-superseded-capacity)
+      jq -cn --argjson workflow "$WORKFLOW_ID" --arg path "$path" --arg repo "$REPOSITORY" \
+        --arg sha "$OLD_SHA" --arg drift "${STUB_SUCCESS_DRIFT:-}" '
+        {id:124, workflow_id:$workflow, path:$path, head_branch:"master", head_sha:$sha,
+         repository:{id:101, full_name:$repo}, head_repository:{id:101, full_name:$repo},
+         event:"workflow_dispatch", run_attempt:1, previous_attempt_url:null,
+         status:"completed", conclusion:"success", created_at:"1970-01-01T00:01:00Z",
+         display_title:("oci-capacity-acquire " + $sha)}
+        | if $drift == "previous_attempt_url" then .previous_attempt_url = "another attempt"
+          elif $drift != "" then .[$drift].id = 102 else . end
+        | {total_count:1, workflow_runs:[.]}'
       ;;
     superseded-capacity|current-superseded-capacity|\
     recent-superseded-capacity|pending-superseded-capacity|\
@@ -624,6 +647,10 @@ gh() {
         "$endpoint" == *"status=in_progress"*
     ]]; then
       emit_other_active_inventory
+      return
+    fi
+    if [[ -n "${STUB_DUPLICATE_STATUS:-}" && "$endpoint" == *"status=$STUB_DUPLICATE_STATUS&"* ]]; then
+      emit_inventory | jq -c --arg state "$STUB_DUPLICATE_STATUS" '.workflow_runs[0].status = $state'
       return
     fi
     # Eventually consistent list: the first in_progress page (or every page
@@ -790,6 +817,10 @@ gh() {
           ;;
       esac
       ;;
+    "repos/$REPOSITORY/actions/runs/$RUN_ID/attempts/1")
+      STUB_MODE=unmaterialized-capacity emit_full_run |
+        STUB_DETAIL_DRIFT="${STUB_ATTEMPT_DRIFT:-}" mutate_run_detail
+      ;;
     "repos/$REPOSITORY/actions/runs/$RUN_ID")
       if [[ -n "${STUB_DETAIL_TRACE:-}" ]]; then
         printf '%s\n' "$RUN_ID" >>"$STUB_DETAIL_TRACE"
@@ -921,6 +952,40 @@ for mode in superseded-capacity; do
     echo "supersession classifier did not retain reason=superseded mode=$mode" >&2
     exit 1
   }
+done
+
+for mode in unmaterialized-data unmaterialized-activation; do
+  output="$(STUB_WORKFLOW_STATE=deleted run_case "$mode")"
+  grep -qF 'state=deleted' <<<"$output" && grep -qF 'reason=unmaterialized' <<<"$output" ||
+    { echo "retired workflow lost its zero-execution proof: $mode" >&2; exit 1; }
+done
+for mode in unmaterialized-capacity current-unmaterialized-data jobs-unmaterialized-data \
+  touched-timestamps-unmaterialized-data missing-guards-unmaterialized-data \
+  nonancestor-unmaterialized-data rendered-title-unmaterialized-activation; do
+  STUB_WORKFLOW_STATE=deleted expect_rejected "$mode"
+done
+STUB_WORKFLOW_STATE=deleted expect_prospective_rejected prospective-unmaterialized-data
+STUB_WORKFLOW_STATE=deleted STUB_DETAIL_DRIFT=mismatch:repository expect_rejected unmaterialized-data
+STUB_WORKFLOW_STATE=deleted STUB_DUPLICATE_STATUS=in_progress expect_rejected unmaterialized-activation
+
+# An updated run record is not the first-attempt snapshot. Both must agree
+# on execution and identity, and a later exact success must exist.
+output="$(STUB_WORKFLOW_STATE=disabled_manually run_case refreshed-superseded-capacity)"
+grep -qF 'reason=superseded superseded_by=124' <<<"$output" ||
+  { echo "missing corroborated capacity supersession" >&2; exit 1; }
+STUB_WORKFLOW_STATE=disabled_manually expect_rejected refreshed-unmaterialized-capacity
+STUB_DUPLICATE_STATUS=waiting STUB_WORKFLOW_STATE=disabled_manually expect_rejected refreshed-superseded-capacity
+STUB_DETAIL_DRIFT=untouched expect_rejected refreshed-unmaterialized-capacity
+expect_rejected rerun-inventory-unmaterialized-capacity
+STUB_WORKFLOW_STATE=disabled_manually STUB_DETAIL_DRIFT=non-first-attempt \
+  expect_rejected refreshed-superseded-capacity
+for drift in mismatch:updated_at mismatch:head_sha mismatch:display_title mismatch:previous_attempt_url non-first-attempt; do
+  STUB_WORKFLOW_STATE=disabled_manually STUB_ATTEMPT_DRIFT="$drift" \
+    expect_rejected refreshed-superseded-capacity
+done
+for drift in repository head_repository previous_attempt_url; do
+  STUB_WORKFLOW_STATE=disabled_manually STUB_SUCCESS_DRIFT="$drift" \
+    expect_rejected refreshed-superseded-capacity
 done
 
 for mode in \
@@ -1067,6 +1132,10 @@ observe_case() {
 }
 disabled_observation="$(observe_case unmaterialized-data)"
 active_observation="$(observe_case active-unmaterialized-data)"
+if STUB_WORKFLOW_STATE=deleted observe_case unmaterialized-data >/dev/null 2>&1; then
+  echo "deleted workflow admitted to a prepared transition" >&2
+  exit 1
+fi
 python3 - "$disabled_observation" "$active_observation" "$RUN_ID" <<'PY'
 import json
 import sys
