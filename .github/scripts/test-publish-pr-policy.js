@@ -6338,24 +6338,47 @@ async function main() {
   for (const invalid of [
     [{ ...laggingJob, run_attempt: 2 }],
     [workflowJob({ conclusion: "failure" })],
+    [workflowJob({ conclusion: "skipped" })],
+    [workflowJob(), workflowJob({ id: 2 })],
+    [laggingChild],
     [laggingChild, workflowJob({ head_sha: BASE_SHA })],
     [laggingChild, workflowJob({ conclusion: "failure" })],
     [laggingChild, workflowJob({ id: laggingChild.id })],
   ]) {
     const pages = [];
-    let inventories = 0;
+    const receipts = [];
     assertQualityFailure(await execute({
       eventName: "workflow_run",
+      headBlob: CHANGED_BLOB,
+      workflowAuthorizations: [workflowAuthorization()],
+      authorizationStatuses: receipts,
       workflowJobListCalls: pages,
       workflowJobsByRunId: {
         get 102() {
-          if (pages.at(-1).page === 1) inventories += 1;
-          return inventories === 1 ? invalid : [workflowJob()];
+          if (pages.length === 2) {
+            throw Object.assign(new Error("trailing page unavailable"), { status: 503 });
+          }
+          return pages.length === 1 ? invalid : [workflowJob()];
         },
       },
     }));
-    assert.equal(inventories, 1);
+    assert.equal(receipts.length, 0);
+    assert.equal(pages.length, 1);
   }
+  const changedJobReceipts = [];
+  let jobReads = 0;
+  assertQualityFailure(await execute({
+    eventName: "workflow_run",
+    headBlob: CHANGED_BLOB,
+    workflowAuthorizations: [workflowAuthorization()],
+    authorizationStatuses: changedJobReceipts,
+    workflowJobsByRunId: {
+      get 102() {
+        return ++jobReads <= 2 ? [laggingJob] : [workflowJob({ id: 999 })];
+      },
+    },
+  }));
+  assert.equal(changedJobReceipts.length, 0);
 
   const jobInventoryFailures = [
     {

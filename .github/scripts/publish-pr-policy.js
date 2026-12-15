@@ -3984,19 +3984,14 @@ function assertWorkflowJobInventoryEntry(job, run) {
 }
 
 function requireSuccessfulAggregateQualityJob(options) {
-  // Start again at page one; never combine different snapshots of this attempt.
-  return readQualityEvidence(() => readAggregateQualityJob(options));
+  // Only identity constraints survive a reread, never a previous page's results.
+  const expected = { total: null, aggregateId: null };
+  return readQualityEvidence(() => readAggregateQualityJob(options, expected));
 }
 
-async function readAggregateQualityJob({
-  github,
-  owner,
-  repo,
-  run,
-}) {
-  const jobs = [];
+async function readAggregateQualityJob({ github, owner, repo, run }, expected) {
   const seenIds = new Set();
-  let expectedTotal = null;
+  let aggregate;
   let stateLag;
   for (let page = 1; Number.isSafeInteger(page); page += 1) {
     const response =
@@ -4018,12 +4013,12 @@ async function readAggregateQualityJob({
     ) {
       throw new Error("quality workflow job inventory is malformed");
     }
-    if (expectedTotal === null) {
-      expectedTotal = total;
-    } else if (total !== expectedTotal) {
+    if (expected.total === null) {
+      expected.total = total;
+    } else if (total !== expected.total) {
       throw new Error("quality workflow job inventory changed while paging");
     }
-    const remaining = expectedTotal - jobs.length;
+    const remaining = total - seenIds.size;
     if (
       remaining < 0 ||
       pageJobs.length !== Math.min(100, remaining)
@@ -4044,29 +4039,32 @@ async function readAggregateQualityJob({
         );
       }
       seenIds.add(job.id);
-      jobs.push(job);
+      if (job.name !== QUALITY_JOB) continue;
+      // Reject definitive evidence before a later GET can fail transiently.
+      if (aggregate || job.conclusion !== "success") {
+        throw new Error("trusted aggregate quality job is duplicate or unsuccessful");
+      }
+      if (expected.aggregateId !== null && job.id !== expected.aggregateId) {
+        throw new Error("trusted aggregate quality job changed during reread");
+      }
+      expected.aggregateId = job.id;
+      aggregate = job;
+    }
+    if (seenIds.size === total && !aggregate) {
+      throw new Error("trusted aggregate quality job is missing");
     }
     if (remaining === 0) {
       break;
     }
   }
-  if (jobs.length !== expectedTotal) {
+  if (seenIds.size !== expected.total) {
     throw new Error("quality workflow job inventory is incomplete");
   }
-  const aggregate = jobs.filter((job) => job.name === QUALITY_JOB);
-  if (stateLag && aggregate.length === 1 && aggregate[0].conclusion === "success") {
-    throw stateLag;
+  if (stateLag) throw stateLag;
+  if (aggregate.status !== "completed") {
+    throw new Error("trusted aggregate quality job is not completed");
   }
-  if (
-    aggregate.length !== 1 ||
-    aggregate[0].status !== "completed" ||
-    aggregate[0].conclusion !== "success"
-  ) {
-    throw new Error(
-      "trusted aggregate quality job is missing or unsuccessful",
-    );
-  }
-  return aggregate[0];
+  return aggregate;
 }
 
 function qualityWorkflowRunEvidence(run) {
