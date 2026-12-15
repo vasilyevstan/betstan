@@ -3985,7 +3985,7 @@ function assertWorkflowJobInventoryEntry(job, run) {
 
 function requireSuccessfulAggregateQualityJob(options) {
   // Only identity constraints survive a reread, never a previous page's results.
-  const expected = { total: null, aggregateId: null };
+  const expected = { total: null, aggregateId: null, names: new Map() };
   return readQualityEvidence(() => readAggregateQualityJob(options, expected));
 }
 
@@ -4039,6 +4039,14 @@ async function readAggregateQualityJob({ github, owner, repo, run }, expected) {
         );
       }
       seenIds.add(job.id);
+      const previousName = expected.names.get(job.id);
+      if (previousName !== undefined && previousName !== job.name) {
+        throw new Error("quality workflow job changed name during reread");
+      }
+      expected.names.set(job.id, job.name);
+      if (expected.names.size > total) {
+        throw new Error("quality workflow job inventory changed during reread");
+      }
       if (job.name !== QUALITY_JOB) continue;
       // Reject definitive evidence before a later GET can fail transiently.
       if (aggregate || job.conclusion !== "success") {

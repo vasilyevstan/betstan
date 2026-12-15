@@ -6365,20 +6365,33 @@ async function main() {
     assert.equal(receipts.length, 0);
     assert.equal(pages.length, 1);
   }
-  const changedJobReceipts = [];
-  let jobReads = 0;
-  assertQualityFailure(await execute({
-    eventName: "workflow_run",
-    headBlob: CHANGED_BLOB,
-    workflowAuthorizations: [workflowAuthorization()],
-    authorizationStatuses: changedJobReceipts,
-    workflowJobsByRunId: {
-      get 102() {
-        return ++jobReads <= 2 ? [laggingJob] : [workflowJob({ id: 999 })];
+  for (const replacement of [
+    workflowJob({ id: 999 }),
+    workflowJob({ id: laggingJob.id, name: "other", conclusion: "failure" }),
+  ]) {
+    const receipts = [];
+    const pages = [];
+    const children = paginatedJobs.slice(0, 100);
+    assertQualityFailure(await execute({
+      eventName: "workflow_run",
+      headBlob: CHANGED_BLOB,
+      workflowAuthorizations: [workflowAuthorization()],
+      authorizationStatuses: receipts,
+      workflowJobListCalls: pages,
+      workflowJobsByRunId: {
+        get 102() {
+          if (pages.length <= 3) return [laggingJob, ...children];
+          if (pages.length === 4) return [replacement, ...children];
+          if (pages.length === 5) {
+            throw Object.assign(new Error("next page unavailable"), { status: 503 });
+          }
+          return paginatedJobs;
+        },
       },
-    },
-  }));
-  assert.equal(changedJobReceipts.length, 0);
+    }));
+    assert.equal(receipts.length, 0);
+    assert.deepEqual(pages.map(({ page }) => page), [1, 2, 3, 1]);
+  }
 
   const jobInventoryFailures = [
     {
