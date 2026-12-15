@@ -379,14 +379,17 @@ rebind_observed_run() {
   # Current detail, not a historical attempt endpoint that could hide a rerun.
   # Cache it in tmp_run for subsequent semantic/capacity classification.
   gh api "repos/$REPO/actions/runs/$observed_run_id" >"$tmp_run" || return 1
-  python3 - "$tmp_inventory_dir/$observed_run_id.json" "$tmp_run" \
-    "$tmp_workflows" "$REPO" "$observed_run_id" <<'PY'
+  compare_run_identity "$observed_run_id"
+}
+
+compare_run_identity() {
+  python3 - "$tmp_inventory_dir/$1.json" "$tmp_run" "$tmp_workflows" "$REPO" "$1" "${2:-}" <<'PY'
 import datetime
 import json
 import re
 import sys
 
-inventory_path, detail_path, workflows_path, repository, requested_id = sys.argv[1:]
+inventory_path, detail_path, workflows_path, repository, requested_id, attempt_path = sys.argv[1:]
 def fail(message):
     raise SystemExit(f"observation run detail rejected: {message}")
 def pairs(items):
@@ -468,6 +471,16 @@ listed = project(read(inventory_path))
 detail = project(read(detail_path))
 if listed != detail:
     fail("inventory/detail identity or state mismatch")
+if attempt_path:
+    # A run-level metadata refresh must not hide a different or rerun attempt.
+    attempt = project(read(attempt_path))
+    if (
+        attempt["updated_at"] != attempt["created_at"]
+        or {**attempt, "updated_at": detail["updated_at"]} != detail
+    ):
+        fail("capacity attempt and current run disagree")
+    print(attempt["created_at"])
+    sys.exit(0)
 paths = set(open(workflows_path, encoding="utf-8").read().splitlines())
 # No path/branch filter or inert decision precedes the authoritative rebound.
 if detail["path"] in paths and detail["head_branch"] == "master":
@@ -574,22 +587,21 @@ while index < len(payload):
                     raise ValueError("missing timezone")
             except ValueError:
                 raise SystemExit("active run inventory timestamp is malformed")
-            seen.add(run_id)
-            # Keep every row until its exact detail has been rebound, including
-            # rows whose list metadata claims a non-production path or branch.
+        elif run_id in seen or run.get("path") not in paths or run.get("head_branch") != "master":
+            continue
+        if type(run_id) is not int or run_id < 1:
+            raise SystemExit("active run identity is malformed")
+        seen.add(run_id)
+        # Observation rebinds every row; ordinary exclusivity needs the
+        # complete identity for retired and refreshed queue records.
+        if strict or run.get("status") == "queued":
             path = os.path.join(sys.argv[4], f"{run_id}.json")
             descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(descriptor, "w", encoding="utf-8") as output:
                 json.dump(run, output, separators=(",", ":"), sort_keys=True)
+        if strict:
             print(run_id)
             continue
-        if (
-            (not strict and run_id in seen)
-            or run.get("path") not in paths
-            or run.get("head_branch") != "master"
-        ):
-            continue
-        seen.add(run_id)
         values = (
             run_id,
             run.get("workflow_id"),
@@ -601,8 +613,7 @@ while index < len(payload):
             run.get("run_attempt"),
         )
         if (
-            type(run_id) is not int
-            or type(run.get("workflow_id")) is not int
+            type(run.get("workflow_id")) is not int
             or any(not isinstance(value, str) or not value for value in values[2:7])
             or type(values[7]) is not int
             or values[7] < 1
@@ -648,6 +659,7 @@ do
   printf '%s\n' "$pending_json" >"$tmp_pending"
   master_sha=""
   unmaterialized="no"
+  capacity_attempt_at=""
   prospective_annotation=""
   printf '%s\n' '{"total_count":0,"workflow_runs":[]}' >"$tmp_successful_runs"
   printf '%s\n' '{}' >"$tmp_ancestry"
@@ -723,8 +735,22 @@ do
         --now-epoch "$NOW_EPOCH" --semantic-evidence >>"$tmp_observations"
       continue
     fi
+    evidence_run="$tmp_run"
+    workflow_policy=(--require-disabled-workflow)
+    if [[ "$OBSERVE_TRANSITION" != true && "$head_sha" != "$master_sha" ]] &&
+        jq -e '.state == "deleted"' "$tmp_workflow" >/dev/null; then
+      compare_run_identity "$run_id" >/dev/null
+      workflow_policy+=(--allow-retired-workflow)
+    elif [[ "$path" == ".github/workflows/oci-capacity-acquire.yml" &&
+          "$head_sha" != "$master_sha" && "$event" == workflow_dispatch && "$run_attempt" == 1 ]] &&
+        jq -e '.state == "disabled_manually"' "$tmp_workflow" >/dev/null &&
+        jq -e '.created_at != .updated_at' "$tmp_run" >/dev/null; then
+      evidence_run="$(mktemp "$tmp_inventory_dir/attempt.XXXXXXXX")"
+      gh api "repos/$REPO/actions/runs/$run_id/attempts/1" >"$evidence_run"
+      attempt_at="$(compare_run_identity "$run_id" "$evidence_run")"
+    fi
     if "$AUTHORITY_HELPER" classify-unmaterialized-run \
-      --run-json "$tmp_run" \
+      --run-json "$evidence_run" \
       --workflow-json "$tmp_workflow" \
       --jobs-json "$tmp_jobs" \
       --pending-json "$tmp_pending" \
@@ -738,10 +764,15 @@ do
       --expected-workflow-id "$workflow_id" \
       --expected-path "$path" \
       --expected-head-sha "$head_sha" \
-      --require-disabled-workflow \
+      "${workflow_policy[@]}" \
       --minimum-age-seconds "$STALE_DISABLED_MIN_AGE_SECONDS" \
       --now-epoch "$NOW_EPOCH" >/dev/null 2>&1; then
-      unmaterialized="yes"
+      if [[ "$evidence_run" == "$tmp_run" ]]; then
+        unmaterialized="yes"
+      else
+        # The snapshot alone is insufficient: require exact supersession below.
+        capacity_attempt_at="$attempt_at"
+      fi
     fi
     if [[
       -n "$PROSPECTIVE_PROMOTION_PR" &&
@@ -823,7 +854,7 @@ do
       "$run_id" "$workflow_id" "$path" "$status" "$updated_at" "$head_sha" \
       "$event" "$run_attempt" "$master_sha" "$NOW_EPOCH" \
       "$STALE_DISABLED_MIN_AGE_SECONDS" "$unmaterialized" \
-      "$tmp_approvals" "$tmp_artifacts" <<'PY'
+      "$tmp_approvals" "$tmp_artifacts" "$capacity_attempt_at" "$REPO" <<'PY'
 import datetime
 import json
 import sys
@@ -853,6 +884,7 @@ with open(sys.argv[19], encoding="utf-8") as approvals_file:
     approvals = json.load(approvals_file)
 with open(sys.argv[20], encoding="utf-8") as artifacts_file:
     artifacts = json.load(artifacts_file)
+capacity_attempt_at, repository = sys.argv[21:]
 state = workflow.get("state")
 job_count = jobs.get("total_count")
 job_entries = jobs.get("jobs")
@@ -916,8 +948,9 @@ def has_historical_mutation_fence():
 
 
 exact_successes = []
+refreshed_capacity = state == "disabled_manually" and bool(capacity_attempt_at)
 if (
-    state == "active"
+    (state == "active" or refreshed_capacity)
     and supersession_kind is not None
     and status == "queued"
     and event == "workflow_dispatch"
@@ -929,6 +962,11 @@ if (
     and is_stale_ancestor()
     and has_historical_mutation_fence()
 ):
+    supersede_after = updated_at
+    if refreshed_capacity:
+        supersede_after = datetime.datetime.fromisoformat(capacity_attempt_at.replace("Z", "+00:00"))
+        if supersede_after >= updated_at:
+            raise SystemExit("capacity attempt is not older than the run metadata refresh")
     for successful in successful_entries:
         if not isinstance(successful, dict):
             continue
@@ -941,7 +979,15 @@ if (
             continue
         if (
             successful_id > run_id
-            and successful_created_at > updated_at
+            and successful_created_at > supersede_after
+            and (not refreshed_capacity or (
+                type(successful.get("id")) is int
+                and type(successful.get("workflow_id")) is int
+                and type(successful.get("run_attempt")) is int
+                and successful_created_at <= now
+                and isinstance(successful.get("head_repository"), dict)
+                and successful["head_repository"].get("full_name") == repository
+            ))
             and successful.get("workflow_id") == workflow_id
             and successful.get("path") == path
             and successful.get("head_sha") == head_sha
