@@ -251,7 +251,8 @@ server. Predefined live markets cover match winner, correct set score,
 current set, current and next game, next point, next rally out and deuce.
 Prices reopen every 30 seconds. While the next points are played, the card keeps
 the last markets visible as **Prices paused** and disabled until the next prices
-arrive; reloading the page in that pause shows the list of tennis market types.
+arrive. The card marks each price as the last quote, not an open offer.
+Reloading the page in that pause shows the list of tennis market types.
 **Who hits the next rally ball out?** grades the player who hits the ball out,
 so the point goes to the opponent; a double fault does not count. The Slip,
 My Bets and cash-back offers use the same question, including for older picks.
