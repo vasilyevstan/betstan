@@ -39,9 +39,10 @@ jobs:
           import os
           import subprocess
 
+          # Start the longest jobs first within the three existing matrix slots.
           services = [
-              "auth", "bet", "backoffice", "event", "gamemaster",
-              "moderation", "resulting", "slip", "telemetry", "client",
+              "client", "resulting", "moderation", "auth", "bet",
+              "backoffice", "event", "gamemaster", "slip", "telemetry",
           ]
           if os.environ.get("GITHUB_EVENT_NAME") == "push":
               selected = services
@@ -194,7 +195,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
-      - name: Validate deploy/runtime shell scripts syntax
+      - name: Validate deployment and runtime script syntax
         run: |
           bash -n infra/azure/agents/deploy-validation-loop-stan.sh
           bash -n infra/azure/agents/smoke-liveness-stan.sh
@@ -216,12 +217,17 @@ jobs:
           bash -n infra/azure/agents/pre-commit-infra-check-stan.sh
           bash -n infra/azure/agents/post-merge-verification-stan.sh
           bash -n infra/azure/agents/rollback-readiness-stan.sh
+
+      - name: Verify branch policy, PR validation and provenance
+        run: |
           ./infra/azure/agents/test-branch-policy-guard-stan.sh
-          ./infra/azure/agents/test-production-workflow-inventory-stan.sh
           ./infra/azure/agents/test-pr-validation-stan.sh
           ./infra/azure/agents/test-workflow-run-provenance-stan.sh
           node .github/scripts/test-publish-pr-policy.js
           python3 infra/azure/agents/test_image_provenance_stan.py
+
+      - name: Verify production workflow inventory and Mongo recovery
+        run: ./infra/azure/agents/test-production-workflow-inventory-stan.sh
 
   workflow-trigger-guard:
     runs-on: ubuntu-latest
@@ -394,7 +400,8 @@ jobs:
           }
           trap cleanup EXIT
 
-          export JWT_KEY="$(openssl rand -hex 32)"
+          JWT_KEY="$(openssl rand -hex 32)"
+          export JWT_KEY
           docker run --detach \
             --name "$container_name" \
             --network host \
@@ -512,7 +519,7 @@ jobs:
           CI: "true"
         run: |
           ./node_modules/.bin/playwright install --with-deps chromium
-          npm run test:e2e -- --workers=1
+          npm run test:e2e -- --workers=2
 
       - name: Upload client browser regression report
         if: failure() && matrix.service == 'client'

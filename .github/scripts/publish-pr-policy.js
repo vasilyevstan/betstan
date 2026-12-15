@@ -69,7 +69,7 @@ const MAX_WORKFLOW_AUTHORIZATION_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const RECEIPT_READ_ATTEMPTS = 5;
 const RECEIPT_READ_DEADLINE_MS = 30_000;
 const RECEIPT_REQUEST_TIMEOUT_MS = 5_000;
-const RECEIPT_READ_DELAY_MS = 2_000;
+const GITHUB_READ_DELAY_MS = 2_000;
 const WORKFLOW_RUN_NONTERMINAL_STATUSES = new Set([
   "in_progress",
   "pending",
@@ -1293,7 +1293,7 @@ async function measureReceiptIO(budget, operation) {
   }
 }
 
-function receiptReadRetryDelay(error) {
+function githubReadRetryDelay(error) {
   const retryable = error.status === undefined
     ? ["AbortError", "TimeoutError"].includes(error.name) ||
       ["ECONNRESET", "ETIMEDOUT"].includes(error.code)
@@ -1303,15 +1303,38 @@ function receiptReadRetryDelay(error) {
   }
   const retryAfter = error.response?.headers?.["retry-after"];
   if (retryAfter === undefined) {
-    return RECEIPT_READ_DELAY_MS;
+    return GITHUB_READ_DELAY_MS;
   }
   const milliseconds = /^\d+$/.test(String(retryAfter))
     ? Number(retryAfter) * 1000
     : Date.parse(retryAfter) - Date.now();
   if (!Number.isFinite(milliseconds)) {
-    throw new Error("authorization receipt retry delay is malformed");
+    throw new Error("GitHub read retry delay is malformed");
   }
-  return Math.max(RECEIPT_READ_DELAY_MS, milliseconds);
+  return Math.max(GITHUB_READ_DELAY_MS, milliseconds);
+}
+
+class JobStateLag extends Error {}
+
+// Only wrap read-only evidence, never a status write or an authorization claim.
+async function readQualityEvidence(read) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await read();
+    } catch (error) {
+      if (attempt >= 3) throw error;
+      const delay = error instanceof JobStateLag
+        ? GITHUB_READ_DELAY_MS
+        : githubReadRetryDelay(error);
+      if (delay > 5_000) throw error;
+      await sleep(delay);
+    }
+  }
+}
+
+async function getDefaultBranch(github, owner, repo) {
+  const response = await readQualityEvidence(() => github.rest.repos.get({ owner, repo }));
+  return response.data.default_branch;
 }
 
 function assertOwnedReceiptLedger(statuses, receipt, allowSubset = false) {
@@ -1332,7 +1355,7 @@ async function verifyReceiptLedger(github, owner, repo, receipt) {
   receipt.ledger = null;
   const attempts = receipt.acknowledged.length ? RECEIPT_READ_ATTEMPTS : 1;
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    let delay = RECEIPT_READ_DELAY_MS;
+    let delay = GITHUB_READ_DELAY_MS;
     let failure = "ledger is incomplete";
     try {
       const statuses = await listCommitStatuses(
@@ -1356,7 +1379,7 @@ async function verifyReceiptLedger(github, owner, repo, receipt) {
       if (receipt.acknowledged.length === 0) {
         throw error;
       }
-      delay = receiptReadRetryDelay(error);
+      delay = githubReadRetryDelay(error);
       failure = `GET failed (${error.status ?? error.code ?? error.name})`;
     }
     if (attempt === attempts) {
@@ -2950,8 +2973,7 @@ async function resolveQualityWorkflowTrust({
   serverUrl,
 }) {
   const repository = `${owner}/${repo}`;
-  const repositoryResponse = await github.rest.repos.get({ owner, repo });
-  const defaultBranch = repositoryResponse.data.default_branch;
+  const defaultBranch = await getDefaultBranch(github, owner, repo);
   const workflowResponse = await github.rest.actions.getWorkflow({
     owner,
     repo,
@@ -3138,8 +3160,7 @@ async function resolveCoverageAssetTrust({
   receiptBudget,
 }) {
   const repository = `${owner}/${repo}`;
-  const repositoryResponse = await github.rest.repos.get({ owner, repo });
-  const defaultBranch = repositoryResponse.data.default_branch;
+  const defaultBranch = await getDefaultBranch(github, owner, repo);
   if (defaultBranch !== "master") {
     return {
       failure: {
@@ -3950,14 +3971,24 @@ function assertWorkflowJobInventoryEntry(job, run) {
     typeof job.name !== "string" ||
     job.name.length < 1 ||
     job.name.length > 256 ||
-    /[\u0000-\u001f\u007f]/.test(job.name) ||
-    !validState
+    /[\u0000-\u001f\u007f]/.test(job.name)
   ) {
+    throw new Error("quality workflow job inventory entry is malformed");
+  }
+  if (job.status === "in_progress" && job.conclusion === "success") {
+    throw new JobStateLag("quality workflow job still in progress despite success conclusion");
+  }
+  if (!validState) {
     throw new Error("quality workflow job inventory entry is malformed");
   }
 }
 
-async function requireSuccessfulAggregateQualityJob({
+function requireSuccessfulAggregateQualityJob(options) {
+  // Start again at page one; never combine different snapshots of this attempt.
+  return readQualityEvidence(() => readAggregateQualityJob(options));
+}
+
+async function readAggregateQualityJob({
   github,
   owner,
   repo,
@@ -3966,6 +3997,7 @@ async function requireSuccessfulAggregateQualityJob({
   const jobs = [];
   const seenIds = new Set();
   let expectedTotal = null;
+  let stateLag;
   for (let page = 1; Number.isSafeInteger(page); page += 1) {
     const response =
       await github.rest.actions.listJobsForWorkflowRunAttempt({
@@ -3999,7 +4031,13 @@ async function requireSuccessfulAggregateQualityJob({
       throw new Error("quality workflow job inventory is incomplete");
     }
     for (const job of pageJobs) {
-      assertWorkflowJobInventoryEntry(job, run);
+      try {
+        assertWorkflowJobInventoryEntry(job, run);
+      } catch (error) {
+        // Finish checking provenance and uniqueness before deciding to reread.
+        if (!(error instanceof JobStateLag)) throw error;
+        stateLag = error;
+      }
       if (seenIds.has(job.id)) {
         throw new Error(
           "quality workflow job inventory contains duplicate IDs",
@@ -4016,6 +4054,9 @@ async function requireSuccessfulAggregateQualityJob({
     throw new Error("quality workflow job inventory is incomplete");
   }
   const aggregate = jobs.filter((job) => job.name === QUALITY_JOB);
+  if (stateLag && aggregate.length === 1 && aggregate[0].conclusion === "success") {
+    throw stateLag;
+  }
   if (
     aggregate.length !== 1 ||
     aggregate[0].status !== "completed" ||

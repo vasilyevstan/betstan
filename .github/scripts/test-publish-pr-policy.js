@@ -653,6 +653,7 @@ async function execute({
   workflowJobsByRunId = {},
   workflowJobPagesByRunId = {},
   workflowJobListCalls,
+  getRepository,
   eventLabelName,
   contextRunId = 101,
   issueEvents = [issueEvent()],
@@ -767,7 +768,7 @@ async function execute({
             },
           },
         } }),
-        get: async () => ({ data: { default_branch: "master" } }),
+        get: getRepository ?? (async () => ({ data: { default_branch: "master" } })),
         getCommit: async ({ ref }) => ({
           data: commitsByRef[ref] ?? { sha: branchShas[ref] },
         }),
@@ -1960,7 +1961,28 @@ async function main() {
     );
   }
 
+  let repositoryReads = 0;
+  const recovered = await execute({
+    getRepository: async () => {
+      if (++repositoryReads === 2) {
+        throw Object.assign(new Error("service unavailable"), { status: 503 });
+      }
+      return { data: { default_branch: "master" } };
+    },
+  });
+  assertQualitySuccess(recovered);
+  assert.equal(repositoryReads, 3);
+  let deniedReads = 0;
+  await assert.rejects(execute({
+    getRepository: async () => {
+      deniedReads += 1;
+      throw Object.assign(new Error("forbidden"), { status: 403 });
+    },
+  }), /forbidden/);
+  assert.equal(deniedReads, 1);
+
   const allowed = await execute();
+  assert.deepEqual(recovered.statuses, allowed.statuses);
   assert.deepEqual(
     allowed.statuses.map(({ context, state, sha }) => ({
       context,
@@ -6290,6 +6312,50 @@ async function main() {
       ({ page, perPage }) => page === 2 && perPage === 100,
     ),
   );
+
+  const laggingJob = workflowJob({ id: 101, status: "in_progress" });
+  const rereads = [];
+  const settled = await execute({
+    eventName: "workflow_run",
+    workflowJobListCalls: rereads,
+    workflowJobsByRunId: {
+      get 102() {
+        return rereads.length <= 3 ? [...paginatedJobs.slice(0, 100), laggingJob] : paginatedJobs;
+      },
+    },
+  });
+  assertQualitySuccess(settled);
+  assert.deepEqual(rereads.map(({ page }) => page), [1, 2, 3, 1, 2, 3]);
+  assert(rereads.every(({ runId, attemptNumber }) => runId === 102 && attemptNumber === 1));
+  const stuck = [];
+  assertQualityFailure(await execute({
+    eventName: "workflow_run",
+    workflowJobListCalls: stuck,
+    workflowJobsByRunId: { 102: [laggingJob] },
+  }));
+  assert.equal(stuck.filter(({ page }) => page === 1).length, 3);
+  const laggingChild = { ...laggingJob, name: "child" };
+  for (const invalid of [
+    [{ ...laggingJob, run_attempt: 2 }],
+    [workflowJob({ conclusion: "failure" })],
+    [laggingChild, workflowJob({ head_sha: BASE_SHA })],
+    [laggingChild, workflowJob({ conclusion: "failure" })],
+    [laggingChild, workflowJob({ id: laggingChild.id })],
+  ]) {
+    const pages = [];
+    let inventories = 0;
+    assertQualityFailure(await execute({
+      eventName: "workflow_run",
+      workflowJobListCalls: pages,
+      workflowJobsByRunId: {
+        get 102() {
+          if (pages.at(-1).page === 1) inventories += 1;
+          return inventories === 1 ? invalid : [workflowJob()];
+        },
+      },
+    }));
+    assert.equal(inventories, 1);
+  }
 
   const jobInventoryFailures = [
     {

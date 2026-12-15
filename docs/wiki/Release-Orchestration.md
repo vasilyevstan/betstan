@@ -41,6 +41,14 @@ publishes ARM64 images to public GHCR and records them by digest.
 (`production-deploy`, `production-rollback`) is retired.
 Documentation-only changes need no runtime release.
 
+## Stream readiness
+
+When a diagnostic endpoint is configured, readiness observes its event
+stream alongside the public stream. Each required stream must independently
+return HTTP 200, valid streaming and cache headers, and a heartbeat.
+Reaching the observation timeout is normal only with that evidence. Any
+other transport failure blocks readiness, even after a heartbeat.
+
 ## Release
 
 ```bash
