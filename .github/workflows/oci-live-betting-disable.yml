@@ -9,7 +9,7 @@ on:
         required: true
         type: string
       deployment_run_id:
-        description: Successful first-attempt OCI deployment run for the exact SHA
+        description: Exact first-attempt release (including a failed client rollout) or successful legacy deployment
         required: true
         type: string
       infrastructure_run_id:
@@ -76,6 +76,7 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ inputs.approved_sha }}
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Validate exact master and deployment provenance
@@ -92,35 +93,54 @@ jobs:
           [[ "$INFRASTRUCTURE_RUN_ID" =~ ^[1-9][0-9]*$ ]]
           git fetch origin master:refs/remotes/origin/master
           [ "$(git rev-parse HEAD)" = "$SOURCE_SHA" ]
-          git merge-base --is-ancestor "$SOURCE_SHA" origin/master
+          [ "$GITHUB_SHA" = "$(git rev-parse origin/master)" ]
+          git merge-base --is-ancestor "$SOURCE_SHA" "$GITHUB_SHA"
 
           deployment_json="$(gh api "repos/$GH_REPO/actions/runs/$DEPLOYMENT_RUN_ID")"
-          [ "$(jq -r .path <<<"$deployment_json")" = ".github/workflows/oci-production-deploy.yml" ]
-          if [ "$(jq -r .event <<<"$deployment_json")" = workflow_run ]; then
-            ./infra/oci/scripts/upstream_run_binding_stan.py validate-deployment \
-              --repository "$GH_REPO" --subject-sha "$SOURCE_SHA" \
-              --run-id "$DEPLOYMENT_RUN_ID" --conclusion success >/dev/null
+          infra_sha="$SOURCE_SHA"
+          if [ "$(jq -r .path <<<"$deployment_json")" = ".github/workflows/oci-release.yml" ]; then
+            # Validators come from the dispatched master, not the older deployment.
+            git show "$GITHUB_SHA:infra/oci/scripts/client_release_stan.py" > "$RUNNER_TEMP/release-validator.py"
+            python3 "$RUNNER_TEMP/release-validator.py" disable-evidence \
+              "$SOURCE_SHA" "$DEPLOYMENT_RUN_ID" artifacts/deployment
+            infra_sha="$(sed -n 's/^checkpoint_source_sha=//p' artifacts/deployment/provenance.txt)"
+            [[ "$infra_sha" =~ ^[0-9a-f]{40}$ ]]
+            git merge-base --is-ancestor "$infra_sha" "$SOURCE_SHA"
+            echo "DEPLOYMENT_KIND=release" >> "$GITHUB_ENV"
+            if [ "$(jq -r .conclusion <<<"$deployment_json")" = failure ]; then
+              echo "FAILED_CLIENT_ROLLOUT=true" >> "$GITHUB_ENV"
+            fi
           else
-            [ "$(jq -r .event <<<"$deployment_json")" = "workflow_dispatch" ]
+            [ "$(jq -r .path <<<"$deployment_json")" = ".github/workflows/oci-production-deploy.yml" ]
+            [ "$(jq -r .conclusion <<<"$deployment_json")" = "success" ]
+            if [ "$(jq -r .event <<<"$deployment_json")" = workflow_run ]; then
+              ./infra/oci/scripts/upstream_run_binding_stan.py validate-deployment \
+                --repository "$GH_REPO" --subject-sha "$SOURCE_SHA" \
+                --run-id "$DEPLOYMENT_RUN_ID" --conclusion success >/dev/null
+            else
+              [ "$(jq -r .event <<<"$deployment_json")" = "workflow_dispatch" ]
+            fi
+            echo "DEPLOYMENT_KIND=legacy" >> "$GITHUB_ENV"
           fi
           [ "$(jq -r .head_sha <<<"$deployment_json")" = "$SOURCE_SHA" ]
           [ "$(jq -r .head_branch <<<"$deployment_json")" = "master" ]
           [ "$(jq -r .head_repository.full_name <<<"$deployment_json")" = "$GITHUB_REPOSITORY" ]
           [ "$(jq -r .status <<<"$deployment_json")" = "completed" ]
-          [ "$(jq -r .conclusion <<<"$deployment_json")" = "success" ]
           [ "$(jq -r .run_attempt <<<"$deployment_json")" = "1" ]
 
           infrastructure_json="$(gh api "repos/$GH_REPO/actions/runs/$INFRASTRUCTURE_RUN_ID")"
           [ "$(jq -r .path <<<"$infrastructure_json")" = ".github/workflows/oci-infrastructure.yml" ]
           [ "$(jq -r .event <<<"$infrastructure_json")" = "workflow_dispatch" ]
-          [ "$(jq -r .head_sha <<<"$infrastructure_json")" = "$SOURCE_SHA" ]
+          [ "$(jq -r .head_sha <<<"$infrastructure_json")" = "$infra_sha" ]
           [ "$(jq -r .head_branch <<<"$infrastructure_json")" = "master" ]
           [ "$(jq -r .head_repository.full_name <<<"$infrastructure_json")" = "$GITHUB_REPOSITORY" ]
           [ "$(jq -r .status <<<"$infrastructure_json")" = "completed" ]
           [ "$(jq -r .conclusion <<<"$infrastructure_json")" = "success" ]
           [ "$(jq -r .run_attempt <<<"$infrastructure_json")" = "1" ]
+          echo "CHECKPOINT_SOURCE_SHA=$infra_sha" >> "$GITHUB_ENV"
 
       - name: Download exact deployment provenance
+        if: env.DEPLOYMENT_KIND == 'legacy'
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: oci-deploy-provenance-${{ inputs.deployment_run_id }}-1
@@ -232,7 +252,7 @@ jobs:
         run: |
           set -euo pipefail
           source artifacts/infrastructure/provenance.env
-          [ "$source_sha" = "$SOURCE_SHA" ]
+          [ "$source_sha" = "$CHECKPOINT_SOURCE_SHA" ]
           [ "$infrastructure_run_id" = "$INFRASTRUCTURE_RUN_ID" ]
           [ "$infrastructure_run_attempt" = "1" ]
           [ "$infrastructure_finalized" = "true" ]
@@ -348,6 +368,36 @@ jobs:
           export RUNNER_PUBLIC_IPV4
           ./infra/oci/scripts/configure-k3s-access.sh open
 
+      - name: Confirm the deployed release before changing live kickoffs
+        if: env.DEPLOYMENT_KIND == 'release'
+        run: |
+          set -euo pipefail
+          umask 077
+          git show "$GITHUB_SHA:infra/azure/agents/live-betting-readiness-lib.sh" > "$RUNNER_TEMP/readiness.sh"
+          # shellcheck disable=SC1091
+          source "$RUNNER_TEMP/readiness.sh"
+          trap 'rm -f "$RUNNER_TEMP/deployments.json" "$RUNNER_TEMP/pods.json"' EXIT
+          kubectl get deployments -n "$OCI_K8S_NAMESPACE" -o json > "$RUNNER_TEMP/deployments.json"
+          kubectl get pods -n "$OCI_K8S_NAMESPACE" -o json > "$RUNNER_TEMP/pods.json"
+          live_betting_verify_workload_inventory "$RUNNER_TEMP/deployments.json" \
+            "$RUNNER_TEMP/pods.json" artifacts/deployment/images.tsv
+          if [ "${FAILED_CLIENT_ROLLOUT:-}" = true ]; then
+            # Observe, never acquire or release, the failed rollout's lock.
+            holder="release-$DEPLOYMENT_RUN_ID-1"
+            state="$(kubectl get configmap gaming-mongo-migration-lock -n "$OCI_K8S_NAMESPACE" -o json |
+              jq -er --arg holder "$holder" --arg sha "$SOURCE_SHA" '
+                .data | select(.["operation-id"] == "oci-release" and .["source-sha"] == $sha and
+                  ((.state == "active" and .holder == $holder) or
+                   (.state == "released" and .holder == ""))) | .state')"
+            if [ "$state" = active ]; then
+              {
+                echo "EXPECTED_OPERATION_LOCK_HOLDER=$holder"
+                echo "EXPECTED_OPERATION_LOCK_ID=oci-release"
+                echo "EXPECTED_OPERATION_LOCK_SOURCE_SHA=$SOURCE_SHA"
+              } >> "$GITHUB_ENV"
+            fi
+          fi
+
       - name: Disable new live kickoffs
         id: disable
         env:
@@ -415,6 +465,7 @@ jobs:
       - name: Reassert dark mode after any disable workflow failure
         if: >-
           always() &&
+          steps.disable.outcome != 'skipped' &&
           ((env.OCI_RUNTIME_MODE == 'oke' &&
             steps.oke_access.outcome == 'success') ||
            (env.OCI_RUNTIME_MODE == 'k3s' &&

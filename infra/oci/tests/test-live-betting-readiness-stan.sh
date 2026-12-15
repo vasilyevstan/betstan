@@ -24,6 +24,25 @@ assert_contains "$RUN_SUMMARY_FILE" 'mongo_clock_evidence_sha256=' 'OCI readines
 assert_contains "$RUN_QUERY_CAPTURE_DIR/mongo-clock.js" 'clockPerformance.now()' 'clock probe must use monotonic brackets'
 assert_contains "$RUN_QUERY_CAPTURE_DIR/mongo-clock.js" 'runCommand({hello: 1})' 'clock probe must read the actual Mongo clock'
 
+(
+  source "$ROOT_DIR/infra/azure/agents/live-betting-readiness-lib.sh"
+  export IMAGE_PROVENANCE_FILE="$current_images"
+  STUB_FLAG_MISSING=1 "$TEST_BIN_DIR/kubectl" get deploy,sts > "$TEST_ROOT/deployed.json"
+  "$TEST_BIN_DIR/kubectl" get pods > "$TEST_ROOT/pods.json"
+  live_betting_verify_workload_inventory "$TEST_ROOT/deployed.json" "$TEST_ROOT/pods.json" "$current_images"
+  STUB_POD_IMAGE_DIGEST_MISMATCH_SERVICE=client "$TEST_BIN_DIR/kubectl" get pods > "$TEST_ROOT/pods.json"
+  if live_betting_verify_workload_inventory "$TEST_ROOT/deployed.json" "$TEST_ROOT/pods.json" "$current_images" \
+    2>"$TEST_ROOT/wrong-client.txt"; then
+    fail "disable accepted a ready client pod serving the wrong image"
+  fi
+  assert_contains "$TEST_ROOT/wrong-client.txt" 'gaming-client-depl has a ready pod' 'stale client proof'
+)
+
+run_live_betting_scenario oci-monitor-stale-client "$SCRIPT" oci MODE=monitor STUB_FLAG_VALUE=true \
+  IMAGE_PROVENANCE_FILE="$current_images" STUB_POD_IMAGE_DIGEST_MISMATCH_SERVICE=client
+assert_eq 1 "$RUN_RC" "a converged Deployment with a stale client pod must not pass rollout reconciliation"
+assert_contains "$RUN_SUMMARY_FILE" 'failed_checks=workload_images' 'monitor must verify the serving client digest'
+
 run_live_betting_scenario oci-manifest-runtime-digests "$SCRIPT" oci \
   MODE=dark \
   IMAGE_PROVENANCE_FILE="$current_images" \
@@ -264,4 +283,4 @@ assert_contains "$RUN_SUMMARY_FILE" 'failed_checks=mongo_workflow_parking' 'OCI 
 assert_contains "$RUN_SCENARIO_DIR/output/mongo-bet-pending-bet-update.json" '"exhausted":{"count":1,"oldestAgeSeconds":30}' 'OCI bet terminal fixture should surface exhausted counts'
 assert_contains "$RUN_SCENARIO_DIR/output/mongo-resulting-pending-moderation-result.json" '"exhausted":{"count":1,"oldestAgeSeconds":60}' 'OCI resulting pending moderation terminal fixture should surface exhausted counts'
 
-echo 'live_betting_readiness_tests=PASS stack=oci scenarios=28'
+echo 'live_betting_readiness_tests=PASS stack=oci scenarios=38'

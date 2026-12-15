@@ -59,25 +59,55 @@ equal the current `master` head.
   days. Run a new finalize only when infrastructure changes or that artifact
   has expired; the release fails early and says so.
 
-### Phase A: fenced, with the database operation lock held
+### Client-only releases
+
+Use the same dispatch. When the previous completed release succeeded on its
+first attempt and only `client/` and optionally `docs/` changed, the image
+build can reuse its nine verified backend digests. It builds a new client and
+publishes all ten exact-SHA tags, recording the prior source and build on
+each reused image. The public pull and boot checks still run. A partial
+publication is repaired against the original build plan, not a newer release.
+
+Under the operation lock, the release checks that the base is still current,
+the infrastructure is unchanged, and all ten deployed images are healthy.
+It requires permanent live activation (not a lease), maintenance off, and a
+rolling client with zero unavailable replicas. It replaces only the client
+image, conditional on the observed deployment version and old digest. It
+retains the original migration evidence; no writer is stopped and no new
+activation or simulated acceptance match is started.
+
+All ten digests, queues, live readiness, public navigation, the new client
+revision and the absence of maintenance must pass. Before unlocking, the
+release checks the ready pods' image IDs, rollout convergence and the same
+committed live activation. A lost patch response still runs monitor validation;
+failed or skipped health checks after a patch leave the lock held. Reconcile
+the exact run and inspect the captured baseline before fixing forward;
+a failed release cannot become the next client base. Backend, infrastructure
+and workflow changes, normal whole-set builds and held-fence recovery use
+the full release below.
+
+### Full release, Phase A: fenced, with the database operation lock held
 
 1. Verify the exact `master` head, its image build and the finalized
    infrastructure.
 2. Read the maintenance fence state.
-3. Prune unreferenced application images and preload the candidate images.
+3. Take the Mongo operation lock. Never take over an active lock just
+   because its lease expired.
+4. Prune unreferenced application images and preload the candidate images.
    The step fails when the raw root filesystem would exceed 70%.
-4. Take the Mongo operation lock. An expired lease left by a failed run is
-   reclaimed.
 5. Upload the running deployment set as the `oci-release-baseline-<run>-1`
    artifact.
 6. Hold the maintenance fence (idempotent from any state, including an outage with writers already at zero) and run migrations and backfills.
-7. Deploy the digests, bind release evidence to the deployment provenance and
-   run the fenced validation loop.
-8. Release the lock, then release the fence.
+7. Renew the same lock, deploy the digests, bind release evidence to the
+   deployment provenance and run the fenced validation loop.
+8. Release the lock and verify its released state before opening the fence.
 
-On a Phase A failure the workflow re-holds the writers at zero replicas,
-keeps production fenced and releases the lock. Fix forward with a new `master`
-SHA and a new `oci-release` run, which starts from the held state.
+If the fenced phase fails, the workflow re-holds the writers at zero
+replicas and keeps production fenced. It releases the lock only after
+verifying the hold and that data jobs and pods have stopped. If opening the
+fence fails after unlocking, recovery must reacquire the exact released
+lock generation before stopping writers. Reconcile uncertain ownership
+before fixing forward from the held state.
 
 **Maintenance banner.** While the fence is installed, the ingress answers
 `GET /maintenance.json` with `{"maintenance":true}` (`no-store`); without the
@@ -89,15 +119,7 @@ paused." under the header. Every write, including that path, still returns 503.
 it. A release can show the banner only when its fence starts after a client
 that polls is already deployed.
 
-**Why every release is fenced.** A client-only release without the fence was
-evaluated and not adopted: every build produces new digests for all images,
-and deploy and readiness require the exact per-service provenance digest set,
-so deploying one image would mix provenance. The fence lasts about 18 minutes,
-about 12 of which are the backfill and slip-index migration jobs, which are
-normally no-ops. Skipping them when a fenced dry-run proves the data complete
-is the next safe way to shorten it.
-
-### Phase B: unfenced and dark
+### Full release, Phase B: unfenced and dark
 
 1. Public validation and readiness checks.
 2. Revalidate the release head before any live mutation.
@@ -118,13 +140,21 @@ targets a generation that understands every persisted value. See
 
 ## Kill switch and rollback
 
-- **Kill switch:** `oci-live-betting-disable.yml` disables new live kickoffs
-  on the deployed SHA without redeploying.
-- **Rollback:** redeploy the previous digest set recorded in the
-  `oci-release-baseline-<run>-1` artifact with `oci-production-rollback.yml`.
-  A generation that failed its own release is never a rollback target.
-  Rollback must stay compatible with data written by the newer generation;
-  otherwise fix forward.
+- **Kill switch:** `oci-live-betting-disable.yml` disables new kickoffs
+  without redeploying. Supply the deployed SHA, first-attempt release ID
+  and its recorded infrastructure finalize, which can be an ancestor.
+  Current `master` validates the release evidence even for older sources.
+  If a client patch landed but acceptance failed, use that exact failed run
+  and SHA. Only the disable operation accepts this evidence: the recorded
+  attempt, successful base, unchanged backends, schema, infrastructure and
+  all ten serving digests must agree. The operation never takes over or
+  releases a failed rollout's lock, and does not certify it for reuse.
+- **Recovery:** `oci-release-baseline-<run>-1` records the pre-release
+  digests, not an authorization to deploy them. The older
+  `oci-production-rollback.yml` expects a different baseline format. Restore
+  compatible client source through `dev` and `master` and release it as a
+  new generation. Never target a failed generation or an older reader that
+  cannot handle data written by the newer generation.
 
 ## Infrastructure
 

@@ -572,6 +572,15 @@ describe('App maintenance notice', () => {
     expect(notice()).toBeInTheDocument();
   });
 
+  it.each([true, false])('ignores a delayed poll after a newer maintenance=%s answer', async (maintenance) => {
+    let finish;
+    window.fetch.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await act(async () => { renderApp('/'); });
+    await check(answer({ maintenance }));
+    await act(async () => { finish(answer({ maintenance: !maintenance })); });
+    expect(Boolean(notice())).toBe(maintenance);
+  });
+
   it('does not poll a hidden tab and checks again when it becomes visible', async () => {
     window.fetch.mockResolvedValueOnce(answer({ maintenance: false }));
     await act(async () => { renderApp('/'); });

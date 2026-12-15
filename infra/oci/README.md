@@ -241,10 +241,11 @@ concurrent retirement fixture isolation without masking failed suites.
    policy-bound `repair-build` package phase with that failed run and its exact
    successful `production-build` upstream. A Copilot CLI dispatch uses its
    private exact-run authority record; a direct human dispatch remains
-   personally gated. The resulting new first-attempt
-   build rebuilds every existing tag, adopts it only when the rebuilt ARM64
-   platform digest is identical, preserves the verified existing manifest
-   identity, and publishes the missing tags. Full and repair builds derive
+   personally gated. The new first-attempt build reads the failed run's
+   `oci-image-plan` artifact. It verifies reused tags against the original
+   digests and rebuilds other images, adopting existing tags only when their
+   ARM64 platform digest matches. It preserves the verified existing manifest
+   identity and publishes missing tags. Full and repair builds derive
    `SOURCE_DATE_EPOCH` from the source commit and pin BuildKit timestamp,
    compatibility, media-type, and compression behavior so this equality test
    is a reproducible-build check rather than an assumption.
@@ -299,15 +300,15 @@ concurrent retirement fixture isolation without masking failed suites.
    Once candidate publication and baseline recovery are both complete,
    dispatch `ghcr-package-management` phase `validate`. Bind the candidate to
    its build artifact, a normally deployed generation to both build and
-   deployment artifacts, and a recovered generation to its terminal recovery
+   deployment artifacts (including `oci-release` evidence), and a recovered generation to its terminal recovery
    artifact. Every explicitly obsolete generation is also bound to its exact
    successful build artifact during validation. The immutable validation
    artifact records normalized package/tag state, the derived
    generation-to-version map, and a deletion plan; its summary hash-binds all
    three files before apply or archival.
    Reused images may place tags from several source SHAs on one GHCR version;
-   any version referenced by a protected generation is retained rather than
-   deleting all aliases. A prune retry accepts only the planned version IDs
+   keep entire generations connected to any retained version. This protects
+   a generation's unique client when its backends are shared. A prune retry accepts only the planned version IDs
    already missing, deletes the remaining IDs, then re-reads GHCR and proves
    the terminal state equals the validated state minus the plan. Then run
    current-master infrastructure finalization with that
@@ -409,8 +410,9 @@ concurrent retirement fixture isolation without masking failed suites.
    `oci-release` does not need a disk checkpoint: it binds the latest finalized
    infrastructure (an ancestor source) and runs `prune-held` and `preload`
    inline against that instance, with the same 70% raw-root limit.
-6. Release with `oci-release` on the exact `master` head; it migrates,
-   deploys digests and validates under the write fence. See
+6. Release with `oci-release` on the exact `master` head. Full releases
+   migrate and deploy under the write fence. A proven client-only build
+   rolls just the client under the operation lock with live betting on. See
    [Release Orchestration](../../docs/wiki/Release-Orchestration.md).
 7. `scripts/deploy.sh` creates secrets without logging values, renders exact
    image digests, and deploys Mongo, RabbitMQ, backends, client, and ingress
@@ -466,7 +468,21 @@ concurrent retirement fixture isolation without masking failed suites.
    stop both exact tunnel PIDs, and remove ephemeral keys. Cleanup failure is
    a deployment failure.
 
-The protected `oci-build` environment can define `OCI_REUSE_SOURCE_SHA` and
+With no reuse override, a `client/` change with at most accompanying `docs/`
+changes can reuse the previous successful release's backend digests. A
+`client` build chain records both builds; the client must be new and each
+of the nine backend records must name the same prior source and build.
+Repair verifies those tags against the original digests, not a rebuild with
+different revision labels. Release rechecks the base, unchanged infrastructure,
+permanent activation and the complete serving digest set before an image-only
+client patch. A missing response requires monitor-mode proof of all serving
+pod digests, rollout status and activation owner before unlocking. Without
+that proof the lock stays held. A failed client rollout with authenticated
+evidence can be targeted by the kill switch, never by reuse or rollback.
+Full releases verify lock release before removing the write fence. A held
+fence always takes the full release path.
+
+For explicit whole-set reuse, the protected `oci-build` environment can define `OCI_REUSE_SOURCE_SHA` and
 `OCI_REUSE_BUILD_RUN_ID` for a prior successful first-attempt OCI build.
 `oci-production-build` reuses those verified immutable ARM64 digests only when
 the prior commit is an ancestor and `.dockerignore`, all ten service trees,

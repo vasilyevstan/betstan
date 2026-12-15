@@ -81,6 +81,9 @@ fi
 
 repository="$(application_registry_repository)"
 services=(auth bet backoffice client event gamemaster moderation resulting slip telemetry)
+if [[ "${IMAGE_MODE:-reuse}" == client ]]; then
+  services=(auth bet backoffice event gamemaster moderation resulting slip telemetry)
+fi
 plan_file="$OUTPUT_DIR/reuse-plan.tsv"
 artifact_service=""
 artifact_schema=""
