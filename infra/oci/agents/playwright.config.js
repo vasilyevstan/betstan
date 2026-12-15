@@ -16,7 +16,8 @@ module.exports = {
     screenshot: 'off',
   },
   outputDir,
+  preserveOutput: 'never',
   // No HTML reporter: it records typed values (the validation password) and
   // release evidence is public. Traces, videos and screenshots stay off too.
-  reporter: [['list', { printSteps: true }]],
+  reporter: [['list', { printSteps: true }], [require.resolve('./release-summary-reporter'), { outputDir }]],
 };

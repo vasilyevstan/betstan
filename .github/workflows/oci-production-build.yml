@@ -155,10 +155,10 @@ jobs:
                   raise SystemExit("build-repair run lineage is invalid")
           tags = tags_path.read_bytes()
           lines = tags.decode("utf-8").splitlines()
-          if len(lines) > 9 or len(lines) != len(set(lines)):
+          if len(lines) > 10 or len(lines) != len(set(lines)):
               raise SystemExit("build-repair exact tag set is invalid")
           expected = re.compile(
-              rf"arm64-(auth|bet|backoffice|client|event|gamemaster|moderation|resulting|slip)-{source_sha}"
+              rf"arm64-(auth|bet|backoffice|client|event|gamemaster|moderation|resulting|slip|telemetry)-{source_sha}"
           )
           if any(not expected.fullmatch(line) for line in lines):
               raise SystemExit("build-repair exact tag identity is invalid")
@@ -217,7 +217,8 @@ jobs:
                 .conclusion == "failure" and
                 .run_attempt == 1
               ' <<<"$failed_run" >/dev/null
-            printf 'UPSTREAM_RUN_ID=%s\n' "$UPSTREAM_RUN_ID" >> "$GITHUB_ENV"
+            printf 'UPSTREAM_RUN_ID=%s\nFAILED_BUILD_RUN_ID=%s\n' \
+              "$UPSTREAM_RUN_ID" "$failed_build_run_id" >> "$GITHUB_ENV"
             echo "repair_mode=1" >> "$GITHUB_OUTPUT"
           else
             exit 1
@@ -258,20 +259,40 @@ jobs:
           BUILD_REPAIR_MODE: ${{ steps.trust.outputs.repair_mode }}
         run: |
           set -euo pipefail
+          mkdir -p artifacts
           mode=build
-          if [ "$BUILD_REPAIR_MODE" = "1" ]; then
-            :
-          elif [ -n "$REUSE_SOURCE_SHA" ] || [ -n "$REUSE_BUILD_RUN_ID" ]; then
+          if [ "$BUILD_REPAIR_MODE" = 1 ]; then
+            # Never reselect a published image base from mutable release history.
+            plan_name="oci-image-plan-$SOURCE_SHA-$FAILED_BUILD_RUN_ID-1"
+            count="$(gh api "repos/$REPOSITORY/actions/runs/$FAILED_BUILD_RUN_ID/artifacts?name=$plan_name" --jq .total_count)"
+            if [ "$count" = 1 ]; then
+              gh run download "$FAILED_BUILD_RUN_ID" --name "$plan_name" --dir artifacts/failed-plan
+              plan="$(python3 infra/oci/scripts/client_release_stan.py repair artifacts/failed-plan/image-plan.txt)"
+              read -r mode REUSE_SOURCE_SHA REUSE_BUILD_RUN_ID <<<"$plan"
+            else
+              # A failure before planning (e.g. initial package bootstrap) published no tags.
+              [ "$count" = 0 ] && [ ! -s artifacts/ghcr-build-repair/repair-existing-tags.txt ] || exit 1
+              REUSE_SOURCE_SHA=
+              REUSE_BUILD_RUN_ID=
+            fi
+          elif [ -z "$REUSE_SOURCE_SHA$REUSE_BUILD_RUN_ID" ]; then
+            base="$(python3 infra/oci/scripts/client_release_stan.py build)"
+            if [ -n "$base" ]; then
+              read -r REUSE_SOURCE_SHA REUSE_BUILD_RUN_ID <<<"$base"
+              mode=client
+            fi
+          fi
+          if [ -n "$REUSE_SOURCE_SHA" ] || [ -n "$REUSE_BUILD_RUN_ID" ]; then
             [[ "$REUSE_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
             [[ "$REUSE_BUILD_RUN_ID" =~ ^[1-9][0-9]*$ ]]
             [ "$REUSE_SOURCE_SHA" != "$SOURCE_SHA" ]
             git cat-file -e "${REUSE_SOURCE_SHA}^{commit}"
             git merge-base --is-ancestor "$REUSE_SOURCE_SHA" "$SOURCE_SHA"
-            set +e
-            ./infra/oci/scripts/compare-image-inputs.sh \
-              "$REUSE_SOURCE_SHA" "$SOURCE_SHA"
-            input_diff_status=$?
-            set -e
+            input_diff_status=0
+            if [ "$mode" != "client" ]; then
+              ./infra/oci/scripts/compare-image-inputs.sh \
+                "$REUSE_SOURCE_SHA" "$SOURCE_SHA" || input_diff_status=$?
+            fi
             if [ "$input_diff_status" = "0" ]; then
               trusted_workflow_id="$(
                 gh api "repos/$REPOSITORY/actions/workflows/oci-production-build.yml" \
@@ -375,7 +396,9 @@ jobs:
                 echo "Reusable build has inconsistent normal/repair trigger lineage." >&2
                 exit 1
               fi
-              mode=reuse
+              if [ "$mode" != "client" ]; then
+                mode=reuse
+              fi
             elif [ "$input_diff_status" = "1" ]; then
               echo "Configured reusable image inputs differ from current master." >&2
               echo "Clear OCI_REUSE_SOURCE_SHA and OCI_REUSE_BUILD_RUN_ID, then obtain a fresh full-build approval." >&2
@@ -385,9 +408,21 @@ jobs:
               exit "$input_diff_status"
             fi
           fi
-          printf 'mode=%s\n' "$mode" >> "$GITHUB_OUTPUT"
-          printf 'reuse_source_sha=%s\n' "$REUSE_SOURCE_SHA" >> "$GITHUB_OUTPUT"
-          printf 'reuse_build_run_id=%s\n' "$REUSE_BUILD_RUN_ID" >> "$GITHUB_OUTPUT"
+          {
+            printf 'mode=%s\n' "$mode"
+            printf 'reuse_source_sha=%s\n' "$REUSE_SOURCE_SHA"
+            printf 'reuse_build_run_id=%s\n' "$REUSE_BUILD_RUN_ID"
+            printf 'source_sha=%s\nbuild_run_id=%s\nupstream_run_id=%s\n' "$SOURCE_SHA" "$GITHUB_RUN_ID" "$UPSTREAM_RUN_ID"
+          } > artifacts/image-plan.txt
+          cat artifacts/image-plan.txt >> "$GITHUB_OUTPUT"
+
+      - name: Bind the publication plan before writing exact tags
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: oci-image-plan-${{ env.SOURCE_SHA }}-${{ github.run_id }}-1
+          path: artifacts/image-plan.txt
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Set up QEMU for ARM64 verification
         uses: docker/setup-qemu-action@1f40c72289eff860ee54a304f1438e3cff362e0a # v4.3.0
@@ -396,7 +431,10 @@ jobs:
           platforms: arm64
 
       - name: Verify reusable ARM64 image provenance
-        if: steps.image_source.outputs.mode == 'reuse'
+        if: steps.image_source.outputs.mode != 'build'
+        env:
+          REUSE_SOURCE_SHA: ${{ steps.image_source.outputs.reuse_source_sha }}
+          REUSE_BUILD_RUN_ID: ${{ steps.image_source.outputs.reuse_build_run_id }}
         run: |
           set -euo pipefail
           PROVENANCE_DIR=artifacts/reuse-source \
@@ -420,6 +458,8 @@ jobs:
         env:
           OUTPUT_DIR: artifacts/oci-image-provenance
           IMAGE_MODE: ${{ steps.image_source.outputs.mode }}
+          REUSE_SOURCE_SHA: ${{ steps.image_source.outputs.reuse_source_sha }}
+          REUSE_BUILD_RUN_ID: ${{ steps.image_source.outputs.reuse_build_run_id }}
           APPLICATION_REGISTRY_ALREADY_AUTHENTICATED: "true"
           REPAIR_EXISTING_TAGS: ${{ steps.trust.outputs.repair_mode }}
           BUILD_WORKFLOW_IDENTITY: oci-production-build
@@ -427,7 +467,7 @@ jobs:
           UPSTREAM_RUN_ATTEMPT: "1"
         run: |
           set -euo pipefail
-          if [ "$IMAGE_MODE" = "reuse" ]; then
+          if [ "$IMAGE_MODE" != "build" ]; then
             reuse_complete=false
             for reuse_attempt in 1 2 3; do
               attempt_output="artifacts/oci-image-reuse-attempt-${reuse_attempt}"
@@ -445,7 +485,8 @@ jobs:
               sleep $((reuse_attempt * 10))
             done
             [ "$reuse_complete" = "true" ]
-          else
+          fi
+          if [ "$IMAGE_MODE" != "reuse" ]; then
             SOURCE_SHA="$SOURCE_SHA" PLATFORM=linux/arm64 PUSH_IMAGES=1 \
               ./infra/oci/scripts/build-images.sh
           fi
@@ -453,21 +494,11 @@ jobs:
       - name: Remove GHCR credentials before public verification
         run: docker logout ghcr.io >/dev/null
 
-      - name: Verify public GHCR digests and boot emitted JavaScript
-        run: |
-          set -euo pipefail
-          PROVENANCE_DIR=artifacts/oci-image-provenance \
-          SOURCE_SHA="$SOURCE_SHA" \
-          EXPECTED_BUILD_RUN_ID="$GITHUB_RUN_ID" \
-          EXPECTED_BUILD_RUN_ATTEMPT=1 \
-          EXPECTED_UPSTREAM_RUN_ID="$UPSTREAM_RUN_ID" \
-          OUTPUT_FILE=artifacts/oci-image-provenance/images.tsv \
-          VERIFY_REMOTE=1 BOOT_IMAGES=1 ANONYMOUS_PULL=1 \
-            ./infra/oci/scripts/verify-images.sh
-
       - name: Record exact build chain
         env:
           IMAGE_MODE: ${{ steps.image_source.outputs.mode }}
+          REUSE_SOURCE_SHA: ${{ steps.image_source.outputs.reuse_source_sha }}
+          REUSE_BUILD_RUN_ID: ${{ steps.image_source.outputs.reuse_build_run_id }}
         run: |
           printf '%s\n' \
             "source_sha=$SOURCE_SHA" \
@@ -487,12 +518,24 @@ jobs:
             "registry_public=true" \
             "anonymous_pull=pass" \
             > artifacts/oci-image-provenance/build-chain.txt
-          if [ "$IMAGE_MODE" = "reuse" ]; then
+          if [ "$IMAGE_MODE" != "build" ]; then
             printf '%s\n' \
               "reuse_source_sha=$REUSE_SOURCE_SHA" \
               "reuse_build_run_id=$REUSE_BUILD_RUN_ID" \
               >> artifacts/oci-image-provenance/build-chain.txt
           fi
+
+      - name: Verify public GHCR digests and boot emitted JavaScript
+        run: |
+          set -euo pipefail
+          PROVENANCE_DIR=artifacts/oci-image-provenance \
+          SOURCE_SHA="$SOURCE_SHA" \
+          EXPECTED_BUILD_RUN_ID="$GITHUB_RUN_ID" \
+          EXPECTED_BUILD_RUN_ATTEMPT=1 \
+          EXPECTED_UPSTREAM_RUN_ID="$UPSTREAM_RUN_ID" \
+          OUTPUT_FILE=artifacts/oci-image-provenance/images.tsv \
+          VERIFY_REMOTE=1 BOOT_IMAGES=1 ANONYMOUS_PULL=1 \
+            ./infra/oci/scripts/verify-images.sh
 
       - name: Upload immutable OCI image provenance
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0

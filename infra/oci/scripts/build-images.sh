@@ -42,6 +42,9 @@ fi
 
 oci_prepare_private_dir "$OUTPUT_DIR"
 services=(auth bet backoffice client event gamemaster moderation resulting slip telemetry)
+if [[ "${IMAGE_MODE:-build}" == client ]]; then
+  services=(client)
+fi
 repository="$(application_registry_repository)"
 
 for service in "${services[@]}"; do

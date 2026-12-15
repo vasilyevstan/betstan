@@ -16,12 +16,13 @@ const useMaintenanceNotice = () => {
 
   useEffect(() => {
     if (typeof window.fetch !== 'function') return undefined;
-    let active = true;
+    let sequence = 0;
     const check = () => {
       if (document.visibilityState === 'hidden') return;
+      const request = ++sequence;
       readMaintenance()
         .then((value) => {
-          if (active && value !== null) setMaintenance(value);
+          if (request === sequence && value !== null) setMaintenance(value);
         })
         .catch(() => undefined);
     };
@@ -32,7 +33,7 @@ const useMaintenanceNotice = () => {
     const timer = window.setInterval(check, MAINTENANCE_POLL_MS);
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
-      active = false;
+      sequence += 1;
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };

@@ -424,6 +424,13 @@ write_lock_document \
   7 \
   10
 reset_get_counter
+if run_lock_case holder-new oci-release "$SHA_B" LOCK_LEASE_SECONDS=90 NOW_EPOCH=2000 \
+    "$LOCK_SCRIPT" acquire >"$WORK_DIR/expired-release.out" 2>&1; then
+  fail "release adopted an expired writer without reconciliation"
+fi
+assert_lock_output_contains "$(cat "$WORK_DIR/expired-release.out")" 'requires a reconciled lock'
+assert_lock_values state active holder holder-stale fencing-generation 7
+reset_get_counter
 output="$(
   run_lock_case \
     holder-new \

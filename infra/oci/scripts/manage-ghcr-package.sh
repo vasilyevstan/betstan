@@ -279,27 +279,31 @@ delete_ids_file="$WORK_DIR/delete-version-ids.txt"
 if [[ "$PRUNE_MODE" == "validate" ]]; then
   retained_alias_ids_file="$WORK_DIR/retained-alias-version-ids.txt"
   if [[ -s "$obsolete_file" ]]; then
-    awk -F '\t' '
-      NR == FNR { wanted[$1] = 1; next }
-      {
-        if (wanted[$1]) requested[$3] = 1
-        else blocked[$3] = 1
-      }
-      END {
-        for (id in requested) if (!blocked[id]) print id
-      }
-    ' "$obsolete_file" "$generations_file" | LC_ALL=C sort -nu > "$delete_ids_file"
-    awk -F '\t' '
-      NR == FNR { wanted[$1] = 1; next }
-      {
-        if (wanted[$1]) requested[$3] = 1
-        else blocked[$3] = 1
-      }
-      END {
-        for (id in requested) if (blocked[id]) print id
-      }
-    ' "$obsolete_file" "$generations_file" |
-      LC_ALL=C sort -nu > "$retained_alias_ids_file"
+    python3 - "$obsolete_file" "$generations_file" "$delete_ids_file" "$retained_alias_ids_file" <<'PY'
+import sys
+from pathlib import Path
+
+obsolete, generations, deletions, retained = map(Path, sys.argv[1:])
+requested = set(obsolete.read_text().splitlines())
+versions = {}
+for row in generations.read_text().splitlines():
+    source, service, version, digest = row.split("\t")
+    versions.setdefault(source, set()).add(int(version))
+
+# GHCR deletes a version with all its aliases. Keep whole generations, including
+# unique clients, when even one version is shared with a retained generation.
+wanted = set().union(*(versions[source] for source in requested))
+keep = set().union(*(ids for source, ids in versions.items() if source not in requested))
+while True:
+    shared = {source for source in requested if keep & versions[source]}
+    if not shared:
+        break
+    for source in shared:
+        keep.update(versions[source])
+    requested -= shared
+deletions.write_text("".join(f"{v}\n" for v in sorted(wanted - keep)))
+retained.write_text("".join(f"{v}\n" for v in sorted(wanted & keep)))
+PY
   else
     : > "$delete_ids_file"
     : > "$retained_alias_ids_file"
@@ -481,6 +485,12 @@ plan = {
 }
 if not plan <= set(expected):
     raise SystemExit("deletion plan references an unknown validated version")
+generations = {}
+for version_id, version in expected.items():
+    for tag in version["tags"]:
+        generations.setdefault(tag.rsplit("-", 1)[-1], set()).add(version_id)
+if any(ids & plan and not ids <= plan for ids in generations.values()):
+    raise SystemExit("deletion plan would split an aliased generation")
 if not set(current) <= set(expected):
     raise SystemExit("GHCR package gained versions after validation")
 for version_id, value in current.items():
