@@ -155,6 +155,27 @@ inspect_manifest() (
   fi
 )
 
+chain="$PROVENANCE_DIR/build-chain.txt"
+image_mode=""
+client_reuse=false
+if [[ -f "$chain" && "$PROVENANCE_MODE" == build ]]; then
+  validate_provenance_shape "$chain" || oci_die "invalid image build chain"
+  image_mode="$(provenance_value "$chain" image_mode)" || oci_die "missing image mode"
+  [[ "$image_mode" == build || "$image_mode" == reuse || "$image_mode" == client ]] ||
+    oci_die "unknown image mode"
+fi
+if [[ "$image_mode" == client ]]; then
+  client_reuse=true
+  reuse_sha="$(provenance_value "$chain" reuse_source_sha)"
+  reuse_run="$(provenance_value "$chain" reuse_build_run_id)"
+  [[ "$PROVENANCE_MODE" == build && "${#expected[@]}" == 10 &&
+     "$reuse_sha" =~ ^[0-9a-f]{40}$ && "$reuse_sha" != "$SOURCE_SHA" &&
+     "$reuse_run" =~ ^[1-9][0-9]*$ &&
+     "$(provenance_value "$chain" source_sha)" == "$SOURCE_SHA" &&
+     "$(provenance_value "$chain" build_run_attempt)" == 1 ]] ||
+    oci_die "client reuse requires a distinct base and complete current generation"
+fi
+
 for expected_service in "${expected[@]}"; do
   file="$PROVENANCE_DIR/${expected_service}.env"
   [[ -f "$file" && ! -L "$file" ]] ||
@@ -203,6 +224,20 @@ for expected_service in "${expected[@]}"; do
     oci_die "application image provenance is missing upstream run"
   upstream_run_attempt="$(provenance_value "$file" upstream_run_attempt)" ||
     oci_die "application image provenance is missing upstream attempt"
+  if [[ "$client_reuse" == true ]]; then
+    [[ "$service" == "$expected_service" &&
+       "$build_run_id" == "$(provenance_value "$chain" build_run_id)" &&
+       "$upstream_run_id" == "$(provenance_value "$chain" upstream_run_id)" ]] ||
+      oci_die "client generation has inconsistent build lineage for $expected_service"
+    if [[ "$service" == client ]]; then
+      ! grep -Eq '^reuse_(source_sha|build_run_id)=' "$file" ||
+        oci_die "the client image must be newly built"
+    else
+      [[ "$(provenance_value "$file" reuse_source_sha)" == "$reuse_sha" &&
+         "$(provenance_value "$file" reuse_build_run_id)" == "$reuse_run" ]] ||
+        oci_die "client generation has inconsistent reuse lineage for $service"
+    fi
+  fi
   if [[ "$PROVENANCE_MODE" == "recovery" ]]; then
     recovery_workflow="$(provenance_value "$file" recovery_workflow)" ||
       oci_die "recovery provenance is missing recovery workflow"

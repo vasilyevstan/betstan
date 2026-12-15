@@ -465,8 +465,17 @@ jobs:
             local source_sha="$1" build_run_id="$2" deploy_run_id="$3" role="$4"
             local workflow_id run artifact_name artifact_count artifact_dir provenance
             local deploy_sha changed_paths changed_path
-            workflow_id="$(gh api "repos/$REPO/actions/workflows/oci-production-deploy.yml" --jq '.id')"
             run="$(gh api "repos/$REPO/actions/runs/$deploy_run_id/attempts/1")"
+            artifact_dir="$RUNNER_TEMP/protected-${role}-deploy-${deploy_run_id}"
+            if [ "$(jq -r .path <<<"$run")" = ".github/workflows/oci-release.yml" ]; then
+              git merge-base --is-ancestor "$source_sha" "$SOURCE_SHA"
+              python3 infra/oci/scripts/client_release_stan.py evidence \
+                "$source_sha" "$deploy_run_id" "$artifact_dir"
+              grep -Fxq "build_run_id=$build_run_id" "$artifact_dir/provenance.txt"
+              cmp -s "$artifact_dir/images.tsv" "$RUNNER_TEMP/protected-${role}-build-${build_run_id}/verified-images.tsv"
+              return
+            fi
+            workflow_id="$(gh api "repos/$REPO/actions/workflows/oci-production-deploy.yml" --jq '.id')"
             deploy_sha="$(jq -r .head_sha <<<"$run")"
             [[ "$deploy_sha" =~ ^[0-9a-f]{40}$ ]]
             if [ "$deploy_sha" != "$source_sha" ]; then
@@ -516,7 +525,6 @@ jobs:
                 )] | length"
             )"
             [ "$artifact_count" = "1" ]
-            artifact_dir="$RUNNER_TEMP/protected-${role}-deploy-${deploy_run_id}"
             rm -rf "$artifact_dir"
             mkdir -p "$artifact_dir"
             gh run download "$deploy_run_id" --repo "$REPO" \
@@ -610,11 +618,11 @@ jobs:
             [
               .[].metadata.container.tags[]? |
               select(test(
-                "^arm64-(auth|bet|backoffice|client|event|gamemaster|moderation|resulting|slip)-" +
+                "^arm64-(auth|bet|backoffice|client|event|gamemaster|moderation|resulting|slip|telemetry)-" +
                 $sha + "$"
               ))
             ] |
-            if length > 9 or length != (unique | length) then
+            if length > 10 or length != (unique | length) then
               error("current source has duplicate or excessive exact tags")
             else
               sort[]

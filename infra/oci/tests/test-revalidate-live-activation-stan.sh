@@ -40,6 +40,34 @@ fail() {
   exit 1
 }
 
+ruby -ryaml - "$WORKFLOW" >"$WORK_DIR/unlock.sh" <<'RUBY'
+steps = YAML.load_file(ARGV.fetch(0)).fetch("jobs").fetch("release").fetch("steps")
+ids = steps.map { |step| step["id"] }
+order = %w[bind client_rollout health release_lock unfence rehold].map { |id| ids.index(id) }
+abort "release must bind evidence before patching and verify unlock before unfencing" unless order == order.sort
+unlock = steps.fetch(ids.index("release_lock"))
+unfence = steps.fetch(ids.index("unfence"))
+abort "unfence requires successful unlock" unless unfence.fetch("if").include?("steps.release_lock.outcome == 'success'")
+abort "missing health binding" unless unlock.dig("env", "HEALTH_OUTCOME") == '${{ steps.health.outcome }}'
+puts unlock.fetch("run")
+RUBY
+(
+  cd "$WORK_DIR"
+  mkdir -p artifacts/release infra/oci/scripts
+  echo 23 > artifacts/release/client-patch-started
+  printf '#!/usr/bin/env bash\necho "$1" >> calls\n' > infra/oci/scripts/shared-mongo-operation-lock-stan.sh
+  printf '#!/usr/bin/env bash\necho "status fence=false"\n' > infra/oci/scripts/live-data-maintenance-stan.sh
+  printf 'import sys\nassert sys.argv[1] == "verify-client"\n' > infra/oci/scripts/client_release_stan.py
+  chmod +x infra/oci/scripts/*.sh
+  for result in skipped failure cancelled; do
+    if HEALTH_OUTCOME="$result" bash unlock.sh > unlock.out 2>&1 || [[ -f calls ]]; then
+      fail "$result health allowed unlocking after a client patch"
+    fi
+  done
+  HEALTH_OUTCOME=success bash unlock.sh
+  [[ "$(cat calls)" == $'verify\nrelease\nverify-released' ]] || fail "client lock release not verified"
+)
+
 cat >"$WORK_DIR/bin/git" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail

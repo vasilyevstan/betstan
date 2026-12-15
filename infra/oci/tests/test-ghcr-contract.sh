@@ -22,6 +22,7 @@ python3 "$OCI_DIR/tests/test_oci_archive_publisher.py" >/dev/null
 python3 "$OCI_DIR/tests/test_legacy_oci_provenance.py" >/dev/null
 python3 "$OCI_DIR/tests/test_transition_recovery.py" >/dev/null
 python3 "$OCI_DIR/tests/test_public_registry_credentials.py" >/dev/null
+python3 "$OCI_DIR/tests/test_client_release.py" >/dev/null
 
 rm -rf -- "${WORK_DIR:?}" "$ROOT_DIR/${OUTPUT_ROOT:?}"
 mkdir -p "$WORK_DIR/bin" "$WORK_DIR/provenance"
@@ -423,6 +424,22 @@ jq -e '
   fail "protected reused-image aliases were not retained safely"
 
 jq --arg obsolete "$OBSOLETE_SHA" '
+  ("arm64-client-" + $obsolete) as $client |
+  map(.metadata.container.tags -= [$client]) +
+  [{id: 77, name: ("sha256:" + ("7" * 64)), metadata: {container: {tags: [$client]}}}]
+' "$WORK_DIR/aliased-versions.json" > "$WORK_DIR/client-aliased.json"
+PATH="$WORK_DIR/bin:$PATH" \
+GHCR_PACKAGE_METADATA_FILE="$WORK_DIR/metadata.json" GHCR_VERSIONS_FILE="$WORK_DIR/client-aliased.json" \
+CURRENT_SOURCE_SHA="$CURRENT_SHA" DEPLOYED_SOURCE_SHA="$DEPLOYED_SHA" \
+LAST_KNOWN_GOOD_SOURCE_SHA="$LKG_SHA" \
+OBSOLETE_GENERATIONS="[{\"sha\":\"$OBSOLETE_SHA\",\"build_run_id\":\"904\"}]" \
+PRUNE_MODE=validate OUTPUT_DIR="$OUTPUT_ROOT/package-client-alias" \
+  "$OCI_DIR/scripts/manage-ghcr-package.sh" >/dev/null
+jq -e '.planned_deletions == 0 and .retained_alias_versions == 10' \
+  "$ROOT_DIR/$OUTPUT_ROOT/package-client-alias/validation-summary.json" >/dev/null ||
+  fail "prune would orphan backend aliases by deleting only the obsolete client"
+
+jq --arg obsolete "$OBSOLETE_SHA" '
   def services:
     ["auth","bet","backoffice","client","event","gamemaster","moderation","resulting","slip"];
   . + [range(0; 9) | {
@@ -558,7 +575,7 @@ if [[ "$1" == "buildx" && "$2" == "build" ]]; then
     auth) index=1 ;;
     bet) index=2 ;;
     backoffice) index=3 ;;
-    client) index=4 ;;
+    client) index="${MOCK_CLIENT_INDEX:-4}" ;;
     event) index=5 ;;
     gamemaster) index=6 ;;
     moderation) index=7 ;;
@@ -667,6 +684,47 @@ env "${build_env[@]}" SOURCE_SHA="$CURRENT_SHA" PUSH_IMAGES=1 \
 grep -Fq 'digest=sha256:0000000000000000000000000000000000000000000000000000000000000099' \
   "$WORK_DIR/repaired-build/auth.env" ||
   fail "partial GHCR repair did not preserve the verified existing manifest identity"
+
+client_build="$WORK_DIR/client-build"
+client_env=(
+  "${build_env[@]}" "SOURCE_SHA=$DEPLOYED_SHA" "OUTPUT_DIR=$client_build"
+  IMAGE_MODE=client PUSH_IMAGES=1 GITHUB_RUN_ID=502 UPSTREAM_RUN_ID=402
+  "REUSE_SOURCE_SHA=$CURRENT_SHA" REUSE_BUILD_RUN_ID=501
+  "REUSE_PROVENANCE_DIR=$WORK_DIR/repaired-build" MOCK_CLIENT_INDEX=42
+)
+env "${client_env[@]}" "$OCI_DIR/scripts/reuse-images.sh" >/dev/null
+[[ ! -e "$client_build/client.env" ]] || fail "client build reused the prior client"
+env "${client_env[@]}" REPAIR_EXISTING_TAGS=0 "$OCI_DIR/scripts/build-images.sh" >/dev/null
+cat > "$client_build/build-chain.txt" <<CHAIN
+image_mode=client
+source_sha=$DEPLOYED_SHA
+build_run_id=502
+build_run_attempt=1
+upstream_run_id=402
+reuse_source_sha=$CURRENT_SHA
+reuse_build_run_id=501
+CHAIN
+verify_client_build() {
+  env "${client_env[@]}" PROVENANCE_DIR="$client_build" EXPECTED_BUILD_RUN_ID=502 \
+    EXPECTED_UPSTREAM_RUN_ID=402 OUTPUT_FILE="$client_build/images.tsv" VERIFY_REMOTE=0 \
+    "$OCI_DIR/scripts/verify-images.sh" >/dev/null
+}
+verify_client_build
+[[ "$(wc -l < "$client_build/images.tsv" | tr -d ' ')" == 10 ]] ||
+  fail "client-only publication did not retain all ten image identities"
+grep -Fxq "digest=sha256:$(printf '%064d' 42)" "$client_build/client.env" ||
+  fail "the new client was not built"
+for service in "${SERVICES[@]}"; do
+  [[ "$service" != client ]] || continue
+  cmp <(grep -E '^(platform_)?digest=' "$WORK_DIR/repaired-build/$service.env") \
+      <(grep -E '^(platform_)?digest=' "$client_build/$service.env") ||
+    fail "$service changed during a client build"
+done
+sed 's/^reuse_build_run_id=501$/reuse_build_run_id=500/' "$client_build/telemetry.env" > "$client_build/drift"
+mv "$client_build/drift" "$client_build/telemetry.env"
+if verify_client_build 2>/dev/null; then
+  fail "client build accepted telemetry from another generation"
+fi
 
 printf 'ghcr.io/vasilyevstan/betstan-images:arm64-auth-%s\tsha256:%064d\tsha256:%064d\n' \
   "$CURRENT_SHA" 99 98 >"$WORK_DIR/docker-state/tags.tsv"

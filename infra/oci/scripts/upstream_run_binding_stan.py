@@ -13525,8 +13525,10 @@ def validate_current_build_artifact(
         "registry_public",
         "anonymous_pull",
     }
-    if chain.get("image_mode") == "reuse":
+    if chain.get("image_mode") in {"reuse", "client"}:
         chain_keys |= {"reuse_source_sha", "reuse_build_run_id"}
+    if chain.get("image_mode") == "client":
+        evidence = artifact_sibling_files(files, names | {"telemetry.env"}, label)
     if (
         set(chain) != chain_keys
         or chain["source_sha"] != source_sha
@@ -13535,7 +13537,7 @@ def validate_current_build_artifact(
         or chain["upstream_run_attempt"] != "1"
         or chain["build_run_id"] != run_id
         or chain["build_run_attempt"] != "1"
-        or chain["image_mode"] not in {"build", "reuse"}
+        or chain["image_mode"] not in {"build", "reuse", "client"}
         or chain["platform"] != "linux/arm64"
         or chain["registry_provider"] != "ghcr"
         or chain["registry_host"] != "ghcr.io"

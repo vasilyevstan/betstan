@@ -949,18 +949,14 @@ live_betting_apply_metric() {
   esac
 }
 
-live_betting_check_workloads() {
-  local workloads_json="$1"
-  local pods_json="$2"
-  local result_stdout="$LIVE_BETTING_WORK_DIR/workloads.result"
-  local result_stderr="$LIVE_BETTING_WORK_DIR/workloads.result.stderr"
-  if ! python3 - "$workloads_json" "$pods_json" "$LIVE_BETTING_IMAGE_PROVENANCE_FILE" "$LIVE_BETTING_EXPECTED_FLAG" >"$result_stdout" 2>"$result_stderr" <<'PY'
+live_betting_verify_workload_inventory() {
+  python3 - "$@" <<'PY'
 import json
 import re
 import sys
 from pathlib import Path
 
-workloads_path, pods_path, images_path, expected_flag = sys.argv[1:]
+workloads_path, pods_path, images_path, *flags = sys.argv[1:]
 digest_re = re.compile(r"^sha256:[0-9a-f]{64}$")
 scheme_digest_re = re.compile(
     r"^[a-z][a-z0-9+.-]*://(sha256:[0-9a-f]{64})$"
@@ -1078,6 +1074,10 @@ for service, image_ref, manifest_digest, platform_digest in image_rows:
             "does not match an authenticated image digest"
         )
 
+# The emergency stop needs the very same image proof, not a healthy live flag.
+if not flags:
+    sys.exit(0)
+expected_flag, = flags
 gamemaster = workloads_by_name.get("gaming-gamemaster-depl")
 if not isinstance(gamemaster, dict):
     raise SystemExit("missing gaming-gamemaster-depl")
@@ -1118,7 +1118,16 @@ print(f"app_deployments_verified={len(image_rows)}/{len(image_rows)}")
 print("aux_workloads_ready=2/2")
 print(f"actual_live_kickoffs_enabled={normalized_flag}")
 PY
-  then
+}
+
+live_betting_check_workloads() {
+  local workloads_json="$1"
+  local pods_json="$2"
+  local result_stdout="$LIVE_BETTING_WORK_DIR/workloads.result"
+  local result_stderr="$LIVE_BETTING_WORK_DIR/workloads.result.stderr"
+  if ! live_betting_verify_workload_inventory "$workloads_json" "$pods_json" \
+    "$LIVE_BETTING_IMAGE_PROVENANCE_FILE" "$LIVE_BETTING_EXPECTED_FLAG" \
+    >"$result_stdout" 2>"$result_stderr"; then
     live_betting_write_sanitized_file "$result_stderr" "$LIVE_BETTING_OUTPUT_DIR/workloads-check.stderr"
     live_betting_record_failure workload_images "$(cat "$result_stderr")"
     return 1

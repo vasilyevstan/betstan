@@ -5,6 +5,7 @@ Working guide, not policy: [CONTRIBUTING.md](CONTRIBUTING.md) owns rules, [agent
 ## Delivery and CI
 
 - Report source, deploy, activation and health separately; a merged fix or green build is not restored production.
+- Force a browser failure before publishing diagnostics: even with tracing off, Playwright can write a raw error context.
 - Wait with bounded polling, never `gh pr checks --watch`: the `trusted-quality-transition/*` ledger stays pending by design.
 - Re-read eventually consistent inventories (`total_count` vs rows) a bounded number of times before failing closed; never burn a one-use run on a transient read.
 - Route PR suites via `suite-gate`; keep `cancel-in-progress: false` and policy `queue: max`.
