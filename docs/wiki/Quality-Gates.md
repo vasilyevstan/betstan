@@ -33,8 +33,11 @@ live branch protection for the authoritative names.
 | Service coverage | Affected packages pass typecheck and tests with at least 80% line and branch coverage |
 | Client build | The React application builds; the mocked Playwright suite passes |
 
-  It selects coverage, Auth smoke and runtime checks by changed path. Title and
-  body edits do not start source validation.
+  Changed paths select coverage, Auth smoke and runtime checks. Full coverage
+  starts with Client, Resulting and Moderation in the existing three slots.
+  Client runs the full mocked browser suite with two workers. Runtime checks
+  report policy and provenance separately from inventory and Mongo recovery.
+  Title and body edits do not start source validation.
 - **`oci-validate`** is a read-only, PR-only aggregate. Its scope job first
   checks agent and documentation size budgets on every PR, docs-only and
   promotions included, so a budget failure appears within a minute. It then
@@ -73,6 +76,12 @@ workflow needs a separately promoted one-use exact-blob authorization in the
 publisher, removed after use. If the publisher shows a zero-job
 `startup_failure`, check the repository Actions event policy for
 `branch-policy.yml`; do not edit branch protection or write statuses by hand.
+
+For transient repository or job-list read errors, the publisher makes at
+most three attempts. If a job reports `in_progress` with a `success`
+conclusion, it rereads the same run attempt from page one rather than
+combining pages. A conflicting identity, failed aggregate or unresolved
+snapshot cannot pass. These retries never repeat a write or restart a build.
 
 ## Proportionate verification
 

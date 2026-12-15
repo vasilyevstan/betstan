@@ -671,6 +671,21 @@ if [[ "$url" == "$secondary_url"*"/api/auth/currentuser?live-betting-redirect=1"
   headers=$(printf 'HTTP/1.1 308 Permanent Redirect\r\nLocation: %s/api/auth/currentuser?live-betting-redirect=1\r\n\r\n' "$base_url")
 elif [[ "$url" == *"/api/event/stream" ]]; then
   kind="sse"
+  if [[ "${STUB_SSE_RENDEZVOUS:-0}" == 1 ]]; then
+    if [[ "$url" == "$base_url/api/event/stream" ]]; then
+      endpoint=public peer=diagnostic
+    elif [[ "$url" == "$diagnostic_url/api/event/stream" ]]; then
+      endpoint=diagnostic peer=public
+    else
+      exit 2
+    fi
+    : > "$STUB_QUERY_CAPTURE_DIR/$endpoint.started"
+    for _ in {1..100}; do
+      [[ -e "$STUB_QUERY_CAPTURE_DIR/$peer.started" ]] && break
+      sleep 0.02
+    done
+    [[ -e "$STUB_QUERY_CAPTURE_DIR/$peer.started" ]] || exit 7
+  fi
   body=': heartbeat
 
 '
@@ -727,6 +742,9 @@ fi
 [[ -n "$output_file" ]] && printf '%s' "$body" >"$output_file"
 [[ -n "$headers_file" ]] && printf '%s' "$headers" >"$headers_file"
 printf '%s' "$status"
+if [[ "$kind" == sse && "$url" == "$diagnostic_url/api/event/stream" ]]; then
+  exit "${STUB_DIAGNOSTIC_SSE_RC:-0}"
+fi
 EOF_CURL
 chmod +x "$TEST_BIN_DIR/curl"
 

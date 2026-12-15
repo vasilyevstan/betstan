@@ -69,7 +69,7 @@ const MAX_WORKFLOW_AUTHORIZATION_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const RECEIPT_READ_ATTEMPTS = 5;
 const RECEIPT_READ_DEADLINE_MS = 30_000;
 const RECEIPT_REQUEST_TIMEOUT_MS = 5_000;
-const RECEIPT_READ_DELAY_MS = 2_000;
+const GITHUB_READ_DELAY_MS = 2_000;
 const WORKFLOW_RUN_NONTERMINAL_STATUSES = new Set([
   "in_progress",
   "pending",
@@ -141,36 +141,7 @@ const COVERAGE_AUTHORIZATION_FIELDS = [
 
 // Exact workflow authorizations are added only in a separately promoted,
 // short-lived policy change and removed immediately after their intended PR.
-const TRUSTED_WORKFLOW_BLOB_AUTHORIZATIONS = Object.freeze([
-  {
-    id: "delivery-scheduling-source-20261215-v1",
-    repository: "vasilyevstan/betstan",
-    headRepository: "vasilyevstan/betstan",
-    workflowPath: ".github/workflows/production-build.yml",
-    trustedBlob: "f293998b1990d1896442595924963d1aa47d6fe8",
-    authorizedBlob: "44e57da361650a3c4200bdc87ec35137610801df",
-    pullNumber: null,
-    headRef: "perf/delivery-reliability",
-    baseRef: "dev",
-    issuedAt: "2026-12-15T18:54:00.000Z",
-    expiresAt: "2026-12-17T18:54:00.000Z",
-    receiptSha: "bf6075d29580aed9f9bb5f0a999e58f4e3f19456",
-  },
-  {
-    id: "delivery-scheduling-promotion-20261215-v1",
-    repository: "vasilyevstan/betstan",
-    headRepository: "vasilyevstan/betstan",
-    workflowPath: ".github/workflows/production-build.yml",
-    trustedBlob: "f293998b1990d1896442595924963d1aa47d6fe8",
-    authorizedBlob: "44e57da361650a3c4200bdc87ec35137610801df",
-    pullNumber: null,
-    headRef: "dev",
-    baseRef: "master",
-    issuedAt: "2026-12-15T18:54:00.000Z",
-    expiresAt: "2026-12-17T18:54:00.000Z",
-    receiptSha: "bf6075d29580aed9f9bb5f0a999e58f4e3f19456",
-  },
-]);
+const TRUSTED_WORKFLOW_BLOB_AUTHORIZATIONS = Object.freeze([]);
 const TRUSTED_COVERAGE_ASSET_AUTHORIZATIONS_JSON = String.raw`[]`;
 const TRUSTED_COVERAGE_ASSET_AUTHORIZATIONS = Object.freeze(
   JSON.parse(TRUSTED_COVERAGE_ASSET_AUTHORIZATIONS_JSON),
@@ -1322,7 +1293,7 @@ async function measureReceiptIO(budget, operation) {
   }
 }
 
-function receiptReadRetryDelay(error) {
+function githubReadRetryDelay(error) {
   const retryable = error.status === undefined
     ? ["AbortError", "TimeoutError"].includes(error.name) ||
       ["ECONNRESET", "ETIMEDOUT"].includes(error.code)
@@ -1332,15 +1303,38 @@ function receiptReadRetryDelay(error) {
   }
   const retryAfter = error.response?.headers?.["retry-after"];
   if (retryAfter === undefined) {
-    return RECEIPT_READ_DELAY_MS;
+    return GITHUB_READ_DELAY_MS;
   }
   const milliseconds = /^\d+$/.test(String(retryAfter))
     ? Number(retryAfter) * 1000
     : Date.parse(retryAfter) - Date.now();
   if (!Number.isFinite(milliseconds)) {
-    throw new Error("authorization receipt retry delay is malformed");
+    throw new Error("GitHub read retry delay is malformed");
   }
-  return Math.max(RECEIPT_READ_DELAY_MS, milliseconds);
+  return Math.max(GITHUB_READ_DELAY_MS, milliseconds);
+}
+
+class JobStateLag extends Error {}
+
+// Only wrap read-only evidence, never a status write or an authorization claim.
+async function readQualityEvidence(read) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await read();
+    } catch (error) {
+      if (attempt >= 3) throw error;
+      const delay = error instanceof JobStateLag
+        ? GITHUB_READ_DELAY_MS
+        : githubReadRetryDelay(error);
+      if (delay > 5_000) throw error;
+      await sleep(delay);
+    }
+  }
+}
+
+async function getDefaultBranch(github, owner, repo) {
+  const response = await readQualityEvidence(() => github.rest.repos.get({ owner, repo }));
+  return response.data.default_branch;
 }
 
 function assertOwnedReceiptLedger(statuses, receipt, allowSubset = false) {
@@ -1361,7 +1355,7 @@ async function verifyReceiptLedger(github, owner, repo, receipt) {
   receipt.ledger = null;
   const attempts = receipt.acknowledged.length ? RECEIPT_READ_ATTEMPTS : 1;
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    let delay = RECEIPT_READ_DELAY_MS;
+    let delay = GITHUB_READ_DELAY_MS;
     let failure = "ledger is incomplete";
     try {
       const statuses = await listCommitStatuses(
@@ -1385,7 +1379,7 @@ async function verifyReceiptLedger(github, owner, repo, receipt) {
       if (receipt.acknowledged.length === 0) {
         throw error;
       }
-      delay = receiptReadRetryDelay(error);
+      delay = githubReadRetryDelay(error);
       failure = `GET failed (${error.status ?? error.code ?? error.name})`;
     }
     if (attempt === attempts) {
@@ -2979,8 +2973,7 @@ async function resolveQualityWorkflowTrust({
   serverUrl,
 }) {
   const repository = `${owner}/${repo}`;
-  const repositoryResponse = await github.rest.repos.get({ owner, repo });
-  const defaultBranch = repositoryResponse.data.default_branch;
+  const defaultBranch = await getDefaultBranch(github, owner, repo);
   const workflowResponse = await github.rest.actions.getWorkflow({
     owner,
     repo,
@@ -3167,8 +3160,7 @@ async function resolveCoverageAssetTrust({
   receiptBudget,
 }) {
   const repository = `${owner}/${repo}`;
-  const repositoryResponse = await github.rest.repos.get({ owner, repo });
-  const defaultBranch = repositoryResponse.data.default_branch;
+  const defaultBranch = await getDefaultBranch(github, owner, repo);
   if (defaultBranch !== "master") {
     return {
       failure: {
@@ -3979,22 +3971,28 @@ function assertWorkflowJobInventoryEntry(job, run) {
     typeof job.name !== "string" ||
     job.name.length < 1 ||
     job.name.length > 256 ||
-    /[\u0000-\u001f\u007f]/.test(job.name) ||
-    !validState
+    /[\u0000-\u001f\u007f]/.test(job.name)
   ) {
+    throw new Error("quality workflow job inventory entry is malformed");
+  }
+  if (job.status === "in_progress" && job.conclusion === "success") {
+    throw new JobStateLag("quality workflow job still in progress despite success conclusion");
+  }
+  if (!validState) {
     throw new Error("quality workflow job inventory entry is malformed");
   }
 }
 
-async function requireSuccessfulAggregateQualityJob({
-  github,
-  owner,
-  repo,
-  run,
-}) {
-  const jobs = [];
+function requireSuccessfulAggregateQualityJob(options) {
+  // Only identity constraints survive a reread, never a previous page's results.
+  const expected = { total: null, aggregateId: null, names: new Map() };
+  return readQualityEvidence(() => readAggregateQualityJob(options, expected));
+}
+
+async function readAggregateQualityJob({ github, owner, repo, run }, expected) {
   const seenIds = new Set();
-  let expectedTotal = null;
+  let aggregate;
+  let stateLag;
   for (let page = 1; Number.isSafeInteger(page); page += 1) {
     const response =
       await github.rest.actions.listJobsForWorkflowRunAttempt({
@@ -4015,12 +4013,12 @@ async function requireSuccessfulAggregateQualityJob({
     ) {
       throw new Error("quality workflow job inventory is malformed");
     }
-    if (expectedTotal === null) {
-      expectedTotal = total;
-    } else if (total !== expectedTotal) {
+    if (expected.total === null) {
+      expected.total = total;
+    } else if (total !== expected.total) {
       throw new Error("quality workflow job inventory changed while paging");
     }
-    const remaining = expectedTotal - jobs.length;
+    const remaining = total - seenIds.size;
     if (
       remaining < 0 ||
       pageJobs.length !== Math.min(100, remaining)
@@ -4028,33 +4026,53 @@ async function requireSuccessfulAggregateQualityJob({
       throw new Error("quality workflow job inventory is incomplete");
     }
     for (const job of pageJobs) {
-      assertWorkflowJobInventoryEntry(job, run);
+      try {
+        assertWorkflowJobInventoryEntry(job, run);
+      } catch (error) {
+        // Finish checking provenance and uniqueness before deciding to reread.
+        if (!(error instanceof JobStateLag)) throw error;
+        stateLag = error;
+      }
       if (seenIds.has(job.id)) {
         throw new Error(
           "quality workflow job inventory contains duplicate IDs",
         );
       }
       seenIds.add(job.id);
-      jobs.push(job);
+      const previousName = expected.names.get(job.id);
+      if (previousName !== undefined && previousName !== job.name) {
+        throw new Error("quality workflow job changed name during reread");
+      }
+      expected.names.set(job.id, job.name);
+      if (expected.names.size > total) {
+        throw new Error("quality workflow job inventory changed during reread");
+      }
+      if (job.name !== QUALITY_JOB) continue;
+      // Reject definitive evidence before a later GET can fail transiently.
+      if (aggregate || job.conclusion !== "success") {
+        throw new Error("trusted aggregate quality job is duplicate or unsuccessful");
+      }
+      if (expected.aggregateId !== null && job.id !== expected.aggregateId) {
+        throw new Error("trusted aggregate quality job changed during reread");
+      }
+      expected.aggregateId = job.id;
+      aggregate = job;
+    }
+    if (seenIds.size === total && !aggregate) {
+      throw new Error("trusted aggregate quality job is missing");
     }
     if (remaining === 0) {
       break;
     }
   }
-  if (jobs.length !== expectedTotal) {
+  if (seenIds.size !== expected.total) {
     throw new Error("quality workflow job inventory is incomplete");
   }
-  const aggregate = jobs.filter((job) => job.name === QUALITY_JOB);
-  if (
-    aggregate.length !== 1 ||
-    aggregate[0].status !== "completed" ||
-    aggregate[0].conclusion !== "success"
-  ) {
-    throw new Error(
-      "trusted aggregate quality job is missing or unsuccessful",
-    );
+  if (stateLag) throw stateLag;
+  if (aggregate.status !== "completed") {
+    throw new Error("trusted aggregate quality job is not completed");
   }
-  return aggregate[0];
+  return aggregate;
 }
 
 function qualityWorkflowRunEvidence(run) {

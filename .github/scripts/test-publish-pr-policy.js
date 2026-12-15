@@ -653,6 +653,7 @@ async function execute({
   workflowJobsByRunId = {},
   workflowJobPagesByRunId = {},
   workflowJobListCalls,
+  getRepository,
   eventLabelName,
   contextRunId = 101,
   issueEvents = [issueEvent()],
@@ -767,7 +768,7 @@ async function execute({
             },
           },
         } }),
-        get: async () => ({ data: { default_branch: "master" } }),
+        get: getRepository ?? (async () => ({ data: { default_branch: "master" } })),
         getCommit: async ({ ref }) => ({
           data: commitsByRef[ref] ?? { sha: branchShas[ref] },
         }),
@@ -1960,7 +1961,28 @@ async function main() {
     );
   }
 
+  let repositoryReads = 0;
+  const recovered = await execute({
+    getRepository: async () => {
+      if (++repositoryReads === 2) {
+        throw Object.assign(new Error("service unavailable"), { status: 503 });
+      }
+      return { data: { default_branch: "master" } };
+    },
+  });
+  assertQualitySuccess(recovered);
+  assert.equal(repositoryReads, 3);
+  let deniedReads = 0;
+  await assert.rejects(execute({
+    getRepository: async () => {
+      deniedReads += 1;
+      throw Object.assign(new Error("forbidden"), { status: 403 });
+    },
+  }), /forbidden/);
+  assert.equal(deniedReads, 1);
+
   const allowed = await execute();
+  assert.deepEqual(recovered.statuses, allowed.statuses);
   assert.deepEqual(
     allowed.statuses.map(({ context, state, sha }) => ({
       context,
@@ -5646,56 +5668,7 @@ async function main() {
       receiptSha: "d007b67d1206034b61ccb6cc7063d9ac3f00bacb",
     },
   ];
-  const configuredWorkflowAuthorizationTime = "2026-12-15T18:54:01.000Z";
-  const scheduling = {
-    repository: "vasilyevstan/betstan",
-    headRepository: "vasilyevstan/betstan",
-    workflowPath: ".github/workflows/production-build.yml",
-    trustedBlob: "f293998b1990d1896442595924963d1aa47d6fe8",
-    authorizedBlob: "44e57da361650a3c4200bdc87ec35137610801df",
-    pullNumber: null,
-    issuedAt: "2026-12-15T18:54:00.000Z",
-    expiresAt: "2026-12-17T18:54:00.000Z",
-    receiptSha: "bf6075d29580aed9f9bb5f0a999e58f4e3f19456",
-  };
-  const configured = publishPrPolicy.trustedWorkflowBlobAuthorizations;
-  assert.deepEqual(configured, [
-    {
-      ...scheduling,
-      id: "delivery-scheduling-source-20261215-v1",
-      headRef: "perf/delivery-reliability",
-      baseRef: "dev",
-    },
-    {
-      ...scheduling,
-      id: "delivery-scheduling-promotion-20261215-v1",
-      headRef: "dev",
-      baseRef: "master",
-    },
-  ]);
-  for (const authorization of configured) {
-    const lookup = {
-      authorizations: configured,
-      repository: scheduling.repository,
-      workflowPath: scheduling.workflowPath,
-      trustedBlob: scheduling.trustedBlob,
-      authorizedBlob: scheduling.authorizedBlob,
-      pull: {
-        number: 999, state: "open", headRepository: scheduling.headRepository,
-        headRef: authorization.headRef, baseRef: authorization.baseRef,
-      },
-      now: configuredWorkflowAuthorizationTime,
-    };
-    assert.deepEqual(publishPrPolicy.findWorkflowAuthorization(lookup), authorization);
-    for (const mismatch of [
-      { authorizedBlob: "0".repeat(40) },
-      { pull: { ...lookup.pull, state: "closed" } },
-      { pull: { ...lookup.pull, headRef: "perf/other" } },
-    ]) assert.equal(publishPrPolicy.findWorkflowAuthorization({ ...lookup, ...mismatch }), null);
-    assert.throws(() => publishPrPolicy.findWorkflowAuthorization({
-      ...lookup, now: authorization.expiresAt,
-    }), /stale or expired/);
-  }
+  assert.deepEqual(publishPrPolicy.trustedWorkflowBlobAuthorizations, []);
   for (const authorization of retiredNativeDispatchWorkflowAuthorizations) {
     const lookup = {
       authorizations: retiredNativeDispatchWorkflowAuthorizations,
@@ -5707,7 +5680,6 @@ async function main() {
     };
     assert.equal(publishPrPolicy.findWorkflowAuthorization({
       ...lookup, authorizations: publishPrPolicy.trustedWorkflowBlobAuthorizations,
-      now: configuredWorkflowAuthorizationTime,
     }), null, "adoption must retain no live production-caller authorization");
     assert.deepEqual(publishPrPolicy.findWorkflowAuthorization(lookup), authorization);
     for (const mismatch of [
@@ -5737,7 +5709,7 @@ async function main() {
           headRef: authorization.headRef,
           baseRef: authorization.baseRef,
         },
-        now: configuredWorkflowAuthorizationTime,
+        now: "2026-11-05T11:33:00.000Z",
       }),
       null,
     );
@@ -5755,7 +5727,7 @@ async function main() {
           headRef: authorization.headRef,
           baseRef: authorization.baseRef,
         },
-        now: configuredWorkflowAuthorizationTime,
+        now: "2026-11-05T11:33:00.000Z",
       }),
       null,
     );
@@ -5774,7 +5746,7 @@ async function main() {
         headRef: "ci/lean-production-build-blob",
         baseRef: "dev",
       },
-      now: configuredWorkflowAuthorizationTime,
+      now: "2026-11-05T11:33:00.000Z",
     }),
     null,
   );
@@ -5856,7 +5828,7 @@ async function main() {
           headRef: retired.headRef,
           baseRef: retired.baseRef,
         },
-        now: configuredWorkflowAuthorizationTime,
+        now: "2026-11-05T11:33:00.000Z",
       }),
       null,
     );
@@ -6340,6 +6312,86 @@ async function main() {
       ({ page, perPage }) => page === 2 && perPage === 100,
     ),
   );
+
+  const laggingJob = workflowJob({ id: 101, status: "in_progress" });
+  const rereads = [];
+  const settled = await execute({
+    eventName: "workflow_run",
+    workflowJobListCalls: rereads,
+    workflowJobsByRunId: {
+      get 102() {
+        return rereads.length <= 3 ? [...paginatedJobs.slice(0, 100), laggingJob] : paginatedJobs;
+      },
+    },
+  });
+  assertQualitySuccess(settled);
+  assert.deepEqual(rereads.map(({ page }) => page), [1, 2, 3, 1, 2, 3]);
+  assert(rereads.every(({ runId, attemptNumber }) => runId === 102 && attemptNumber === 1));
+  const stuck = [];
+  assertQualityFailure(await execute({
+    eventName: "workflow_run",
+    workflowJobListCalls: stuck,
+    workflowJobsByRunId: { 102: [laggingJob] },
+  }));
+  assert.equal(stuck.filter(({ page }) => page === 1).length, 3);
+  const laggingChild = { ...laggingJob, name: "child" };
+  for (const invalid of [
+    [{ ...laggingJob, run_attempt: 2 }],
+    [workflowJob({ conclusion: "failure" })],
+    [workflowJob({ conclusion: "skipped" })],
+    [workflowJob(), workflowJob({ id: 2 })],
+    [laggingChild],
+    [laggingChild, workflowJob({ head_sha: BASE_SHA })],
+    [laggingChild, workflowJob({ conclusion: "failure" })],
+    [laggingChild, workflowJob({ id: laggingChild.id })],
+  ]) {
+    const pages = [];
+    const receipts = [];
+    assertQualityFailure(await execute({
+      eventName: "workflow_run",
+      headBlob: CHANGED_BLOB,
+      workflowAuthorizations: [workflowAuthorization()],
+      authorizationStatuses: receipts,
+      workflowJobListCalls: pages,
+      workflowJobsByRunId: {
+        get 102() {
+          if (pages.length === 2) {
+            throw Object.assign(new Error("trailing page unavailable"), { status: 503 });
+          }
+          return pages.length === 1 ? invalid : [workflowJob()];
+        },
+      },
+    }));
+    assert.equal(receipts.length, 0);
+    assert.equal(pages.length, 1);
+  }
+  for (const replacement of [
+    workflowJob({ id: 999 }),
+    workflowJob({ id: laggingJob.id, name: "other", conclusion: "failure" }),
+  ]) {
+    const receipts = [];
+    const pages = [];
+    const children = paginatedJobs.slice(0, 100);
+    assertQualityFailure(await execute({
+      eventName: "workflow_run",
+      headBlob: CHANGED_BLOB,
+      workflowAuthorizations: [workflowAuthorization()],
+      authorizationStatuses: receipts,
+      workflowJobListCalls: pages,
+      workflowJobsByRunId: {
+        get 102() {
+          if (pages.length <= 3) return [laggingJob, ...children];
+          if (pages.length === 4) return [replacement, ...children];
+          if (pages.length === 5) {
+            throw Object.assign(new Error("next page unavailable"), { status: 503 });
+          }
+          return paginatedJobs;
+        },
+      },
+    }));
+    assert.equal(receipts.length, 0);
+    assert.deepEqual(pages.map(({ page }) => page), [1, 2, 3, 1]);
+  }
 
   const jobInventoryFailures = [
     {
