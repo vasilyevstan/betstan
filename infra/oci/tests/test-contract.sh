@@ -231,6 +231,7 @@ PYTHONPYCACHEPREFIX="$WORK_DIR/pycache" \
 node --check "$OCI_DIR/agents/playwright.config.js"
 node --check "$OCI_DIR/agents/oci-live-smoke.spec.js"
 node --check "$OCI_DIR/agents/playwright-live-acceptance.config.js"
+node --check "$OCI_DIR/agents/release-summary-reporter.js"
 node --check "$OCI_DIR/agents/oci-live-acceptance.spec.js"
 node --check "$OCI_DIR/scripts/cash-back-acceptance-recovery-stan.js"
 grep -Fq "'betstan-e2e-protected-v2'" "$OCI_DIR/agents/oci-live-smoke.spec.js" ||

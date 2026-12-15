@@ -111,16 +111,21 @@ publisher, removed after use. If the publisher shows a zero-job
 
 ## Production acceptance
 
-After deployment the workloads run the expected digests; health, routing, TLS,
-APIs, SSE, queues, consumers and storage pass; and the live acceptance journey
-completes without page, console, API or log errors before activation is
-committed.
+Both release paths verify the expected digests, health, routing, TLS, APIs,
+SSE, queues, consumers and storage. Client-only releases keep the committed
+live backend running and verify the new browser revision. Full releases also
+require the live acceptance journey to complete without page, console, API or
+log errors before activation is committed.
 
 The journey and the public smoke print each test and step live, plus timed
 phase markers such as `[journey +412s] in-play LIVE placement`. A failure names
-its phase and, for an HTTP step, the request, status and error message. These
-production checks write no HTML report, trace, video or screenshot: those record
-typed values such as the validation password, and release evidence is public.
+its phase and, for an HTTP step, the request, status and error message. The
+release evidence includes `summary.json` under `public-validation/e2e-*`
+and, for the full journey, `live/playwright`. It lists test titles, results,
+durations, named phases and, for a client rollout, the expected client SHA.
+Raw error contexts, HTML, traces, videos and
+screenshots can record typed values and are not retained in public release
+evidence. Mocked client CI failures still upload the HTML report and results.
 The journey keeps the natural full football match (up to
 13 minutes): it is the only end-to-end proof of every phase, rotating market
 and settlement, and match duration is a global simulator setting.

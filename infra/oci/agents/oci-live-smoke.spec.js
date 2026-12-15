@@ -42,6 +42,9 @@ test('OCI reusable-user login and navigation journey', async ({ page }) => {
 
   await page.goto('/', { waitUntil: 'domcontentloaded' });
   await expect(page.getByRole('link', { name: /^BetStan(?: home)?$/ })).toBeVisible();
+  if (process.env.CLIENT_RELEASE_SHA) {
+    await expect(page.locator('.brand-release')).toContainText(`Release ${process.env.CLIENT_RELEASE_SHA.slice(0, 7)}`);
+  }
   await expect(page.getByTitle('Log out')).toBeVisible();
 
   await page.getByTitle('My bets').click();

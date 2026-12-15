@@ -5,11 +5,14 @@ run-name: oci-release ${{ inputs.approved_sha }}
 # live-data -> deploy -> activate chain.
 #   Phase A (database operation lock held): verify exact master and its
 #   image build, bind the latest finalized infrastructure (any ancestor
-#   source), prune unreferenced images and preload the candidates within the
-#   70% disk limit; lock; snapshot the deployment baseline; fence; migrate;
-#   deploy; validate fenced; release the lock; release the fence.
+#   source), lock; prune unreferenced images and preload the candidates within
+#   the 70% disk limit; snapshot the deployment baseline; fence; migrate;
+#   deploy; validate fenced; release and verify the lock; release the fence.
 #   Phase B (unfenced, dark): public validation, then the reviewed live
 #   activation acceptance (activate, protected journey, commit).
+#   Client-only: under the same lock, prove the running generation, patch
+#   only the client image, then verify all digests in monitor mode. Never
+#   change writers, the fence, migrations or live activation in this lane.
 # Infrastructure only needs a new oci-infrastructure finalize when the
 # infrastructure itself changes, not for every release.
 # A Phase A failure keeps production fenced with writers held and releases
@@ -293,6 +296,12 @@ jobs:
             *) echo "unrecognized fence status: $status" >&2; exit 1 ;;
           esac
 
+      - name: Acquire the database operation lock
+        id: lock
+        run: |
+          NAMESPACE="$OCI_K8S_NAMESPACE" \
+            ./infra/oci/scripts/shared-mongo-operation-lock-stan.sh acquire
+
       - name: Prune unreferenced images and preload the candidates
         env:
           OCI_CLI_KEY_CONTENT: ${{ secrets.OCI_CI_PRIVATE_KEY_PEM }}
@@ -322,12 +331,6 @@ jobs:
             echo "DISK_CHECKPOINT_DISPOSITION=$disposition"
           } >> "$GITHUB_ENV"
 
-      - name: Acquire the database operation lock
-        id: lock
-        run: |
-          NAMESPACE="$OCI_K8S_NAMESPACE" \
-            ./infra/oci/scripts/shared-mongo-operation-lock-stan.sh acquire
-
       - name: Snapshot the pre-release deployment baseline
         id: baseline
         run: |
@@ -354,8 +357,9 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Hold the maintenance fence
-        id: fence
+      - name: Select the release lane under the operation lock
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           status="$(./infra/oci/scripts/live-data-maintenance-stan.sh fence-status)"
@@ -363,15 +367,48 @@ jobs:
             *" fence=$FENCE_AT_START") ;;
             *) echo "fence state changed before the lock was held: $status" >&2; exit 1 ;;
           esac
+          lane="$(python3 infra/oci/scripts/client_release_stan.py release)"
+          [[ "$lane" == "full" || "$lane" == "client" ]]
+          echo "RELEASE_LANE=$lane" | tee -a "$GITHUB_ENV"
+
+      - name: Verify the live client base
+        if: env.RELEASE_LANE == 'client'
+        env:
+          OCI_CLI_KEY_CONTENT: ${{ secrets.OCI_CI_PRIVATE_KEY_PEM }}
+          OCI_RABBITMQ_BASELINE_FILE: artifacts/client-base/rabbitmq-baseline.txt
+          OCI_EXPECTED_SOURCE_SHA: ${{ env.CHECKPOINT_SOURCE_SHA }}
+          OCI_PUBLIC_URL: ${{ env.PUBLIC_URL }}
+          OCI_REDIRECT_URL: ${{ env.REDIRECT_URL }}
+          OCI_DIAGNOSTIC_URL: ${{ env.DIAGNOSTIC_URL }}
+          OCI_PUBLIC_CHECKS_ALREADY_PASSED: "1"
+          OCI_E2E_ALREADY_PASSED: "1"
+          OCI_EXPECT_HTTP_MUTATION_FENCE: "0"
+          EXPECTED_OPERATION_LOCK_HOLDER: ${{ env.LOCK_TOKEN }}
+          EXPECTED_OPERATION_LOCK_ID: ${{ env.OPERATION_ID }}
+          EXPECTED_OPERATION_LOCK_SOURCE_SHA: ${{ env.SOURCE_SHA }}
+          LIVE_BETTING_READINESS_MODE: monitor
+          OUTPUT_DIR: artifacts/release/client-preflight
+        run: |
+          set -euo pipefail
+          IMAGE_PROVENANCE_FILE=artifacts/client-base/images.tsv \
+            ./infra/oci/agents/deploy-validation-loop-stan.sh
+
+      - name: Hold the maintenance fence
+        id: fence
+        if: env.RELEASE_LANE == 'full'
+        run: |
+          set -euo pipefail
           # hold is idempotent from any state: running, fenced by an earlier
           # failed release, or unfenced with writers already at zero. The
           # deploy re-creates writers from the manifests; nothing restores a
           # captured baseline, so enter's running-writers precondition is
           # not needed and would block recovery from an outage.
+          NAMESPACE="$OCI_K8S_NAMESPACE" ./infra/oci/scripts/shared-mongo-operation-lock-stan.sh verify
           ./infra/oci/scripts/live-data-maintenance-stan.sh hold
 
       - name: Run idempotent data migrations
         id: migrate
+        if: env.RELEASE_LANE == 'full'
         env:
           JOB_TIMEOUT_SECONDS: "1800"
           BATCH_SIZE: "100"
@@ -385,17 +422,22 @@ jobs:
           PHASE=apply-backfills RUNTIME_HELD_FOR_DEPLOY=false OPERATION_LOCK_HANDOFF=false \
           OUTPUT_DIR=artifacts/release/data-backfills \
             ./infra/oci/scripts/live-betting-data-rollout-stan.sh
+          NAMESPACE="$OCI_K8S_NAMESPACE" ./infra/oci/scripts/shared-mongo-operation-lock-stan.sh verify
           PHASE=apply-slip-index RUNTIME_HELD_FOR_DEPLOY=true OPERATION_LOCK_HANDOFF=true \
           OUTPUT_DIR=artifacts/release/data-slip-index \
             ./infra/oci/scripts/live-betting-data-rollout-stan.sh
 
       - name: Deploy immutable digests
         id: deploy
+        if: env.RELEASE_LANE == 'full'
         env:
           OCI_CLI_KEY_CONTENT: ${{ secrets.OCI_CI_PRIVATE_KEY_PEM }}
           OCI_JWT_KEY: ${{ secrets.OCI_JWT_KEY }}
           OUTPUT_DIR: artifacts/oci-deploy
-        run: ./infra/oci/scripts/deploy.sh
+        run: |
+          set -euo pipefail
+          NAMESPACE="$OCI_K8S_NAMESPACE" ./infra/oci/scripts/shared-mongo-operation-lock-stan.sh renew
+          ./infra/oci/scripts/deploy.sh
 
       - name: Bind release evidence to the deployment provenance
         id: bind
@@ -404,11 +446,14 @@ jobs:
           {
             printf 'release_workflow=oci-release\n'
             printf 'build_run_id=%s\n' "$BUILD_RUN_ID"
-            printf 'data_run_id=%s\n' "$GITHUB_RUN_ID"
-            printf 'data_run_attempt=1\n'
-            printf 'data_evidence_sha256=%s\n' "$(
-              sha256sum artifacts/release/data-slip-index/SHA256SUMS | awk '{print $1}'
-            )"
+            if [ "$RELEASE_LANE" = "full" ]; then
+              printf 'data_run_id=%s\n' "$GITHUB_RUN_ID"
+              printf 'data_run_attempt=1\n'
+              printf 'data_evidence_sha256=%s\n' "$(
+                sha256sum artifacts/release/data-slip-index/SHA256SUMS | awk '{print $1}'
+              )"
+              cp artifacts/release/data-slip-index/schema.env "$LIVE_SCHEMA_EVIDENCE_FILE"
+            fi
             printf 'infrastructure_run_id=%s\n' "$INFRASTRUCTURE_RUN_ID"
             printf 'infrastructure_run_attempt=1\n'
             printf 'infrastructure_provenance_sha256=%s\n' "$(
@@ -419,10 +464,21 @@ jobs:
             printf 'disk_checkpoint_sha256=%s\n' "$DISK_CHECKPOINT_SHA256"
             printf 'disk_checkpoint_disposition=%s\n' "$DISK_CHECKPOINT_DISPOSITION"
           } >> "$DEPLOYMENT_PROVENANCE_FILE"
-          cp artifacts/release/data-slip-index/schema.env "$LIVE_SCHEMA_EVIDENCE_FILE"
 
-      - name: Validate the fenced deployment
+      - name: Roll only the client image
+        id: client_rollout
+        if: env.RELEASE_LANE == 'client'
+        run: |
+          set -euo pipefail
+          ./infra/oci/scripts/live-data-maintenance-stan.sh fence-status | grep -q ' fence=false$'
+          NAMESPACE="$OCI_K8S_NAMESPACE" ./infra/oci/scripts/shared-mongo-operation-lock-stan.sh renew
+          python3 infra/oci/scripts/client_release_stan.py rollout
+          echo "CLIENT_RELEASE_SHA=$SOURCE_SHA" >> "$GITHUB_ENV"
+
+      - name: Validate the complete deployed generation under the lock
         id: health
+        # A lost patch response still requires all serving pod digests and live readiness.
+        if: success() || (failure() && steps.client_rollout.outcome == 'failure')
         env:
           OCI_CLI_KEY_CONTENT: ${{ secrets.OCI_CI_PRIVATE_KEY_PEM }}
           OCI_RABBITMQ_BASELINE_FILE: artifacts/oci-deploy/rabbitmq-baseline.txt
@@ -433,61 +489,90 @@ jobs:
           OCI_DIAGNOSTIC_URL: ${{ env.DIAGNOSTIC_URL }}
           OCI_PUBLIC_CHECKS_ALREADY_PASSED: "1"
           OCI_E2E_ALREADY_PASSED: "1"
-          OCI_EXPECT_HTTP_MUTATION_FENCE: "1"
+          OCI_EXPECT_HTTP_MUTATION_FENCE: ${{ env.RELEASE_LANE == 'client' && '0' || '1' }}
           EXPECTED_OPERATION_LOCK_HOLDER: ${{ env.LOCK_TOKEN }}
           EXPECTED_OPERATION_LOCK_ID: ${{ env.OPERATION_ID }}
           EXPECTED_OPERATION_LOCK_SOURCE_SHA: ${{ env.SOURCE_SHA }}
-          LIVE_BETTING_READINESS_MODE: dark
+          LIVE_BETTING_READINESS_MODE: ${{ env.RELEASE_LANE == 'client' && 'monitor' || 'dark' }}
           LIVE_READINESS_REQUEST_TIMEOUT: "15"
           LIVE_READINESS_SSE_TIMEOUT: "20"
-          OUTPUT_DIR: artifacts/release/fenced-validation
-        run: ./infra/oci/agents/deploy-validation-loop-stan.sh
+          OUTPUT_DIR: ${{ env.RELEASE_LANE == 'client' && 'artifacts/release/client-validation' || 'artifacts/release/fenced-validation' }}
+        run: |
+          set -euo pipefail
+          if [ "$RELEASE_LANE" = client ]; then
+            [ -f artifacts/release/client-patch-started ]
+          fi
+          ./infra/oci/agents/deploy-validation-loop-stan.sh
 
       - name: Release the database operation lock
         id: release_lock
+        if: >-
+          always() && steps.lock.outcome == 'success' &&
+          (steps.fence.outcome == 'skipped' || (!cancelled() && steps.health.outcome == 'success'))
+        env:
+          HEALTH_OUTCOME: ${{ steps.health.outcome }}
+          NAMESPACE: ${{ env.OCI_K8S_NAMESPACE }}
         run: |
           set -euo pipefail
-          NAMESPACE="$OCI_K8S_NAMESPACE" \
-            ./infra/oci/scripts/shared-mongo-operation-lock-stan.sh release
-          NAMESPACE="$OCI_K8S_NAMESPACE" \
-            ./infra/oci/scripts/shared-mongo-operation-lock-stan.sh verify-released
+          if [ -f artifacts/release/client-patch-started ]; then
+            [ "$HEALTH_OUTCOME" = success ] || {
+              echo "::error::Client serving digests and live readiness unproven; retaining operation lock."
+              exit 1
+            }
+            python3 infra/oci/scripts/client_release_stan.py verify-client
+            ./infra/oci/scripts/live-data-maintenance-stan.sh fence-status | grep -q ' fence=false$'
+          fi
+          ./infra/oci/scripts/shared-mongo-operation-lock-stan.sh verify
+          ./infra/oci/scripts/shared-mongo-operation-lock-stan.sh release
+          ./infra/oci/scripts/shared-mongo-operation-lock-stan.sh verify-released
 
       - name: Release the maintenance fence
         id: unfence
+        if: env.RELEASE_LANE == 'full' && steps.health.outcome == 'success' && steps.release_lock.outcome == 'success'
         env:
-          # No authenticated baseline: release checks the deployed writers.
           STATE_FILE: artifacts/release/unused-maintenance-state.tsv
         run: ./infra/oci/scripts/live-data-maintenance-stan.sh release
 
-      # Phase A failure path: once the fence was held, keep production fenced
-      # with writers at zero, and release the lock only after verify-held so
-      # the next oci-release run can fix forward from the fenced state.
+      # Only a verified held state can be handed off after a full-lane failure.
       - name: Keep production fenced after an incomplete release
         id: rehold
         if: >-
           always() &&
-          steps.fence.outcome == 'success' &&
+          steps.lock.outcome == 'success' &&
+          steps.fence.outcome != 'skipped' &&
           steps.unfence.outcome != 'success'
         env:
           STATE_FILE: artifacts/release/unused-maintenance-state.tsv
+          NAMESPACE: ${{ env.OCI_K8S_NAMESPACE }}
+          LOCK_OUTCOME: ${{ steps.release_lock.outcome }}
         run: |
           set -euo pipefail
+          lock=./infra/oci/scripts/shared-mongo-operation-lock-stan.sh
+          if [ "$LOCK_OUTCOME" = success ] || ! "$lock" verify; then
+            # A failed unfence or lost unlock response may follow a completed release.
+            [ "$LOCK_OUTCOME" != skipped ]
+            snapshot="$(kubectl get configmap gaming-mongo-migration-lock -n "$NAMESPACE" -o json |
+              jq -er --arg sha "$SOURCE_SHA" --arg op "$OPERATION_ID" '
+                select(.data.state == "released" and .data.holder == "" and
+                  .data["operation-id"] == $op and .data["source-sha"] == $sha) |
+                [.metadata.uid, .data["fencing-generation"]] | @tsv')"
+            read -r uid generation <<<"$snapshot"
+            EXPECTED_LOCK_UID="$uid" EXPECTED_FENCING_GENERATION="$generation" "$lock" acquire-released
+          fi
+          "$lock" verify
           ./infra/oci/scripts/live-data-maintenance-stan.sh hold
           ./infra/oci/scripts/live-data-maintenance-stan.sh verify-held
+          # Job deletion is asynchronous: a terminated runner need not mean a stopped data writer.
+          kubectl get jobs,pods -n "$OCI_K8S_NAMESPACE" -l betstan.io/operation=live-data-rollout -o json |
+            jq -e 'all(.items[];
+              if .kind == "Job" then any(.status.conditions[]?;
+                (.type == "Complete" or .type == "Failed") and .status == "True")
+              else .kind == "Pod" and (.status.phase == "Succeeded" or .status.phase == "Failed") end
+            )' >/dev/null
+          "$lock" verify
+          "$lock" release
+          "$lock" verify-released
           echo "::error::Release incomplete: production is fenced with writers held (deploy=${{ steps.deploy.outcome }}). Fix forward with a new oci-release run."
-
-      - name: Release the lock after a held failure
-        if: >-
-          always() &&
-          steps.lock.outcome == 'success' &&
-          steps.release_lock.outcome != 'success' &&
-          (steps.fence.outcome != 'success' || steps.rehold.outcome == 'success')
-        run: |
-          set -euo pipefail
-          NAMESPACE="$OCI_K8S_NAMESPACE" \
-            ./infra/oci/scripts/shared-mongo-operation-lock-stan.sh release
-          NAMESPACE="$OCI_K8S_NAMESPACE" \
-            ./infra/oci/scripts/shared-mongo-operation-lock-stan.sh verify-released
 
       # ---------------------------------------------------------------
       # Phase B: unfenced and dark. Public validation, then the reviewed
@@ -529,6 +614,7 @@ jobs:
             ]' > artifacts/release/live/restarts-before.json
 
       - name: Verify dark activation preconditions
+        if: env.RELEASE_LANE == 'full'
         env:
           MODE: dark
           BASE_URL: ${{ env.PUBLIC_URL }}
@@ -540,6 +626,7 @@ jobs:
         run: ./infra/oci/agents/live-betting-readiness-stan.sh
 
       - name: Revalidate current master before live mutation
+        if: env.RELEASE_LANE == 'full'
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -547,6 +634,7 @@ jobs:
 
       - name: Arm owner-bound activation abort
         id: cash_back_abort
+        if: env.RELEASE_LANE == 'full'
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -555,6 +643,7 @@ jobs:
 
       - name: Activate new live kickoffs
         id: activate
+        if: env.RELEASE_LANE == 'full'
         env:
           ACTION: activate
           CONTROL_RUN_ID: ${{ github.run_id }}
@@ -565,6 +654,7 @@ jobs:
         run: ./infra/oci/scripts/live-betting-control-stan.sh
 
       - name: Verify activated runtime
+        if: env.RELEASE_LANE == 'full'
         env:
           MODE: activate
           BASE_URL: ${{ env.PUBLIC_URL }}
@@ -578,6 +668,7 @@ jobs:
 
       - name: Resolve reusable validation account
         id: account
+        if: env.RELEASE_LANE == 'full'
         env:
           BASE_URL: ${{ env.PUBLIC_URL }}
           LIVE_ACCEPTANCE_PASSWORD: ${{ secrets.LIVE_ACCEPTANCE_PASSWORD }}
@@ -634,6 +725,7 @@ jobs:
           rm -f "$response_file"
 
       - name: Grant and verify reusable administrator role
+        if: env.RELEASE_LANE == 'full'
         env:
           BASE_URL: ${{ env.PUBLIC_URL }}
           LIVE_ACCEPTANCE_PASSWORD: ${{ secrets.LIVE_ACCEPTANCE_PASSWORD }}
@@ -678,6 +770,7 @@ jobs:
 
       - name: Exercise complete production live journey
         id: journey
+        if: env.RELEASE_LANE == 'full'
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -816,7 +909,16 @@ jobs:
             exit 1
           fi
 
+      - name: Confirm the client rollout left maintenance off on current master
+        if: env.RELEASE_LANE == 'client'
+        run: |
+          set -euo pipefail
+          python3 infra/oci/scripts/client_release_stan.py verify-client
+          ./infra/oci/scripts/live-data-maintenance-stan.sh fence-status | grep -q ' fence=false$'
+          curl -fsS --max-time 15 "$PUBLIC_URL/maintenance.json" | jq -e '.maintenance == false'
+
       - name: Revalidate release head before acceptance
+        if: env.RELEASE_LANE == 'full'
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -825,6 +927,7 @@ jobs:
 
       - name: Write accepted activation lease evidence
         id: accepted
+        if: env.RELEASE_LANE == 'full'
         run: |
           set -euo pipefail
           acceptance_sha256="$(
@@ -969,6 +1072,7 @@ jobs:
             artifacts/release
             !artifacts/release/k3s-access.env
             !artifacts/release/runner-rule.env
+            !artifacts/release/**/error-context.md
           if-no-files-found: ignore
           retention-days: 30
 

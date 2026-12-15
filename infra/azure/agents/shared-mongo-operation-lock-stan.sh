@@ -764,6 +764,8 @@ PY
         echo "shared_mongo_lock=acquire status=PASS lease_until_epoch=$lease_until_epoch"
         ;;
       active)
+        [[ "$OPERATION_ID" != oci-release && "$operation_id" != oci-release ]] ||
+          fail "release requires a reconciled lock; expiry does not prove the previous writer stopped"
         require_active_lease_metadata \
           "$acquired_at_epoch" \
           "$lease_duration_seconds" \

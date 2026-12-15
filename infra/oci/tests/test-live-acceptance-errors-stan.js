@@ -3,6 +3,7 @@ const { createHash } = require('node:crypto');
 const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const http = require('node:http');
+const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 
@@ -108,6 +109,23 @@ async function check(configure, consoleCount, httpCount, overflow = false) {
 }
 
 async function unitCases() {
+  const outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oci-summary-'));
+  try {
+    const Reporter = require('../agents/release-summary-reporter');
+    const reporter = new Reporter({ outputDir });
+    const privateValue = 'private-marker';
+    reporter.onTestEnd({ title: 'Fixture', location: privateValue }, {
+      status: 'failed', duration: 2100, errors: [privateValue], steps: [privateValue], attachments: [privateValue],
+      annotations: [{ type: 'phase', description: '+2s settlement' }, { type: 'other', description: privateValue }],
+    });
+    reporter.onEnd({ status: 'failed' });
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(outputDir, 'summary.json'), 'utf8')), {
+      status: 'failed', tests: [{ title: 'Fixture', status: 'failed', durationMs: 2100, phases: ['+2s settlement'] }],
+    });
+  } finally {
+    fs.rmSync(outputDir, { recursive: true });
+  }
+
   const apiRequestFailure = (pathname, method, failure) => ({
     url: () => `${origin}${pathname}`,
     method: () => method,
