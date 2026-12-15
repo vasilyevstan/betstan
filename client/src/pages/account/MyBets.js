@@ -8,6 +8,7 @@ import {
   formatDeclineReason,
   formatLegacyLiveSelectionLabel,
   formatLiveMarketType,
+  formatRowMarketName,
   formatRowOutcome,
   getBetKindLabel,
   isTerminalBetStatus,
@@ -99,8 +100,10 @@ const HandleMyBetsList = ({ currentUser, isCurrentUserResolved = true, onAuthRef
           ...rows.map((row) => [
             row.eventName,
             row.productName,
+            formatRowMarketName(row),
             row.marketType,
             row.oddsName,
+            formatLegacyLiveSelectionLabel(row.oddsName, row, 'selected'),
             ...(row.marketBet?.selections ?? []).map((selection) => `${selection.marketName} ${selection.label}`),
             row.declineReason,
             row.status,
@@ -220,7 +223,7 @@ const HandleMyBetsList = ({ currentUser, isCurrentUserResolved = true, onAuthRef
         </div>
         <h2 className="h5 my-bets-event-name">{firstRow?.eventName || 'Bet selections'}</h2>
         {firstRow ? <p className="my-bets-pick">
-          {firstRow.productName || formatLiveMarketType(firstRow.marketType)} · {formatLegacyLiveSelectionLabel(firstRow.oddsName, firstRow, 'selected')}
+          {formatRowMarketName(firstRow)} · {formatLegacyLiveSelectionLabel(firstRow.oddsName, firstRow, 'selected')}
           {' · '}<span>{rows.length > 1 ? 'Shown event time' : 'Event time'}: {formatRowTimestamp(firstRow.eventTime ?? firstRow.timestamp)}</span>
           {rows.length > 1 ? <strong> · Plus {rows.length - 1} more selections</strong> : null}
         </p> : null}
@@ -249,9 +252,8 @@ const HandleMyBetsList = ({ currentUser, isCurrentUserResolved = true, onAuthRef
           const rowKind = normalizeBetKind(row.betKind ?? betKind);
           const rowOutcome = formatRowOutcome(row, bet.status);
           const rowColor = row.status === 'WIN' ? ' text-success' : row.status === 'LOSS' ? ' text-danger' : '';
-          const productLabel = rowKind === 'LIVE'
-            ? (row.productName || formatLiveMarketType(row.marketType))
-            : row.productName;
+          const productLabel = rowKind === 'LIVE' ? formatRowMarketName(row) : row.productName;
+          const liveLabel = rowKind === 'LIVE' && row.marketType ? formatLiveMarketType(row.marketType) : '';
           const winningSelection = typeof row.winningSelection === 'string' ? row.winningSelection.trim() : '';
           // `oddsName` describes the bettor's own pick (uses `row.side`); `winningSelection`
           // describes whoever actually won, which is a distinct field (`row.winningSide`) --
@@ -272,7 +274,7 @@ const HandleMyBetsList = ({ currentUser, isCurrentUserResolved = true, onAuthRef
               <div>{productLabel}</div>
               <div className="my-bets-market-meta">
                 <span className={`bet-kind-badge bet-kind-badge--${rowKind.toLowerCase()}`}>{getBetKindLabel(rowKind)}</span>
-                {rowKind === 'LIVE' && row.marketType ? <span>{formatLiveMarketType(row.marketType)}</span> : null}
+                {liveLabel && liveLabel !== productLabel ? <span>{liveLabel}</span> : null}
               </div>
               {row.declineReason ? <div className="my-bets-note my-bets-note--danger">{formatDeclineReason(row.declineReason, row.reasonCodes)}</div> : null}
             </div>

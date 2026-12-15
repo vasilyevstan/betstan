@@ -372,6 +372,20 @@ describe('Slip', () => {
     expect(screen.getByText('2–1')).toBeVisible();
   });
 
+  it('identifies the hitter on a live tennis pick stored with the old short name', async () => {
+    boardsResponse = getBoardsPayload({
+      [BET_KIND.LIVE]: buildBoard(BET_KIND.LIVE, {
+        rows: [{ ...buildRow({ betKind: BET_KIND.LIVE, oddsName: 'Avery' }), sport: 'TENNIS',
+          productName: 'next out', marketType: 'TENNIS_NEXT_OUT', targetLabel: 'Rally out 4' }],
+      }),
+    });
+    await renderSlip();
+    openTab('Live');
+    expect(screen.getByText('Who hits the next rally ball out?')).toBeVisible();
+    expect(screen.getByText('Tennis · Rally out 4')).toBeVisible();
+    expect(screen.getByText('Avery')).toBeVisible();
+  });
+
   it('keeps the recorded risk title through board normalization without attributing it to an unaffected row', async () => {
     const affected = buildRow({ moderation: { rowId: 'risk-row', declineReason: 'RISK_POLICY', reasonCodes: ['RISK_MIN_STAKE'] } });
     boardsResponse = getBoardsPayload({

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { Link, useLocation, useParams } from 'react-router-dom';
-import { riskRuleNames } from '../../riskRuleLabels';
+import { riskMarketName, riskRuleNames } from '../../riskRuleLabels';
 import TabList from '../../components/TabList';
 import RiskEvents from './RiskEvents';
 import '../../styles/risk-centre.css';
@@ -353,7 +353,7 @@ function PolicySwitch({ rules, target, unavailable, onSwitch }) {
 function MarketsWorkspace({ snapshot, templates, switchesLoaded, unavailable, onSwitch, search }) {
   const markets = [
     ...(snapshot.builtinMarkets || []).map(market => ({
-      ...market, field: 'marketTypes', detail: `Built-in / ${kindTitle(market.betKind)}`,
+      ...market, name: riskMarketName(market.id, market.name), field: 'marketTypes', detail: `Built-in / ${kindTitle(market.betKind)}`,
     })),
     ...(templates?.templates || []).map(template => ({
       id: template.templateId, name: templateName(template), field: 'templateIds', betKind: 'PRE_MATCH',
@@ -829,7 +829,7 @@ export default function RiskCentre({ eventAnalysis = false }) {
   const visible = items.filter(item => (!category || item.catalogue?.category === category)
     && `${ruleName(item.catalogue)} ${item.catalogue?.label} ${item.id} ${item.catalogue?.description}`.toLowerCase().includes(query.toLowerCase()));
   const templateNames = new Map((templates?.templates || []).map(template => [template.templateId, templateName(template)]));
-  (snapshot?.builtinMarkets || []).forEach(market => templateNames.set(market.id, market.name));
+  (snapshot?.builtinMarkets || []).forEach(market => templateNames.set(market.id, riskMarketName(market.id, market.name)));
   if (templates) items.filter(rule => marketSwitch(rule) && rule.scope.templateIds).forEach(rule => rule.scope.templateIds
     .filter(id => rule.id === marketRuleId(id) && !templateNames.has(id))
     .forEach(id => templateNames.set(id, DELETED_MARKET)));

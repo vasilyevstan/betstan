@@ -3,7 +3,7 @@ import axios from 'axios';
 import {
   cashBackReason, formatMinor, isFinalOperation, isPendingOperation, parseStakeMinor, possibleReturn, validReceipt,
 } from '../../cashBackUtils';
-import { formatLegacyLiveSelectionLabel, formatLiveMarketType } from '../../liveBettingUtils';
+import { formatLegacyLiveSelectionLabel, formatRowMarketName } from '../../liveBettingUtils';
 
 const displayTime = (value) => new Date(value).toLocaleString();
 const nominal = (value) => `${formatMinor(value)} Stanbucks`;
@@ -294,7 +294,7 @@ const CashBackPanel = ({ bet, ownerId, model, draft, onDraftChange }) => {
         <summary className="cash-back-control">Original selections, wager and odds</summary>
       <ul className="cash-back-selections" aria-label="All original selections for this offer">
         {(bet.rows ?? []).map((row) => <li key={row._id ?? row.id}>
-          {row.eventName} · {row.productName || formatLiveMarketType(row.marketType)} · {formatLegacyLiveSelectionLabel(row.oddsName, row, 'selected')} · Accepted odds {row.oddsValue}
+          {row.eventName} · {formatRowMarketName(row)} · {formatLegacyLiveSelectionLabel(row.oddsName, row, 'selected')} · Accepted odds {row.oddsValue}
         </li>)}
       </ul>
       <dl className="cash-back-values">

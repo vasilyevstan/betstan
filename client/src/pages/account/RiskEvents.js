@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { Link } from 'react-router-dom';
 import { formatTennisSetScore } from '../../liveBettingUtils';
+import { riskMarketName } from '../../riskRuleLabels';
 
 const API = '/api/backoffice/risk-centre/events';
 const action = 'btn backoffice-control backoffice-action';
@@ -103,7 +104,7 @@ function EventAnalysis({ eventId, revision, disabled, canSwitch, onSwitch, onRef
   data?.choices.forEach(choice => {
     const key = `${choice.origin}:${choice.marketId}`;
     if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(choice);
+    groups.get(key).push({ ...choice, marketName: riskMarketName(choice.builtinMarketId, choice.marketName) });
   });
   return <section className="risk-event-analysis" aria-label="Market choice analysis" aria-busy={loading}>
     {showEventHeading && data && !error ? <header className="risk-events__heading">
