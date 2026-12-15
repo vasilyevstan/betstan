@@ -5668,56 +5668,7 @@ async function main() {
       receiptSha: "d007b67d1206034b61ccb6cc7063d9ac3f00bacb",
     },
   ];
-  const configuredWorkflowAuthorizationTime = "2026-12-15T18:54:01.000Z";
-  const scheduling = {
-    repository: "vasilyevstan/betstan",
-    headRepository: "vasilyevstan/betstan",
-    workflowPath: ".github/workflows/production-build.yml",
-    trustedBlob: "f293998b1990d1896442595924963d1aa47d6fe8",
-    authorizedBlob: "44e57da361650a3c4200bdc87ec35137610801df",
-    pullNumber: null,
-    issuedAt: "2026-12-15T18:54:00.000Z",
-    expiresAt: "2026-12-17T18:54:00.000Z",
-    receiptSha: "bf6075d29580aed9f9bb5f0a999e58f4e3f19456",
-  };
-  const configured = publishPrPolicy.trustedWorkflowBlobAuthorizations;
-  assert.deepEqual(configured, [
-    {
-      ...scheduling,
-      id: "delivery-scheduling-source-20261215-v1",
-      headRef: "perf/delivery-reliability",
-      baseRef: "dev",
-    },
-    {
-      ...scheduling,
-      id: "delivery-scheduling-promotion-20261215-v1",
-      headRef: "dev",
-      baseRef: "master",
-    },
-  ]);
-  for (const authorization of configured) {
-    const lookup = {
-      authorizations: configured,
-      repository: scheduling.repository,
-      workflowPath: scheduling.workflowPath,
-      trustedBlob: scheduling.trustedBlob,
-      authorizedBlob: scheduling.authorizedBlob,
-      pull: {
-        number: 999, state: "open", headRepository: scheduling.headRepository,
-        headRef: authorization.headRef, baseRef: authorization.baseRef,
-      },
-      now: configuredWorkflowAuthorizationTime,
-    };
-    assert.deepEqual(publishPrPolicy.findWorkflowAuthorization(lookup), authorization);
-    for (const mismatch of [
-      { authorizedBlob: "0".repeat(40) },
-      { pull: { ...lookup.pull, state: "closed" } },
-      { pull: { ...lookup.pull, headRef: "perf/other" } },
-    ]) assert.equal(publishPrPolicy.findWorkflowAuthorization({ ...lookup, ...mismatch }), null);
-    assert.throws(() => publishPrPolicy.findWorkflowAuthorization({
-      ...lookup, now: authorization.expiresAt,
-    }), /stale or expired/);
-  }
+  assert.deepEqual(publishPrPolicy.trustedWorkflowBlobAuthorizations, []);
   for (const authorization of retiredNativeDispatchWorkflowAuthorizations) {
     const lookup = {
       authorizations: retiredNativeDispatchWorkflowAuthorizations,
@@ -5729,7 +5680,6 @@ async function main() {
     };
     assert.equal(publishPrPolicy.findWorkflowAuthorization({
       ...lookup, authorizations: publishPrPolicy.trustedWorkflowBlobAuthorizations,
-      now: configuredWorkflowAuthorizationTime,
     }), null, "adoption must retain no live production-caller authorization");
     assert.deepEqual(publishPrPolicy.findWorkflowAuthorization(lookup), authorization);
     for (const mismatch of [
@@ -5759,7 +5709,7 @@ async function main() {
           headRef: authorization.headRef,
           baseRef: authorization.baseRef,
         },
-        now: configuredWorkflowAuthorizationTime,
+        now: "2026-11-05T11:33:00.000Z",
       }),
       null,
     );
@@ -5777,7 +5727,7 @@ async function main() {
           headRef: authorization.headRef,
           baseRef: authorization.baseRef,
         },
-        now: configuredWorkflowAuthorizationTime,
+        now: "2026-11-05T11:33:00.000Z",
       }),
       null,
     );
@@ -5796,7 +5746,7 @@ async function main() {
         headRef: "ci/lean-production-build-blob",
         baseRef: "dev",
       },
-      now: configuredWorkflowAuthorizationTime,
+      now: "2026-11-05T11:33:00.000Z",
     }),
     null,
   );
@@ -5878,7 +5828,7 @@ async function main() {
           headRef: retired.headRef,
           baseRef: retired.baseRef,
         },
-        now: configuredWorkflowAuthorizationTime,
+        now: "2026-11-05T11:33:00.000Z",
       }),
       null,
     );
