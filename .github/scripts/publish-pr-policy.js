@@ -141,7 +141,36 @@ const COVERAGE_AUTHORIZATION_FIELDS = [
 
 // Exact workflow authorizations are added only in a separately promoted,
 // short-lived policy change and removed immediately after their intended PR.
-const TRUSTED_WORKFLOW_BLOB_AUTHORIZATIONS = Object.freeze([]);
+const TRUSTED_WORKFLOW_BLOB_AUTHORIZATIONS = Object.freeze([
+  {
+    id: "delivery-scheduling-source-20261215-v1",
+    repository: "vasilyevstan/betstan",
+    headRepository: "vasilyevstan/betstan",
+    workflowPath: ".github/workflows/production-build.yml",
+    trustedBlob: "f293998b1990d1896442595924963d1aa47d6fe8",
+    authorizedBlob: "44e57da361650a3c4200bdc87ec35137610801df",
+    pullNumber: null,
+    headRef: "perf/delivery-reliability",
+    baseRef: "dev",
+    issuedAt: "2026-12-15T18:54:00.000Z",
+    expiresAt: "2026-12-17T18:54:00.000Z",
+    receiptSha: "bf6075d29580aed9f9bb5f0a999e58f4e3f19456",
+  },
+  {
+    id: "delivery-scheduling-promotion-20261215-v1",
+    repository: "vasilyevstan/betstan",
+    headRepository: "vasilyevstan/betstan",
+    workflowPath: ".github/workflows/production-build.yml",
+    trustedBlob: "f293998b1990d1896442595924963d1aa47d6fe8",
+    authorizedBlob: "44e57da361650a3c4200bdc87ec35137610801df",
+    pullNumber: null,
+    headRef: "dev",
+    baseRef: "master",
+    issuedAt: "2026-12-15T18:54:00.000Z",
+    expiresAt: "2026-12-17T18:54:00.000Z",
+    receiptSha: "bf6075d29580aed9f9bb5f0a999e58f4e3f19456",
+  },
+]);
 const TRUSTED_COVERAGE_ASSET_AUTHORIZATIONS_JSON = String.raw`[]`;
 const TRUSTED_COVERAGE_ASSET_AUTHORIZATIONS = Object.freeze(
   JSON.parse(TRUSTED_COVERAGE_ASSET_AUTHORIZATIONS_JSON),
