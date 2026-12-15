@@ -7,6 +7,7 @@ import {
   formatDeclineReason,
   formatLegacyLiveSelectionLabel,
   formatMarketStatus,
+  formatRowMarketName,
   getBetKindLabel,
   selectionKeysForRow,
 } from '../liveBettingUtils';
@@ -183,7 +184,7 @@ const SlipBoardPanel = ({
           onClick={() => onDeleteRow(betKind, boardId, rowId)}
         />
         <div className="slip-row-card__pick">
-          <span>{row.productName}</span>
+          <span>{formatRowMarketName(row)}</span>
           {!row.marketBet && <span className="slip-row-card__selection">{pick}</span>}
         </div>
         <strong className="slip-row-card__odds">{row.oddsValue}</strong>

@@ -179,6 +179,21 @@ describe('event stress and choice switches', () => {
     expect(screen.getByText('Alex Rowan')).toBeVisible();
   });
 
+  it('names the rally-out hitter in live event analysis without changing the choice identity', async () => {
+    const state = fixture();
+    state.detail.event = { ...state.detail.event, name: 'Avery - Blair', sport: 'TENNIS', phase: 'TENNIS_PLAY' };
+    state.detail.choices = [{ ...state.detail.choices[0], origin: 'LIVE', betKind: 'LIVE', label: 'Avery',
+      builtinMarketId: 'LIVE:TENNIS_NEXT_OUT', marketName: 'tennis next out' }];
+    render(<MemoryRouter initialEntries={['/backoffice/events/event-a/analysis']}>
+      <Routes><Route path="/backoffice/events/:eventId/analysis" element={<RiskCentre eventAnalysis />} /></Routes>
+    </MemoryRouter>);
+    expect(await screen.findByRole('heading', { name: 'Next rally out (hitter)' })).toBeVisible();
+    fireEvent.click(screen.getByRole('switch', { name: 'Allow Avery in Next rally out (hitter) for Avery - Blair' }));
+    await waitFor(() => expect(axios.request.mock.calls[0][0].data.rule.scope).toEqual({
+      betKind: 'LIVE', eventIds: ['event-a'], selectionIds: [choiceId],
+    }));
+  });
+
   it('ignores an old event response after direct navigation and switches only the current event choice', async () => {
     const state = fixture();
     let finishOldRead;
@@ -777,6 +792,18 @@ describe('sections, history and all-events switches', () => {
     const tennisMarkets = within(pre).getByRole('heading', { name: 'Tennis' }).nextElementSibling;
     fireEvent.click(within(tennisMarkets).getByRole('button', { name: /Total goals/ }));
     await waitFor(() => expect(axios.request.mock.calls[0][0].data.rule.scope.templateIds).toEqual([tennisId]));
+  });
+
+  it('describes the hitter on the all-events tennis switch without changing the market key', async () => {
+    const policy = snapshot();
+    policy.builtinMarkets.push({ id: 'LIVE:TENNIS_NEXT_OUT', name: 'Next out', betKind: 'LIVE', sport: 'TENNIS' });
+    routes({ [API]: policy, '/api/backoffice/market-templates': templates });
+    policyWrites(policy);
+    mount(); await openTab('Markets');
+    fireEvent.click(screen.getByRole('button', { name: 'Turn off Next rally out (hitter) for all events' }));
+    await waitFor(() => expect(axios.request.mock.calls[0][0].data.rule.scope).toEqual({
+      marketTypes: ['LIVE:TENNIS_NEXT_OUT'],
+    }));
   });
 
   it('keeps keyboard navigation, rule input and its original revision across workspaces', async () => {

@@ -691,6 +691,11 @@ export const formatLiveMarketType = (marketType) => (
   LIVE_MARKET_LABELS[marketType] ?? normalizeText(marketType).replace(/_/g, ' ').toLowerCase()
 );
 
+// "Next out" on a frozen pick does not say whether the player hits out or wins the point.
+export const formatRowMarketName = ({ marketType, productName }) => (
+  marketType === 'TENNIS_NEXT_OUT' ? formatLiveMarketType(marketType) : productName || formatLiveMarketType(marketType)
+);
+
 export const formatMarketStatus = (status) => (
   status === LIVE_MARKET_STATUS.OPEN ? 'Open' : normalizeText(status).replace(/_/g, ' ').toLowerCase()
 );

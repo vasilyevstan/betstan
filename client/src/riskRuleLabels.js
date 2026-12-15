@@ -1,3 +1,5 @@
+export const riskMarketName = (id, name) => id === 'LIVE:TENNIS_NEXT_OUT' ? 'Next rally out (hitter)' : name;
+
 export const riskRuleNames = {
   MIN_STAKE: 'Minimum stake', MAX_STAKE: 'Maximum stake', DELAY_MS: 'Acceptance delay',
   MIN_ODDS: 'Minimum odds', MAX_ODDS: 'Maximum odds', MAX_RETURN: 'Maximum return',

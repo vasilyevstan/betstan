@@ -253,7 +253,10 @@ Prices reopen every 30 seconds. While the next points are played, the card keeps
 the last markets visible as **Prices paused** and disabled until the next prices
 arrive; reloading the page in that pause shows the list of tennis market types.
 **Who hits the next rally ball out?** grades the player who hits the ball out,
-so the point goes to the opponent; a double fault does not count. **Deuce** grades the first 40–40 in the specified ordinary game; there
+so the point goes to the opponent; a double fault does not count. The Slip,
+My Bets and cash-back offers use the same question, including for older picks.
+Risk Centre calls this market **Next rally out (hitter)**.
+**Deuce** grades the first 40–40 in the specified ordinary game; there
 is no deuce market in a tiebreak. An unresolved occurrence that never takes
 place is void, not a losing pick.
 
