@@ -7,7 +7,7 @@ Working guide, not policy: [CONTRIBUTING.md](CONTRIBUTING.md) owns rules, [agent
 - Report source, deploy, activation and health separately; a merged fix or green build is not restored production.
 - Force a browser failure before publishing diagnostics: even with tracing off, Playwright can write a raw error context.
 - Wait with bounded polling, never `gh pr checks --watch`: the `trusted-quality-transition/*` ledger stays pending by design.
-- Re-read eventually consistent inventories (`total_count` vs rows) a bounded number of times before failing closed; never burn a one-use run on a transient read.
+- Distinguish a failed build from a failed evidence read. Re-read transient snapshots from page one with a bound; never replay writes, mix attempts or replace a one-use run.
 - Route PR suites via `suite-gate`; keep `cancel-in-progress: false` and policy `queue: max`.
 - Fix a flaky test on first failure: a red `master` build leaves its SHA without OCI images.
 
@@ -40,5 +40,6 @@ Working guide, not policy: [CONTRIBUTING.md](CONTRIBUTING.md) owns rules, [agent
 - File seals bind inode, never `st_dev`.
 - Fenced data recovery stops every writer: use it only for data, never for an app, probe or telemetry fault.
 - Live acceptance tolerates legal transient states (resulted fixtures, retryable authority) via bounded reason-specific retries.
+- Capture curl's own exit code, not the status of `!`. A heartbeat before a broken connection does not prove stream health.
 - A withheld k3s checkpoint may recover via APT/journal at the same SHA; CRI reclaim needs a new SHA.
 - Read failures mean unknown. Bind cloud credentials on every Actions step. Redirects exempt `/.well-known/acme-challenge/`; prove renewal.

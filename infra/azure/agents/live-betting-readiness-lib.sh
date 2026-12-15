@@ -868,36 +868,21 @@ live_betting_http_request() {
   local body="$LIVE_BETTING_WORK_DIR/${label}.body"
   local headers="$LIVE_BETTING_WORK_DIR/${label}.headers"
   local stderr_file="$LIVE_BETTING_WORK_DIR/${label}.stderr"
-  local status=""
-  if ! status="$(curl --silent --show-error --max-time "$LIVE_BETTING_REQUEST_TIMEOUT" --output "$body" --dump-header "$headers" --write-out '%{http_code}' "$url" 2>"$stderr_file")"; then
-    local rc=$?
-    live_betting_write_sanitized_file "$stderr_file" "$LIVE_BETTING_OUTPUT_DIR/${label}.stderr"
-    printf '%s\t%s\n' "$rc" "$status"
-    return "$rc"
-  fi
+  local status rc=0
+  status="$(curl --silent --show-error --max-time "$LIVE_BETTING_REQUEST_TIMEOUT" \
+    --output "$body" --dump-header "$headers" --write-out '%{http_code}' "$url" 2>"$stderr_file")" || rc=$?
   live_betting_write_sanitized_file "$stderr_file" "$LIVE_BETTING_OUTPUT_DIR/${label}.stderr"
+  [[ "$rc" == 0 ]] || return "$rc"
   printf '%s\n' "$status"
 }
 
 live_betting_sse_request() {
   local label="$1"
   local url="$2"
-  local body="$LIVE_BETTING_WORK_DIR/${label}.body"
-  local headers="$LIVE_BETTING_WORK_DIR/${label}.headers"
-  local stderr_file="$LIVE_BETTING_WORK_DIR/${label}.stderr"
-  local status=""
-  if ! status="$(curl --silent --show-error --max-time "$LIVE_BETTING_SSE_TIMEOUT" --output "$body" --dump-header "$headers" --write-out '%{http_code}' "$url" 2>"$stderr_file")"; then
-    local rc=$?
-    live_betting_write_sanitized_file "$stderr_file" "$LIVE_BETTING_OUTPUT_DIR/${label}.stderr"
-    if [[ "$rc" -ne 28 ]]; then
-      printf '%s\t%s\n' "$rc" "$status"
-      return "$rc"
-    fi
-    printf '%s\t%s\n' "$rc" "$status"
-    return 0
-  fi
-  live_betting_write_sanitized_file "$stderr_file" "$LIVE_BETTING_OUTPUT_DIR/${label}.stderr"
-  printf '0\t%s\n' "$status"
+  local prefix="$LIVE_BETTING_WORK_DIR/$label"
+  curl --silent --show-error --max-time "$LIVE_BETTING_SSE_TIMEOUT" \
+    --output "$prefix.body" --dump-header "$prefix.headers" --write-out '%{http_code}' \
+    "${url}${LIVE_BETTING_SSE_PATH}" >"$prefix.status" 2>"$prefix.stderr"
 }
 
 live_betting_apply_metric() {
@@ -2194,15 +2179,17 @@ live_betting_check_secondary_redirect() {
 
 live_betting_check_sse_endpoint() {
   local label="$1"
-  local url="$2"
+  local pid="$2"
   local prefix="$3"
-  local result rc status body headers content_type cache_control no_buffer summary heartbeat_count
-  result="$(live_betting_sse_request "$label" "${url}${LIVE_BETTING_SSE_PATH}")" || {
-    live_betting_record_failure sse_contract "SSE request failed for $prefix"
+  local rc=0 status body headers content_type cache_control no_buffer summary heartbeat_count
+  wait "$pid" || rc=$?
+  live_betting_write_sanitized_file "$LIVE_BETTING_WORK_DIR/$label.stderr" "$LIVE_BETTING_OUTPUT_DIR/$label.stderr"
+  # A healthy stream normally reaches curl's observation timeout (28).
+  if [[ "$rc" != 0 && "$rc" != 28 ]]; then
+    live_betting_record_failure sse_contract "SSE request failed for $prefix (curl $rc)"
     return 1
-  }
-  rc="${result%%$'\t'*}"
-  status="${result#*$'\t'}"
+  fi
+  status="$(<"$LIVE_BETTING_WORK_DIR/$label.status")"
   body="$LIVE_BETTING_WORK_DIR/${label}.body"
   headers="$LIVE_BETTING_WORK_DIR/${label}.headers"
   if [[ "$LIVE_BETTING_MODE" == "rollback-drain" && "$LIVE_BETTING_SSE_REQUIRED" == "false" &&
@@ -2928,14 +2915,25 @@ PY
 
   live_betting_check_event_endpoint public-event "$LIVE_BETTING_BASE_URL" public || true
   live_betting_check_current_user_endpoint public-current-user "$LIVE_BETTING_BASE_URL" public || true
-  live_betting_check_sse_endpoint public-sse "$LIVE_BETTING_BASE_URL" public || true
   if [[ -n "$LIVE_BETTING_SECONDARY_PUBLIC_URL" ]]; then
     live_betting_check_secondary_redirect || true
   fi
   if [[ -n "$LIVE_BETTING_DIAGNOSTIC_URL" ]]; then
     live_betting_check_event_endpoint diagnostic-event "$LIVE_BETTING_DIAGNOSTIC_URL" diagnostic || true
     live_betting_check_current_user_endpoint diagnostic-current-user "$LIVE_BETTING_DIAGNOSTIC_URL" diagnostic || true
-    live_betting_check_sse_endpoint diagnostic-sse "$LIVE_BETTING_DIAGNOSTIC_URL" diagnostic || true
+  fi
+
+  # Overlap only the network waits. Validate both results in the parent shell.
+  local public_pid diagnostic_pid=""
+  live_betting_sse_request public-sse "$LIVE_BETTING_BASE_URL" &
+  public_pid=$!
+  if [[ -n "$LIVE_BETTING_DIAGNOSTIC_URL" ]]; then
+    live_betting_sse_request diagnostic-sse "$LIVE_BETTING_DIAGNOSTIC_URL" &
+    diagnostic_pid=$!
+  fi
+  live_betting_check_sse_endpoint public-sse "$public_pid" public || true
+  if [[ -n "$diagnostic_pid" ]]; then
+    live_betting_check_sse_endpoint diagnostic-sse "$diagnostic_pid" diagnostic || true
   fi
 
   local readiness="GO"

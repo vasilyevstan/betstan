@@ -75,6 +75,10 @@ Keep one concise task record: accepted criteria, exact source, required
 commits, owned runs, evidence and next action. Use one active observer per
 wait; inspect actual jobs and pending gates at startup, resume and bounded
 checkpoints. Report a definitive job failure as soon as it is known.
+Use the current protected refs and workflow files, not commands from a past
+session. Distinguish a failed build from a publisher that could not read its
+result. Preserve the original attempt and receipts; the pending transition
+ledger is not a required check.
 
 The owner promptly handles eligible CLI-origin gates through the canonical
 path; human-origin work keeps exact approval. Ownership and authority

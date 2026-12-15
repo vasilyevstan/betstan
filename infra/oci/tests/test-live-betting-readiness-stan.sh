@@ -225,6 +225,23 @@ run_live_betting_scenario oci-sse-hidden-buffering-header "$SCRIPT" oci \
 assert_eq 0 "$RUN_RC" "OCI monitor should accept a streamed heartbeat when ingress hides its control header"
 assert_contains "$RUN_SUMMARY_FILE" 'sse_primary_heartbeat=1' 'OCI readiness should retain heartbeat evidence'
 
+run_live_betting_scenario oci-sse-pair "$SCRIPT" oci MODE=monitor STUB_FLAG_VALUE=true \
+  STUB_SSE_RENDEZVOUS=1 STUB_DIAGNOSTIC_SSE_RC=28
+assert_eq 0 "$RUN_RC" "both SSE probes must start before either finishes"
+assert_contains "$RUN_SUMMARY_FILE" 'sse_primary_heartbeat=1' 'missing public heartbeat'
+assert_contains "$RUN_SUMMARY_FILE" 'sse_diagnostic_heartbeat=1' 'missing diagnostic heartbeat at observation timeout'
+
+run_live_betting_scenario oci-sse-partial-error "$SCRIPT" oci MODE=monitor STUB_FLAG_VALUE=true \
+  STUB_DIAGNOSTIC_SSE_RC=56
+assert_eq 1 "$RUN_RC" "a stream transport error after a heartbeat must still fail"
+assert_contains "$RUN_SUMMARY_FILE" 'failed_checks=sse_contract' 'one broken stream must block readiness'
+assert_contains "$RUN_SUMMARY_FILE" 'sse_primary_status=200' 'retain independent public evidence'
+assert_contains "$RUN_SCENARIO_DIR/output/failures.txt" 'SSE request failed for diagnostic (curl 56)' 'preserve the transport error'
+
+run_live_betting_scenario oci-http-error "$SCRIPT" oci MODE=monitor STUB_FLAG_VALUE=true STUB_CURL_FAILURE=current-user
+assert_eq 1 "$RUN_RC" "a failed REST request must block readiness"
+assert_contains "$RUN_SCENARIO_DIR/output/failures.txt" 'current-user request failed for public' 'report a failed request, not a malformed response'
+
 run_live_betting_scenario oci-sse-buffering-enabled "$SCRIPT" oci \
   MODE=monitor \
   STUB_FLAG_VALUE=true \
@@ -283,4 +300,4 @@ assert_contains "$RUN_SUMMARY_FILE" 'failed_checks=mongo_workflow_parking' 'OCI 
 assert_contains "$RUN_SCENARIO_DIR/output/mongo-bet-pending-bet-update.json" '"exhausted":{"count":1,"oldestAgeSeconds":30}' 'OCI bet terminal fixture should surface exhausted counts'
 assert_contains "$RUN_SCENARIO_DIR/output/mongo-resulting-pending-moderation-result.json" '"exhausted":{"count":1,"oldestAgeSeconds":60}' 'OCI resulting pending moderation terminal fixture should surface exhausted counts'
 
-echo 'live_betting_readiness_tests=PASS stack=oci scenarios=38'
+echo 'live_betting_readiness_tests=PASS stack=oci scenarios=41'

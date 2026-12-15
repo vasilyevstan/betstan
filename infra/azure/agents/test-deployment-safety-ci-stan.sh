@@ -794,10 +794,14 @@ trusted_build_workflow_blob = "1e3118276cc4746e824303245339c25de4411c15"
 lean_build_workflow_blob = "7f036e038c780d929417ea7e9f6227bdf9d5fb89"
 native_dispatch_build_workflow_blob = "8d9f264ea75645a7eb2571bfdfa3d771d4f61c84"
 regression_build_workflow_blob = "e1235e30437714325cda6b655368eefe66bc9d76"
-retired_lane_build_workflow_blob = "f293998b1990d1896442595924963d1aa47d6fe8"
+scheduled_build_workflow_blob = "44e57da361650a3c4200bdc87ec35137610801df"
+retired_lane_build_workflow_blobs = (
+    "f293998b1990d1896442595924963d1aa47d6fe8",
+    scheduled_build_workflow_blob,
+)
 trusted_build_restoration = build_workflow_blob == trusted_build_workflow_blob
 # The legacy AKS / Docker Hub lane is retired: no Docker image job remains.
-retired_lane = build_workflow_blob == retired_lane_build_workflow_blob
+retired_lane = build_workflow_blob in retired_lane_build_workflow_blobs
 expected_oci_order = [
     "telemetry",
     "auth",
@@ -822,7 +826,7 @@ approved_action_refs = {
 if build_workflow_blob in (
     native_dispatch_build_workflow_blob,
     regression_build_workflow_blob,
-    retired_lane_build_workflow_blob,
+    *retired_lane_build_workflow_blobs,
 ):
     approved_action_refs["actions/github-script"] = "ed597411d8f924073f98dfc5c65a23a2325f34cd"
 if retired_lane:
@@ -846,7 +850,7 @@ if build_workflow_blob not in (
     lean_build_workflow_blob,
     native_dispatch_build_workflow_blob,
     regression_build_workflow_blob,
-    retired_lane_build_workflow_blob,
+    *retired_lane_build_workflow_blobs,
 ):
     fail(
         "production-build.yml is neither the trusted restoration nor "
@@ -1118,6 +1122,9 @@ all_services = [
     "auth", "bet", "backoffice", "event", "gamemaster",
     "moderation", "resulting", "slip", "telemetry", "client",
 ]
+if build_workflow_blob == scheduled_build_workflow_blob:
+    first = ["client", "resulting", "moderation"]
+    all_services = first + [service for service in all_services if service not in first]
 selector_fixtures = {
     "unrelated": (
         ["docs/wiki/Quality-Gates.md"],
@@ -1188,7 +1195,7 @@ selector_fixtures = {
 }
 if build_workflow_blob in (
     regression_build_workflow_blob,
-    retired_lane_build_workflow_blob,
+    *retired_lane_build_workflow_blobs,
 ):
     for participant in ("backoffice", "bet", "gamemaster"):
         selector_fixtures[f"transport-{participant}"] = (
