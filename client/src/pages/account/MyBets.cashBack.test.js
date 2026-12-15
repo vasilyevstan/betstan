@@ -124,12 +124,33 @@ it('shows the archived tennis pick, actual winner and recorded return on the rem
       winningSelection: 'four:1:HOME', status: 'WIN' }] })] });
   mount();
   fireEvent.click(await screen.findByRole('button', { name: /Bet details/ }));
+  expect(card().querySelector('.my-bets-pick')).toHaveTextContent('Who hits the next rally ball out? · Player A');
+  const market = card().querySelector('[data-label="Market"]');
+  expect(market).not.toHaveTextContent(/next out/i);
+  expect(within(market).getByText('Who hits the next rally ball out?')).toBeVisible();
   expect(card()).toHaveTextContent('Player A (winner: Avery)');
   expect(card()).toHaveTextContent('Rally out 4');
   expect(card()).toHaveTextContent('Remainder stake that settled: 60.00');
   expect(card()).toHaveTextContent('Settled return on remaining stake: 113.40');
   expect(card()).toHaveTextContent('Cumulative recorded nominal return: 20.00');
+  for (const value of ['hits the next rally', 'next out']) {
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value } });
+    expect(card()).toBeVisible();
+  }
   expect(axios.get.mock.calls.some(([url]) => url.startsWith('/api/event'))).toBe(false);
+});
+
+it('uses the same hitter label in the selections shown before cash-back confirmation', async () => {
+  const row = { ...bet().rows[0], eventName: 'Avery - Blair', sport: 'TENNIS', betKind: 'LIVE',
+    productName: 'next out', marketType: 'TENNIS_NEXT_OUT', oddsName: 'Blair' };
+  installApi({ bets: [bet({ betKind: 'LIVE', rows: [row] })], quote: offer => ({
+    ...offer, operation: { ...offer.operation, betKind: 'LIVE' },
+  }) });
+  mount();
+  fireEvent.click(await screen.findByRole('button', { name: 'Get cash-back offer' }));
+  fireEvent.click(await screen.findByText('Original selections, wager and odds'));
+  expect(screen.getByRole('list', { name: 'All original selections for this offer' }))
+    .toHaveTextContent('Avery - Blair · Who hits the next rally ball out? · Blair');
 });
 
 it('allows requesting a server quote for a pre-match tennis Builder but not a football custom ticket', async () => {

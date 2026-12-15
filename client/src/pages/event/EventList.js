@@ -207,9 +207,11 @@ const LiveMarketCard = ({ event, market, onSelectionPlaced, selectedSelectionKey
           <h5 className="event-market-card__name fw-semibold">{formatLiveMarketType(market.marketType)}</h5>
           <div className="event-market-meta">
             {event.sport === 'TENNIS' && market.targetLabel && <span>{market.targetLabel}</span>}
-            <span>Quote v{market.quoteVersion}</span>
-            <span>{formatMarketStatus(market.status)}</span>
-            {quoteValidLabel ? <span>Valid until {quoteValidLabel}</span> : <span>No expiry</span>}
+            {event.sport === 'TENNIS' && !isSelectable ? <span>Last quote v{market.quoteVersion}</span> : <>
+              <span>Quote v{market.quoteVersion}</span>
+              <span>{formatMarketStatus(market.status)}</span>
+              {quoteValidLabel ? <span>Valid until {quoteValidLabel}</span> : <span>No expiry</span>}
+            </>}
           </div>
         </div>
         <span className={`event-market-status event-market-status--${isSelectable ? 'open' : 'inactive'}`}>{marketAvailability}</span>

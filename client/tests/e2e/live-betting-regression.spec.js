@@ -1842,6 +1842,9 @@ test('a paused market keeps its name readable and wraps the long status below it
     const card = page.getByRole('article', { name, exact: true });
     await expect(card.getByText('Prices paused', { exact: true })).toBeVisible();
     await expect(card.getByText('Temporarily suspended', { exact: true })).toHaveCount(types.length);
+    await expect(card.getByText(/^Last quote v/)).toHaveCount(types.length);
+    await expect(card.getByText(/^(Open$|Valid until |No expiry$)/)).toHaveCount(0);
+    await expect(card.locator('.event-market-buttons button:enabled')).toHaveCount(0);
     const headers = await card.locator('.event-market-card__header').evaluateAll(nodes => nodes.map(node => ({
       header: node.getBoundingClientRect().width,
       name: node.querySelector('.event-market-card__name').getBoundingClientRect().width,
@@ -1862,6 +1865,7 @@ test('a paused market keeps its name readable and wraps the long status below it
     await feed.waitForSource();
     await feed.openAll();
     await expect(page.getByRole('article', { name, exact: true }).getByText('8 markets', { exact: true })).toBeVisible();
+    await expect(page.getByRole('article', { name, exact: true }).getByText(/^Last quote v/)).toHaveCount(0);
     for (const article of [name, 'Raptors - Sharks']) {
       const beside = await page.getByRole('article', { name: article, exact: true }).locator('.event-market-card__header')
         .evaluateAll(nodes => nodes.map(node => {
