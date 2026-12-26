@@ -17,6 +17,16 @@ export const METRICS = [
 
 export type MetricName = (typeof METRICS)[number];
 
+export const ODDS_SELECTION_METRICS = [
+  "ODDS_SELECTED_LOGGED_IN",
+  "ODDS_SELECTED_ANONYMOUS",
+] as const;
+
+export type OddsSelectionMetricName = (typeof ODDS_SELECTION_METRICS)[number];
+export type RecordedMetricName = MetricName | OddsSelectionMetricName;
+
+export const RECORDED_METRICS = [...METRICS, ...ODDS_SELECTION_METRICS] as const;
+
 export const SERVICES = [
   "auth",
   "backoffice",

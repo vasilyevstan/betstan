@@ -226,6 +226,8 @@ describe("exchange event validation", () => {
     ["auth", "USER_CREATED"],
     ["auth", "USER_LOGGED_IN"],
     ["slip", "SLIP_CREATED"],
+    ["event", "ODDS_SELECTED_LOGGED_IN"],
+    ["event", "ODDS_SELECTED_ANONYMOUS"],
   ])(
     "accepts the exact generic %s/%s pair with direct UUID and timestamp",
     (sender, metric) => {
@@ -262,6 +264,21 @@ describe("exchange event validation", () => {
       envelope(
         { metric: "SLIP_CREATED", eventId, occurredAt: timestamp },
         "auth",
+        timestamp
+      ),
+      envelope(
+        { metric: "ODDS_SELECTED_ANONYMOUS", eventId, occurredAt: timestamp },
+        "slip",
+        timestamp
+      ),
+      envelope(
+        { metric: "USER_CREATED", eventId, occurredAt: timestamp },
+        "event",
+        timestamp
+      ),
+      envelope(
+        { metric: "ODDS_SELECTED_LOGGED_IN", eventId, occurredAt: timestamp, userId: "private-owner" },
+        "event",
         timestamp
       ),
       envelope(

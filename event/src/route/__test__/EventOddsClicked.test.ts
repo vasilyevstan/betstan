@@ -14,6 +14,7 @@ import {
 import { LiveMarketType, TeamSide } from "../../compat/LiveContract";
 import EventOddsSelectedPublisher from "../../messaging/publisher/EventOddsSelectedPublisher";
 import { setAdminSessionVerifierForTests } from "../../service/VerifyAdminSession";
+import * as telemetry from "../../service/TelemetryReporter";
 
 const buildSessionCookie = (role: "USER" | "ADMIN") => {
   const token = jwt.sign(
@@ -107,6 +108,75 @@ const preMatchProducts = [
     ],
   },
 ];
+
+describe("accepted odds-selection telemetry", () => {
+  let report: jest.SpyInstance;
+  beforeEach(() => {
+    report = jest.spyOn(telemetry, "reportOddsSelected").mockImplementation(() => {});
+  });
+  afterEach(() => report.mockRestore());
+
+  it.each([
+    ["pre-match", false], ["pre-match", true],
+    ["live", false], ["live", true],
+  ])("classifies %s requests from authentication, not the guest principal (%s)", async (kind, loggedIn) => {
+    if (kind === "live") await createLiveEvent();
+    else await createPreMatchEvent();
+    const body = kind === "live"
+      ? { eventId: "test-event-id", marketId: "market-1", marketVersion: 2, quoteVersion: 4, selectionId: "home" }
+      : { eventId: "test-event-id", productId: "product-1", oddsId: "odds-1" };
+    const selection = request(app).post("/api/event/odds").send({
+      ...body, userId: "submitted-owner", loginState: loggedIn ? "anonymous" : "logged_in",
+    });
+    if (loggedIn) selection.set("Cookie", buildSessionCookie("USER"));
+    else selection.set("Cookie", `betstan_guest=${"a".repeat(32)}`);
+    await selection.expect(200);
+    expect(report).toHaveBeenCalledTimes(1);
+    const published = (EventOddsSelectedPublisher.prototype.publish as jest.Mock).mock.calls[0][0];
+    expect(report).toHaveBeenCalledWith(loggedIn, new Date(published.data.selectedAt));
+    if (!loggedIn) expect(published.data.userId).toMatch(/^guest:/);
+  });
+
+  it("counts separate accepted requests but not rejected selections", async () => {
+    await createPreMatchEvent();
+    const body = { eventId: "test-event-id", productId: "product-1", oddsId: "odds-1" };
+    for (let index = 0; index < 2; index += 1) {
+      await request(app).post("/api/event/odds").send(body).expect(200);
+    }
+    await request(app).post("/api/event/odds")
+      .send({ ...body, oddsId: "missing-odds" }).expect(400);
+    expect(report).toHaveBeenCalledTimes(2);
+    expect(EventOddsSelectedPublisher.prototype.publish).toHaveBeenCalledTimes(2);
+  });
+
+  it("preserves acceptance and the guest cookie when reporting throws", async () => {
+    await createPreMatchEvent();
+    report.mockImplementationOnce(() => { throw new Error("private telemetry"); });
+    const logger = jest.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const response = await request(app).post("/api/event/odds").send({
+        eventId: "test-event-id", productId: "product-1", oddsId: "odds-1",
+      }).expect(200);
+      expect(response.headers["set-cookie"]).toEqual(
+        expect.arrayContaining([expect.stringContaining("betstan_guest=")])
+      );
+      expect(EventOddsSelectedPublisher.prototype.publish).toHaveBeenCalledTimes(1);
+      expect(logger).toHaveBeenCalledWith("event_telemetry_publish_failed");
+    } finally {
+      logger.mockRestore();
+    }
+  });
+
+  it("does not report an unauthorized offline selection", async () => {
+    const event = await createPreMatchEvent();
+    event.visibility = EventVisibility.OFFLINE;
+    await event.save();
+    await request(app).post("/api/event/odds").send({
+      eventId: "test-event-id", productId: "product-1", oddsId: "odds-1",
+    }).expect(401);
+    expect(report).not.toHaveBeenCalled();
+  });
+});
 
 it("refuses direct live selection for a pre-match-only event even if a stale live market exists", async () => {
   const event = await createLiveEvent();

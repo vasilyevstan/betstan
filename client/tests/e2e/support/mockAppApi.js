@@ -147,6 +147,34 @@ const createTelemetryHourly = (metric, date, summary = createTelemetrySummary())
   };
 };
 
+const createOddsSelectionSummary = () => {
+  const { generatedAt, dates } = createTelemetrySummary();
+  return {
+    generatedAt,
+    dates,
+    series: ['logged_in', 'anonymous'].map((loginState, index) => ({
+      loginState, values: dates.map((_, dateIndex) => (index + 1) * (dateIndex + 1)),
+    })),
+  };
+};
+
+const createOddsSelectionHourly = (date, summary) => ({
+  generatedAt: summary.generatedAt,
+  date,
+  hours: Array.from({ length: 24 }, (_, hour) => (
+    `${date}T${String(hour).padStart(2, '0')}:00:00.000Z`
+  )),
+  series: summary.series.map(({ loginState, values }) => {
+    const total = values[summary.dates.indexOf(date)] ?? 0;
+    return {
+      loginState,
+      values: Array.from({ length: 24 }, (_, hour) => (
+        Math.floor(total / 24) + (hour < total % 24 ? 1 : 0)
+      )),
+    };
+  }),
+});
+
 const getSelectionName = (side, event) => {
   if (side === 'HOME') {
     return event.home;
@@ -411,6 +439,8 @@ const createShellMockState = ({ loginError = null, signupError = null, forgotPas
     },
     telemetrySummary: createTelemetrySummary(),
     telemetryHourlyResponses: {},
+    oddsSelectionSummary: createOddsSelectionSummary(),
+    oddsSelectionHourlyResponses: {},
     auth: {
       loginError,
       signupError,
@@ -875,6 +905,28 @@ const installAppApiMocks = async (page, state) => {
       }
       if (response?.wait) await response.wait;
       await fulfillJson(route, snapshot, response?.status || 200);
+      return;
+    }
+
+    if (key === 'GET /api/telemetry/odds-selections/summary') {
+      const response = state.oddsSelectionSummaryResponse;
+      const snapshot = deepClone(response?.body ?? state.oddsSelectionSummary);
+      if (response?.wait) await response.wait;
+      await fulfillJson(route, snapshot, response?.status || 200);
+      return;
+    }
+
+    const selectionDay = pathname.match(/^\/api\/telemetry\/odds-selections\/days\/([^/]+)$/);
+    if (method === 'GET' && selectionDay) {
+      const date = selectionDay[1];
+      const response = state.oddsSelectionHourlyResponses?.[date];
+      const valid = state.oddsSelectionSummary.dates?.includes(date)
+        && !new URL(route.request().url()).search;
+      const snapshot = deepClone(response?.body ?? (valid
+        ? createOddsSelectionHourly(date, state.oddsSelectionSummary)
+        : { error: 'Invalid request' }));
+      if (response?.wait) await response.wait;
+      await fulfillJson(route, snapshot, response?.status || (valid ? 200 : 400));
       return;
     }
 

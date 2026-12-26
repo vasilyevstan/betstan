@@ -6,10 +6,15 @@ import { MetricRecorder, MongoMetricRecorder } from "./service/Recorder";
 import {
   buildMetricSummary,
   buildHourlyMetricSummary,
+  buildHourlyOddsSelectionSummary,
+  buildOddsSelectionSummary,
   HourlyMetricSummary,
+  HourlyOddsSelectionSummary,
   HourlySummaryStore,
   MetricValues,
   MongoSummaryStore,
+  OddsSelectionHourlyStore,
+  OddsSelectionSummary,
   parseHourlyDay,
   SummaryStore,
 } from "./service/Summary";
@@ -20,6 +25,7 @@ export interface AppDependencies {
   };
   health: HealthService;
   hourlyStore: HourlySummaryStore;
+  oddsSelectionHourlyStore: OddsSelectionHourlyStore;
   processClock: {
     nowMs(): number;
   };
@@ -32,6 +38,7 @@ const defaultDependencies = (): AppDependencies => ({
   clock: { now: () => new Date() },
   health: new HealthService(),
   hourlyStore: new MongoSummaryStore(),
+  oddsSelectionHourlyStore: new MongoSummaryStore(),
   processClock: { nowMs: () => Date.now() },
   recorder: new MongoMetricRecorder(),
   summaryStore: new MongoSummaryStore(),
@@ -139,7 +146,16 @@ export const createApp = (
     2,
     () => dependencies.processClock.nowMs()
   );
-  const hourlyInFlight = new Map<string, Promise<HourlyMetricSummary>>();
+  const takeOddsSelectionSummaryToken = createTokenBucket(
+    10, 2, () => dependencies.processClock.nowMs()
+  );
+  const hourlyInFlight = new Map<
+    string, Promise<HourlyMetricSummary | HourlyOddsSelectionSummary>
+  >();
+  let cachedOddsSelectionSummary:
+    | { expiresAt: number; response: OddsSelectionSummary }
+    | undefined;
+  let oddsSelectionSummaryInFlight: Promise<OddsSelectionSummary> | undefined;
   let cachedSummary:
     | {
       expiresAt: number;
@@ -180,6 +196,28 @@ export const createApp = (
       summaryInFlight = undefined;
     });
     return summaryInFlight;
+  };
+
+  const getOddsSelectionSummary = (): Promise<OddsSelectionSummary> => {
+    const now = dependencies.processClock.nowMs();
+    if (cachedOddsSelectionSummary && now < cachedOddsSelectionSummary.expiresAt) {
+      return Promise.resolve(cachedOddsSelectionSummary.response);
+    }
+    if (oddsSelectionSummaryInFlight) return oddsSelectionSummaryInFlight;
+    const refresh = Promise.resolve().then(async () => {
+      const response = await buildOddsSelectionSummary(
+        dependencies.clock.now(), dependencies.summaryStore
+      );
+      cachedOddsSelectionSummary = {
+        expiresAt: dependencies.processClock.nowMs() + SUMMARY_CACHE_DURATION_MS,
+        response,
+      };
+      return response;
+    });
+    oddsSelectionSummaryInFlight = refresh.finally(() => {
+      oddsSelectionSummaryInFlight = undefined;
+    });
+    return oddsSelectionSummaryInFlight;
   };
 
   app.post(
@@ -246,6 +284,52 @@ export const createApp = (
           .status(503)
           .send({ error: "Telemetry temporarily unavailable" });
       }
+    }
+  );
+
+  app.get(
+    "/api/telemetry/odds-selections/summary",
+    rateLimit(takeOddsSelectionSummaryToken),
+    async (req, res) => {
+      if (req.originalUrl.includes("?")) return invalidRequest(res);
+      try {
+        return res.send(await getOddsSelectionSummary());
+      } catch {
+        return res.status(503).send({ error: "Telemetry temporarily unavailable" });
+      }
+    }
+  );
+
+  app.get(
+    "/api/telemetry/odds-selections/days/:date",
+    rateLimit(takeHourlyToken),
+    (req, res, next) => {
+      const generatedAt = dependencies.clock.now();
+      const { date } = req.params;
+      if (req.originalUrl.includes("?") || !parseHourlyDay(date, generatedAt)) {
+        return invalidRequest(res);
+      }
+      const key = `odds-selections/${date}`;
+      let computation = hourlyInFlight.get(key);
+      if (!computation) {
+        if (hourlyInFlight.size >= 8) {
+          return res.set("Retry-After", "1").status(429)
+            .send({ error: "Too many requests" });
+        }
+        const reserved = Promise.resolve()
+          .then(() => buildHourlyOddsSelectionSummary(
+            generatedAt, date, dependencies.oddsSelectionHourlyStore
+          ))
+          .finally(() => {
+            if (hourlyInFlight.get(key) === reserved) hourlyInFlight.delete(key);
+          });
+        hourlyInFlight.set(key, reserved);
+        computation = reserved;
+      }
+      return computation.then(
+        (summary) => res.send(summary),
+        () => res.status(503).send({ error: "Telemetry temporarily unavailable" })
+      ).catch(next);
     }
   );
 
