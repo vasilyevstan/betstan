@@ -9,7 +9,6 @@ import { EventScheduler } from "./scheduler/EventScheduler";
 import { MarketConfiguredListener } from "./messaging/listener/MarketConfiguredListener";
 import { MarketProjectionService } from "./service/MarketProjectionService";
 import { MarketProjection, MarketQuote } from "./model/Market";
-import { initializeEventTelemetry } from "./service/TelemetryReporter";
 
 type InitialisableListener = {
   init(): Promise<void>;
@@ -83,7 +82,6 @@ const startUp = async () => {
     console.log("Connecting to: ", process.env.RABBITMQ_URI);
     await messengerWrapper.connect(process.env.RABBITMQ_URI);
     rabbitConnection = messengerWrapper.connection;
-    initializeEventTelemetry(messengerWrapper.connection);
     runtimeHealth.brokerConnected = true;
     if ("on" in rabbitConnection && typeof rabbitConnection.on === "function") {
       const brokerFailed = () => {
