@@ -26,7 +26,7 @@ For the service map and message catalog, see [[Architecture]] and
 | Settlement and payout | Resulting | Bet, Event, Gamemaster |
 | Cash back (deployment-gated) | Resulting | Bet, Backoffice, Gamemaster, Client |
 | Public event projection | Event | Client |
-| Public operational summaries | Telemetry | Client, Auth, Slip, Resulting, Gamemaster |
+| Public operational summaries | Telemetry | Client, Event, Auth, Slip, Resulting, Gamemaster |
 
 ## User creation and login sessions
 
@@ -849,7 +849,7 @@ verification, and recovery boundaries are described in
 
 Telemetry is an observer, not an account, betting, moderation, or settlement
 authority. The browser reports entry to Events or Backoffice directly over
-HTTP. Auth and Slip send small activity reports through RabbitMQ; Telemetry
+HTTP. Auth, Slip and Event send small activity reports through RabbitMQ; Telemetry
 also consumes existing submission, final-slip settlement, and live-update
 facts without changing their business consumers.
 
@@ -876,6 +876,32 @@ Reports contain no visitor identity, so counts cannot
 measure unique people, sessions, or conversion. Reporting failures do not
 block navigation, signup, login, or draft creation.
 
+### Odds selections by login state
+
+The separate **Odds selections** chart counts observed odds-selection requests
+accepted by Event, including public pre-match and LIVE selections and the
+existing tennis path. It is not a split of `SLIP_CREATED`: that counter still
+excludes guest drafts and counts new authenticated draft inserts only.
+
+Event classifies each accepted request as **Logged in** or **Anonymous** using
+the authenticated user present at acceptance. A guest principal is not proof of
+login. Later login or logout does not reclassify an earlier observation.
+Rejected requests do not count; separate accepted requests count separately,
+including repeated requests for the same selection or an existing draft.
+
+The two internal metrics are `ODDS_SELECTED_LOGGED_IN` and
+`ODDS_SELECTED_ANONYMOUS`. They do not extend either the eight-metric v1 or
+ten-metric v2 inventory. Each emitted report contains only an immutable random
+report ID, metric and captured server occurrence time. These records contain
+no user or guest principal, cookie, session identifier, IP address or selection
+payload. Redelivery of the same report ID cannot increment it again.
+
+Reporting uses an optional, best-effort RabbitMQ channel and does not gate Event
+readiness, request acceptance or business publication. Counts are not unique
+people, conversion, submitted bets or complete traffic accounting. Historical
+selections are not backfilled, and zero means no recorded observations, not
+verified absence of activity. Records retain the existing 30-day TTL eligibility.
+
 ### Public API and dashboard
 
 - `POST /api/telemetry/page-view` accepts JSON with exactly one `page` field:
@@ -888,15 +914,29 @@ block navigation, signup, login, or draft creation.
 - Opting into `?metricsVersion=2` adds the two new page metrics, for ten ordered
   metrics. Verified v1 compatibility labels those metrics unavailable, never
   zero; genuine failures and malformed summaries remain errors.
+- `GET /api/telemetry/odds-selections/summary` returns exactly `generatedAt`,
+  fourteen ascending UTC `dates`, and `series`.
+- `GET /api/telemetry/odds-selections/days/:date` returns exactly `generatedAt`,
+  the canonical retained UTC `date`, twenty-four UTC `hours`, and `series`.
+  Both odds-selection responses have exactly two ordered entries:
+  `{ loginState: "logged_in", values: [...] }`, then
+  `{ loginState: "anonymous", values: [...] }`. Counts are nonnegative safe
+  integers aligned with the response's buckets; the Client computes their
+  safe totals. Neither endpoint changes the legacy metric or health response.
 - Missing daily observations are zero-filled. A successful all-zero summary
   is not an error or evidence that no business activity occurred.
-- Both routes are public and have separate global, process-local request
+- The public routes have bounded global, process-local request
   limits. Invalid input returns a sanitized `400`, rate limiting returns
   `429`, and recording or summary failure returns a sanitized `503`.
 - A five-second server cache covers the complete summary, including health;
   concurrent cache misses share one refresh. The `/telemetry` UI loads on
   entry and on explicit **Refresh**, without polling, and retains the last
   successful snapshot when refresh fails.
+- The odds-selection overview has independent five-second caching and
+  coalescing. Its hourly reads share the existing overall eight-key in-flight
+  ceiling and hourly rate limit, rather than creating a second capacity pool.
+  Each accepted daily/hourly response has its own bucket inventory and
+  generation time; independently read totals need not match.
 - Daily and hourly MongoDB aggregations use a five-second driver deadline,
   including its server-side execution budget. A timed-out daily query releases
   the shared refresh and follows the existing sanitized `503` contract, so a
@@ -933,6 +973,12 @@ distributed tracing is implemented by this service. Those would be separate
 future changes, not implied capabilities or a committed roadmap. The
 separately reserved CI coverage-telemetry foundation in [[Quality Gates]] is
 not this application service.
+
+Make the compatible Telemetry consumer and read APIs available before activating
+the Event producer, then the Client. Older consumers reject unknown metrics.
+An older backend leaves only the new chart unavailable; it does not hide legacy
+graphs or health. Roll back the producer before the reader if necessary, without
+deleting observations or changing the shared betting-event package.
 
 See [[Architecture]] for storage and retention, [[Message Flows]] for
 delivery and legacy timestamp rules, [[Security]] for the privacy boundary,

@@ -16,7 +16,7 @@ for (const [name, viewport] of Object.entries(viewports)) {
         await page.goto(`${route}?theme=${theme}`);
         await expect(page.getByRole('navigation', { name: 'Primary navigation' })).toBeVisible();
         if (route === '/telemetry') {
-          await page.locator('.telemetry-metric__date-button').last().click();
+          await page.locator('.telemetry-metric').first().locator('.telemetry-metric__date-button').last().click();
           await expect(page.locator('.telemetry-metric__values--hourly data')).toHaveCount(24);
         }
         const evidence = await page.evaluate(() => {

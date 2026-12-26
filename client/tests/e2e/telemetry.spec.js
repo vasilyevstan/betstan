@@ -543,7 +543,7 @@ const expectMixedState = async (page) => {
   await expect(first.getByText(/In progress/)).toBeVisible();
   await expect(cards.nth(1).locator('rect')).toHaveCount(14);
   await expect(first.locator('ol button')).toHaveCount(0);
-  await expect(page.locator('.telemetry-metric__values .telemetry-metric__pair')).toHaveCount(150);
+  await expect(page.locator('.telemetry-metric__values .telemetry-metric__pair')).toHaveCount(164);
   await expectMetricContentsInsideCards(cards);
   await expectSiblingBoxesDoNotIntersect(cards, 'mixed metric cards');
   await expectRequiredLabelsNotClipped(page);
@@ -972,9 +972,9 @@ const expectTelemetryLayout = async (page, viewport) => {
     name: 'Telemetry and service health',
     level: 1,
   })).toBeVisible();
-  await expect(page.locator('.telemetry-metric')).toHaveCount(10);
+  await expect(page.locator('.telemetry-metric')).toHaveCount(11);
   await expect(page.locator('.telemetry-health__item')).toHaveCount(10);
-  await expect(page.locator('.telemetry-metric__values .telemetry-metric__pair')).toHaveCount(140);
+  await expect(page.locator('.telemetry-metric__values .telemetry-metric__pair')).toHaveCount(154);
   await expect(page.locator('.scoreboard')).toHaveCount(0);
   await expect(page.locator('.slip-boards')).toHaveCount(0);
 
@@ -1004,7 +1004,8 @@ const expectRefreshFocusAfterSuccessAndFailure = async (page, state) => {
   const validSummary = state.telemetrySummary;
 
   await refresh.click();
-  await expect(page.getByRole('status')).toHaveText('Telemetry refreshed.');
+  await expect(page.locator('.telemetry-page > [role="status"].telemetry-notice--success'))
+    .toHaveText('Telemetry refreshed.');
   await expect(refresh).toBeFocused();
   const { successBorders } = await getContrastEvidence(page);
   expect(successBorders).toHaveLength(1);
@@ -1013,12 +1014,182 @@ const expectRefreshFocusAfterSuccessAndFailure = async (page, state) => {
 
   state.telemetrySummary = {};
   await refresh.click();
-  await expect(page.getByRole('alert')).toHaveText(
+  await expect(page.locator('.telemetry-page > [role="alert"]')).toHaveText(
     `Refresh failed. Showing data generated at ${validSummary.generatedAt}.`
   );
   await expect(refresh).toBeFocused();
   state.telemetrySummary = validSummary;
 };
+
+test('Odds selections stacks exact counts, neutral patterns and UTC drill-down', async ({ page }, testInfo) => {
+  await installFakeEventSource(page);
+  const state = createShellMockState();
+  await installAppApiMocks(page, state);
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  await page.goto('/telemetry?ui=v2&theme=dark');
+  const card = page.locator('.telemetry-metric--stacked');
+  await expect(card.locator('.telemetry-metric__date-button')).toHaveCount(14);
+  const button = card.locator('.telemetry-metric__date-button').last();
+  await expect(button.locator('data')).toHaveText(['42', '14', '28']);
+  expect(await card.locator('.telemetry-metric__viewport').evaluate(
+    (element) => element.scrollHeight - element.clientHeight
+  )).toBeLessThanOrEqual(1);
+  const paint = await card.evaluate((element) => {
+    const anonymous = [...element.querySelectorAll('.telemetry-selection__segment--anonymous')].at(-1);
+    const logged = [...element.querySelectorAll('.telemetry-selection__segment--logged-in')].at(-1);
+    return {
+      loggedInHeight: Number(logged.getAttribute('height')),
+      anonymousHeight: Number(anonymous.getAttribute('height')),
+      loggedInFill: getComputedStyle(logged).fill,
+      anonymousFill: getComputedStyle(anonymous).fill,
+      anonymousStroke: getComputedStyle(anonymous).stroke,
+      text: getComputedStyle(element.querySelector('.telemetry-selection__coverage')).color,
+    };
+  });
+  expect(paint.loggedInHeight).toBeCloseTo(92 / 3);
+  expect(paint.anonymousHeight).toBeCloseTo(184 / 3);
+  expect(paint.loggedInFill).toBe(paint.text);
+  expect(paint.anonymousStroke).toBe(paint.text);
+  expect(paint.anonymousFill).toContain('telemetry-metric-pattern-odds-selections');
+  await card.screenshot({ path: testInfo.outputPath('odds-selections-desktop-dark.png') });
+
+  await button.scrollIntoViewIfNeeded();
+  await page.mouse.move(0, 0);
+  await page.evaluate(() => new Promise((resolve) => {
+    document.activeElement?.blur();
+    requestAnimationFrame(() => requestAnimationFrame(resolve));
+  }));
+  await button.focus();
+  await expect(card.getByRole('tooltip')).toBeVisible();
+  await expect(card.getByRole('tooltip').locator('data')).toHaveText(['42', '14', '28']);
+  await page.keyboard.press('Escape');
+  await expect(card.getByRole('tooltip')).toHaveCount(0);
+  await button.press('Enter');
+  const list = card.getByRole('list', { name: 'Odds selections hourly UTC values' });
+  await expect(list.locator('li')).toHaveCount(24);
+  await expect(list.locator('li').first().locator('data')).toHaveText(['3', '1', '2']);
+  await expect(list.locator('li').last().locator('data')).toHaveText(['1', '0', '1']);
+  await expect(card.getByRole('button', { name: 'Back to 14 days' })).toBeFocused();
+  await expect(card.getByText(/In progress/)).toBeVisible();
+  await card.screenshot({ path: testInfo.outputPath('odds-selections-hourly-desktop-dark.png') });
+  await card.getByRole('button', { name: 'Back to 14 days' }).click();
+  await expect(card.locator('.telemetry-metric__date-button').last()).toBeFocused();
+  expect(state.requestCount('POST /api/telemetry/page-view')).toBe(0);
+});
+
+test('Odds selections phone values fit anonymous-only, zero and large-count data', async ({ page }, testInfo) => {
+  await installFakeEventSource(page);
+  const state = createShellMockState();
+  await installAppApiMocks(page, state);
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const [loggedIn, anonymous, scenario] of [
+    [0, 4, 'anonymous-only'],
+    [0, 0, 'zero'],
+    [Number.MAX_SAFE_INTEGER - 1, 1, 'large'],
+  ]) {
+    state.oddsSelectionSummary.series[0].values = state.oddsSelectionSummary.dates
+      .map((_, index) => index === 13 ? loggedIn : 0);
+    state.oddsSelectionSummary.series[1].values = state.oddsSelectionSummary.dates
+      .map((_, index) => index === 13 ? anonymous : 0);
+    await page.goto('/telemetry?ui=v3&theme=light');
+    const card = page.locator('.telemetry-metric--stacked');
+    await expect(card.locator('.telemetry-metric__date-button')).toHaveCount(14);
+    const button = card.locator('.telemetry-metric__date-button').last();
+    await expect(button.locator('data')).toHaveText([
+      String(loggedIn + anonymous), String(loggedIn), String(anonymous),
+    ]);
+    if (loggedIn === 0) {
+      await expect(card.locator('.telemetry-selection__segment--logged-in').last()).toHaveAttribute('height', '0');
+    }
+    if (anonymous === 0) {
+      await expect(card.locator('.telemetry-selection__segment--anonymous').last()).toHaveAttribute('height', '0');
+    }
+    if (scenario !== 'large') {
+      expect(await card.locator('.telemetry-metric__viewport').evaluate(
+        (element) => element.scrollHeight - element.clientHeight
+      )).toBeLessThanOrEqual(1);
+    }
+    await expectNoScrollOverflow(page.locator('html'), `odds selections ${scenario} document`);
+    await expectNoScrollOverflow(card.locator('.telemetry-metric__values, .telemetry-metric__date-button'),
+      `odds selections ${scenario} values`);
+    await expectMetricContentsInsideCards(card);
+    await expectRequiredLabelsNotClipped(card);
+    await button.scrollIntoViewIfNeeded();
+    await page.mouse.move(0, 0);
+    await page.evaluate(() => new Promise((resolve) => {
+      document.activeElement?.blur();
+      requestAnimationFrame(() => requestAnimationFrame(resolve));
+    }));
+    expect(await page.locator('.skip-link').evaluate(
+      (element) => element.getBoundingClientRect().bottom
+    )).toBeLessThanOrEqual(0);
+    await card.screenshot({
+      path: testInfo.outputPath(`odds-selections-phone-light-${scenario}.png`),
+      // Chromium includes off-viewport fixed elements in tall element captures.
+      style: '.skip-link:not(:focus) { visibility: hidden; }',
+    });
+    if (scenario === 'large') {
+      const date = state.oddsSelectionSummary.dates[13];
+      state.oddsSelectionHourlyResponses[date] = { body: {
+        generatedAt: state.oddsSelectionSummary.generatedAt,
+        date,
+        hours: Array.from({ length: 24 }, (_, hour) => (
+          `${date}T${String(hour).padStart(2, '0')}:00:00.000Z`
+        )),
+        series: [
+          { loginState: 'logged_in', values: Array.from({ length: 24 }, (_, hour) => hour === 0 ? loggedIn : 0) },
+          { loginState: 'anonymous', values: Array.from({ length: 24 }, (_, hour) => hour === 0 ? anonymous : 0) },
+        ],
+      } };
+      await button.click();
+      const list = card.getByRole('list', { name: 'Odds selections hourly UTC values' });
+      await expect(list.locator('li')).toHaveCount(24);
+      await expect(list.locator('li').first().locator('data')).toHaveText([
+        String(loggedIn + anonymous), String(loggedIn), String(anonymous),
+      ]);
+      await expectNoScrollOverflow(list, 'large hourly odds selections');
+      await expectRequiredLabelsNotClipped(card);
+    }
+  }
+});
+
+test('Odds selections failures stay isolated and refresh notices preserve card geometry', async ({ page }) => {
+  await installFakeEventSource(page);
+  const state = createShellMockState();
+  await installAppApiMocks(page, state);
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  state.oddsSelectionSummaryResponse = { status: 404, body: { error: 'Unavailable' } };
+  await page.goto('/telemetry?ui=v1&theme=light');
+  let card = page.locator('.telemetry-metric').filter({
+    has: page.getByRole('heading', { name: 'Odds selections', level: 3 }),
+  });
+  await expect(card.getByRole('alert')).toHaveText(/Odds selection data is unavailable/);
+  await expect(card.locator('svg')).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Slips created', level: 3 })).toBeVisible();
+  await expect(page.locator('.telemetry-health__item')).toHaveCount(10);
+  await expect(page.locator('.telemetry-metric__pair')).toHaveCount(140);
+  state.oddsSelectionSummaryResponse = undefined;
+  await card.getByRole('button', { name: 'Retry' }).click();
+  card = page.locator('.telemetry-metric--stacked');
+  await expect(card.locator('.telemetry-metric__date-button')).toHaveCount(14);
+  const before = await card.boundingBox();
+  let release;
+  state.oddsSelectionSummaryResponse = {
+    status: 503,
+    body: { error: 'Unavailable' },
+    wait: new Promise((resolve) => { release = resolve; }),
+  };
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await expect(card.getByRole('status')).toHaveText(/Refreshing odds selection overview/);
+  expect((await card.boundingBox()).height).toBeCloseTo(before.height);
+  release();
+  await expect(card.getByRole('alert')).toHaveText(/Showing the last accepted snapshot/);
+  await expect(page.getByText(/Refresh failed for some telemetry data/)).toBeVisible();
+  expect((await card.boundingBox()).height).toBeCloseTo(before.height);
+  await expect(card.locator('.telemetry-metric__date-button').last().locator('data'))
+    .toHaveText(['42', '14', '28']);
+  await expect(page.getByRole('heading', { name: 'Slips created', level: 3 })).toBeVisible();
+});
 
 test('live betting health is truthful and fits desktop and mobile', async ({ page }, testInfo) => {
   await installFakeEventSource(page);
@@ -1148,7 +1319,8 @@ test('compact frame remains stable at breakpoints, intermediate widths and 200% 
   ]) {
     await page.setViewportSize({ width: scenario.width, height: 1000 });
     await page.goto('/telemetry?ui=v2&theme=light');
-    await expect(page.locator('.telemetry-metric')).toHaveCount(10);
+    await expect(page.locator('.telemetry-metric')).toHaveCount(11);
+    await expect(page.locator('.telemetry-metric--stacked .telemetry-metric__pair')).toHaveCount(14);
     if (scenario.textZoom) {
       // Hold the unrelated raster wordmark's geometry constant. Its rem-based
       // width otherwise overflows the shell before any local card is involved.
@@ -1177,7 +1349,8 @@ test.describe('compact frame at 200% zoom-equivalent viewport', () => {
     const state = createShellMockState();
     await installAppApiMocks(page, state);
     await page.goto('/telemetry?ui=v3&theme=dark');
-    await expect(page.locator('.telemetry-metric')).toHaveCount(10);
+    await expect(page.locator('.telemetry-metric')).toHaveCount(11);
+    await expect(page.locator('.telemetry-metric--stacked .telemetry-metric__pair')).toHaveCount(14);
     await expectStableCardStates(page, state, '800x500-css/200%-zoom-equivalent');
     await expectMetricContentsInsideCards(page.locator('.telemetry-metric'));
     await expectRequiredLabelsNotClipped(page.locator('.telemetry-metrics'));
@@ -1282,7 +1455,7 @@ test('exact tooltip date/time bucket identity and amount in both modes preserve 
   await page.setViewportSize({ width: 1600, height: 1000 });
   await page.goto('/telemetry?ui=v3&theme=dark');
   const cards = page.locator('.telemetry-metric');
-  await expect(cards).toHaveCount(10);
+  await expect(cards).toHaveCount(11);
   for (let index = 0; index < 10; index += 1) {
     await expectTooltipGeometry(page, cards.nth(index), cards.nth(index).locator('rect').first(),
       state.telemetrySummary.dates[0], state.telemetrySummary.metrics[index].values[0]);

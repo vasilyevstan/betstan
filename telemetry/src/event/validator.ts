@@ -1,5 +1,5 @@
 import { createHash } from "crypto";
-import { MetricName } from "../domain/metrics";
+import { ODDS_SELECTION_METRICS, RecordedMetricName } from "../domain/metrics";
 import { RecordMetric } from "../service/Recorder";
 
 export const EXCHANGES = [
@@ -62,7 +62,9 @@ const validateGeneric = (
       ? ["USER_CREATED", "USER_LOGGED_IN"]
       : root.sender === "slip"
         ? ["SLIP_CREATED"]
-        : [];
+        : root.sender === "event"
+          ? [...ODDS_SELECTION_METRICS]
+          : [];
 
   if (!allowed.includes(data.metric)) {
     return undefined;
@@ -75,7 +77,7 @@ const validateGeneric = (
 
   return {
     _id: data.eventId,
-    metric: data.metric as MetricName,
+    metric: data.metric as RecordedMetricName,
     occurredAt,
   };
 };
