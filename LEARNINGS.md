@@ -16,6 +16,7 @@ Working guide, not policy: [CONTRIBUTING.md](CONTRIBUTING.md) owns rules, [agent
 - `common/` source is ahead of consumer pins: validate packed bytes and lock-exact rolling combinations. Teach readers a value before activating its producer.
 - Keep presentation metadata out of persisted objects that predecessor writers copy.
 - Persist publication intent; duplicates, delays and reordering are normal. Broker readiness is not consumer readiness.
+- Attach optional AMQP channel error/close handlers before awaiting declarations. An unhandled amqplib channel error can close the shared connection; promise-rejection mocks do not prove business-channel isolation.
 - A new listener needs its `oci_application_rabbitmq_queue_names` entry, or the deploy fails fenced.
 - Scope mutations atomically by identity, owner, state, revision and fingerprint; handle versionless rows and empty terminal aggregates.
 

@@ -1,9 +1,9 @@
-import { MetricName } from "../domain/metrics";
+import { RecordedMetricName } from "../domain/metrics";
 import { TelemetryRecordModel } from "../model/TelemetryRecord";
 
 export interface RecordMetric {
   _id: string;
-  metric: MetricName;
+  metric: RecordedMetricName;
   occurredAt: Date;
 }
 

@@ -1,9 +1,9 @@
 import mongoose from "mongoose";
-import { METRICS, MetricName } from "../domain/metrics";
+import { RECORDED_METRICS, RecordedMetricName } from "../domain/metrics";
 
 export interface TelemetryRecord {
   _id: string;
-  metric: MetricName;
+  metric: RecordedMetricName;
   occurredAt: Date;
 }
 
@@ -15,7 +15,7 @@ const telemetryRecordSchema = new mongoose.Schema<TelemetryRecord>(
     },
     metric: {
       type: String,
-      enum: METRICS,
+      enum: RECORDED_METRICS,
       required: true,
     },
     occurredAt: {

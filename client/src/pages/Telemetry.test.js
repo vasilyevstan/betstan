@@ -5,10 +5,22 @@ import nativeUserEvent from '@testing-library/user-event';
 import { MemoryRouter, useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import Telemetry from './Telemetry';
+import OddsSelections from './OddsSelections';
 
 jest.mock('axios', () => ({
   get: jest.fn(),
 }));
+
+jest.mock('./OddsSelections', () => {
+  const React = jest.requireActual('react');
+  const refresh = jest.fn();
+  const Component = React.forwardRef((_, ref) => {
+    React.useImperativeHandle(ref, () => ({ refresh }));
+    return null;
+  });
+  Component.refresh = refresh;
+  return { __esModule: true, default: Component };
+});
 
 // The locked user-event v13 uses a separate DOM-testing-library instance.
 // Wrap native interaction sequences in React's act, not just their assertions.
@@ -218,6 +230,18 @@ describe('Telemetry', () => {
 
   beforeEach(() => {
     axios.get.mockReset();
+    OddsSelections.refresh.mockReset().mockResolvedValue('success');
+  });
+
+  it('includes the independent odds-selection result in the Refresh batch', async () => {
+    axios.get.mockResolvedValue({ data: createSummary() });
+    renderTelemetry();
+    await screen.findByRole('heading', { name: 'Slips created', level: 3 });
+    OddsSelections.refresh.mockResolvedValue('failed');
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Refresh failed for some telemetry data');
+    expect(OddsSelections.refresh).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('heading', { name: 'Slips created', level: 3 })).toBeInTheDocument();
   });
 
   it('shows the bounded initial loading and sanitized initial error states', async () => {

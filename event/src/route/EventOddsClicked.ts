@@ -14,8 +14,17 @@ import { LiveMarketType, TeamSide } from "../compat/LiveContract";
 import EventOddsSelectedPublisher from "../messaging/publisher/EventOddsSelectedPublisher";
 import { verifyAdminRequest } from "../service/VerifyAdminSession";
 import { refreshGuestCookie, resolveOddsPrincipal } from "../service/GuestIdentity";
+import { reportOddsSelected } from "../service/TelemetryReporter";
 
 const router = express.Router();
+
+const reportAcceptedSelection = (req: Request, occurredAt: Date): void => {
+  try {
+    reportOddsSelected(Boolean(req.currentUser?.id), occurredAt);
+  } catch {
+    console.error("event_telemetry_publish_failed");
+  }
+};
 
 const LIVE_MARKET_NAMES: Record<LiveMarketType, string> = {
   [LiveMarketType.NEXT_YELLOW_CARD]: "Next Yellow Card",
@@ -297,6 +306,7 @@ router.post(
       }
 
       refreshGuestCookie(req, res, principal);
+      reportAcceptedSelection(req, selectedAt);
       res.sendStatus(200);
       return;
     }
@@ -330,6 +340,7 @@ router.post(
 
     const publisher = await getPublisher();
     const principal = resolveOddsPrincipal(req);
+    const selectedAt = new Date();
 
     const data = {
         userId: principal.userId,
@@ -342,7 +353,7 @@ router.post(
         productId: selectedProduct.id,
         eventTime: getEventTime(event),
         betKind: BetKind.PRE_MATCH as const,
-        selectedAt: new Date().toISOString(),
+        selectedAt: selectedAt.toISOString(),
     };
     if (event.sport === "TENNIS") {
       const productType = Object.values(TennisProductType).find(type => type === selectedProduct.type);
@@ -358,6 +369,7 @@ router.post(
     }
 
     refreshGuestCookie(req, res, principal);
+    reportAcceptedSelection(req, selectedAt);
     res.sendStatus(200);
   }
 );

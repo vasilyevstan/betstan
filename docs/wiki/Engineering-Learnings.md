@@ -28,6 +28,13 @@ and idempotency use immutable event data such as server-generated
 `submittedAt`, not transport time. Initialize a publisher once per listener,
 not per message, and evolve producer and consumer schemas together.
 
+### Isolate optional observers on shared broker connections
+
+Register an optional AMQP channel's `error` and `close` handlers before awaiting
+exchange declarations. An unhandled amqplib declaration error can propagate to
+the shared connection and close business channels. Verify real channel-error
+dispatch as well as rejected promises when testing isolation.
+
 ### Treat broker backpressure as a consistency boundary
 
 One replica can process many unacknowledged messages concurrently. When a

@@ -4168,6 +4168,123 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.telemetry-selection__legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem 1.25rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  color: var(--text-main);
+  font-size: 0.9rem;
+}
+
+.telemetry-selection__legend li {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.telemetry-selection__swatch {
+  flex: 0 0 auto;
+  width: 0.85rem;
+  height: 0.85rem;
+  border: 1px solid var(--text-main);
+}
+
+.telemetry-selection__swatch--logged-in,
+.telemetry-selection__segment--logged-in {
+  background: var(--text-main);
+  fill: var(--text-main);
+}
+
+.telemetry-selection__swatch--anonymous {
+  background: repeating-linear-gradient(135deg, transparent 0 3px, var(--text-main) 3px 4px);
+}
+
+.telemetry-selection__segment--anonymous {
+  stroke: var(--text-main);
+  stroke-width: 0.75;
+  vector-effect: non-scaling-stroke;
+}
+
+.telemetry-selection__pattern-background {
+  fill: var(--surface-soft);
+}
+
+.telemetry-selection__pattern-line {
+  fill: none;
+  stroke: var(--text-main);
+  stroke-width: 1.25;
+}
+
+.telemetry-selection__coverage {
+  margin: 0;
+  color: var(--text-main);
+  font-size: 0.85rem;
+}
+
+.telemetry-selection__counts {
+  display: grid;
+  gap: 0.1rem;
+  width: 100%;
+  min-width: 0;
+}
+
+.telemetry-selection__count {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-width: 0;
+  font-size: 0.85rem;
+}
+
+.telemetry-selection__count data {
+  min-width: 0;
+  max-width: 65%;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.telemetry-metric--stacked .telemetry-metric__viewport {
+  --daily-rows: 14;
+  --daily-row-height: max(112px, calc(6.8rem + 2px));
+}
+
+.telemetry-metric--stacked .telemetry-metric__values {
+  grid-template-columns: repeat(auto-fit, minmax(min(8.25rem, 100%), 1fr));
+}
+
+.telemetry-metric--stacked .telemetry-metric__date-button {
+  gap: 0.25rem;
+  padding-block: 0.25rem;
+}
+
+.telemetry-metric--stacked .telemetry-metric__values--hourly .telemetry-metric__pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.2rem;
+  padding: 0.3rem;
+}
+
+/* Match 8.25rem cells, 0.4rem gaps, padding/borders and a 15px scrollbar gutter. */
+@container (min-width: calc(20.525rem + 15px)) {
+  .telemetry-metric--stacked .telemetry-metric__viewport { --daily-rows: 7; }
+}
+@container (min-width: calc(29.175rem + 15px)) {
+  .telemetry-metric--stacked .telemetry-metric__viewport { --daily-rows: 5; }
+}
+@container (min-width: calc(37.825rem + 15px)) {
+  .telemetry-metric--stacked .telemetry-metric__viewport { --daily-rows: 4; }
+}
+@container (min-width: calc(46.475rem + 15px)) {
+  .telemetry-metric--stacked .telemetry-metric__viewport { --daily-rows: 3; }
+}
+@container (min-width: calc(63.775rem + 15px)) {
+  .telemetry-metric--stacked .telemetry-metric__viewport { --daily-rows: 2; }
+}
+
 @media (min-width: 576px) {
   .telemetry-health {
     grid-template-columns: repeat(2, minmax(0, 1fr));

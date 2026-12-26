@@ -458,19 +458,22 @@ deployed.
 ## Telemetry dashboard
 
 The public `/telemetry` page is headed **Telemetry and service health**. It
-groups its eight graphs under **Activity**. The overview shows the current UTC
+groups ten original single-series graphs and **Odds selections** under
+**Activity**. The overview shows the current UTC
 day and previous 13 UTC days for main-page visits, Backoffice-page visits,
 slips created, bets placed, results settled, Gamecenter events emitted,
-users created, and user logins.
+users created, user logins, Market Template visits, and Risk Centre visits.
+The eight-metric legacy API remains compatible; unsupported page metrics are
+labelled unavailable rather than displayed as zero.
 
 In overview mode, each card contains a dependency-free graph and all fourteen
-exact date/value pairs. All daily and hourly bars use the neutral primary-text
+exact date/value pairs. The original daily and hourly bars use the neutral primary-text
 role (`--text-main`): near-white in dark mode and dark ink in light mode, not
 the shared blue action accent. This graph exception separates activity counts
 from action or status emphasis without changing exact counts, zero values, or
 interactions.
 
-All eight cards use an immediate, theme-matched, two-line tooltip:
+All ten original single-series cards use an immediate, theme-matched, two-line tooltip:
 **UTC date or time first, exact count second**. Daily
 tooltips show `YYYY-MM-DD UTC`, identifying the accepted UTC calendar day,
 including today's in-progress day, not a claim that the day is complete.
@@ -533,6 +536,40 @@ totals and daily values need not match, and refresh need not produce a newer
 timestamp. These are observed operational counts, not accounting-grade
 records. The 14-day display window and records' eligibility for TTL deletion
 after 30 days are unchanged.
+
+### Odds selections
+
+**Odds selections** is a separate stacked count chart, not a change to
+**Slips created**. Logged-in accepted selections form the solid baseline;
+anonymous accepted selections are outlined and hatched above it. Both use
+neutral, theme-aware graph ink with a labelled **Logged in / Anonymous** legend,
+not health or action colors. Total bar height is the sum on one shared count
+scale; zero-valued segments have zero height.
+
+Each daily button, hourly value row and tooltip exposes **Total**, **Logged in**
+and **Anonymous** counts without rounding. The existing UTC tooltip labels,
+keyboard/touch access, Escape dismissal, selected-day heading, Back behavior
+and focus restoration also apply to this card. Selecting a day displays both
+series across its 24 UTC hours.
+Its wider value cells and independent row budget make room for all three
+counts; oversized values or enlarged text remain contained and scrollable.
+
+The chart loads and refreshes its own strictly validated overview and selected
+detail through separate APIs. **Refresh** includes this work in the page's
+batch, while each accepted response retains its own generation time. Failure
+of the new endpoint does not hide the original graphs or service health.
+Without an accepted snapshot, the card shows an unavailable notice and Retry,
+not a fabricated zero graph. Later failures retain accepted values and show a
+scoped notice inside the fixed values/status area.
+
+Counts describe observed Event requests accepted with or without authentication
+at that time, not unique visitors, slip creation or conversion. Repeated
+accepted requests count separately. The card notes that historical activity
+was not backfilled; zero is not proof of no activity or verified human traffic.
+See [[Application Processes]] for the counting, privacy and compatibility
+contract.
+
+### Service health and graph layout
 
 The service-health section lists Authentication, Backoffice, Betting, Client,
 Events, Game master, Moderation, Resulting, Slip, and Telemetry in a fixed
