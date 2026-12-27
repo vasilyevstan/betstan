@@ -6,6 +6,7 @@ import mongoose from "mongoose";
 import { Server } from "http";
 import { ensureSlipReadyForTraffic } from "./service/SlipReadiness";
 import { SlipSubmissionWorker } from "./service/SlipSubmissionWorker";
+import { SlipTelemetryReporter } from "./service/TelemetryReporter";
 
 let server: Server | null = null;
 let submissionWorker: SlipSubmissionWorker | null = null;
@@ -94,7 +95,9 @@ const startUp = async () => {
   submissionWorker = new SlipSubmissionWorker(messengerWrapper.connection);
   await submissionWorker.start();
 
-  const listener = new OddsClickedListener(messengerWrapper.connection);
+  const telemetry = new SlipTelemetryReporter(messengerWrapper.connection);
+  app.locals.slipTelemetry = telemetry;
+  const listener = new OddsClickedListener(messengerWrapper.connection, telemetry);
   await listener.init();
 
   const moderationResultListener = new ModerationResultListener(

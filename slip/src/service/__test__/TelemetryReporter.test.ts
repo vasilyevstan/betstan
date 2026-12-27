@@ -21,7 +21,7 @@ const harness = () => {
   return { channel, connection, logger, reporter };
 };
 
-it("owns one channel and publishes the exact anonymous Slip envelope", async () => {
+it("owns one channel and publishes identity-free Slip envelopes for both states", async () => {
   const { channel, connection, reporter } = harness();
   await reporter.initialize();
   await reporter.initialize();
@@ -50,6 +50,29 @@ it("owns one channel and publishes the exact anonymous Slip envelope", async () 
   });
   expect(content.toString()).not.toContain("slipId");
   expect(content.toString()).not.toContain("userId");
+  reporter.reportSlipCreated(true);
+  const anonymousContent = channel.publish.mock.calls[1][2];
+  expect(JSON.parse(anonymousContent.toString())).toEqual({
+    data: {
+      metric: "SLIP_CREATED_ANONYMOUS",
+      eventId: "9a6b8a5f-d9ea-4f4c-8c0a-7d39b9a55c12",
+      occurredAt: "2026-09-10T03:00:00.000Z",
+    },
+    timestamp: "2026-09-10T03:00:00.000Z",
+    sender: "slip",
+  });
+});
+
+it("handles a channel error during exchange declaration without enabling the failed channel", async () => {
+  const { channel, reporter, logger } = harness();
+  channel.assertExchange.mockImplementationOnce(async () => {
+    channel.emit("error", new Error("private broker"));
+    return {} as never;
+  });
+  await expect(reporter.initialize()).resolves.toBeUndefined();
+  reporter.reportSlipCreated(true);
+  expect(channel.publish).not.toHaveBeenCalled();
+  expect(logger.error).toHaveBeenCalledWith("slip_telemetry_disabled");
 });
 
 it("contains init and publish failures with fixed diagnostics", async () => {
