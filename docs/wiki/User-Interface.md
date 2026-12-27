@@ -540,19 +540,20 @@ after 30 days are unchanged.
 ### Slips created
 
 **Slips created** is a stacked count chart. Logged-in draft creations form the
-solid baseline; anonymous draft creations are outlined and hatched above it. Both use
-neutral, theme-aware graph ink with a labelled **Logged in / Anonymous** legend,
+solid baseline; anonymous draft creations are solid gray above it. Both use
+neutral, theme-aware graph ink with a labelled **Anonymous / Logged in** legend,
 not health or action colors. Total bar height is the sum on one shared count
 scale; zero-valued segments have zero height.
 
-Each daily button, hourly value row and tooltip exposes **Total**, **Logged in**
-and **Anonymous** counts without rounding. Anonymous history is not backfilled;
+Each compact daily button and hourly value row shows **Anonymous / Logged in**
+counts without rounding; the tooltip also exposes the total and both labelled
+counts. Anonymous history is not backfilled;
 counts start after the compatible producer is enabled. The existing UTC tooltip labels,
 keyboard/touch access, Escape dismissal, selected-day heading, Back behavior
 and focus restoration also apply to this card. Selecting a day displays both
 series across its 24 UTC hours.
-Its wider value cells and independent row budget make room for all three
-counts; oversized values or enlarged text remain contained and scrollable.
+Its value cells use the same compact layout as the other cards; oversized
+values or enlarged text remain contained and scrollable.
 
 The chart loads and refreshes its own strictly validated overview and selected
 detail through separate APIs. **Refresh** includes this work in the page's

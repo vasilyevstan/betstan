@@ -1021,7 +1021,7 @@ const expectRefreshFocusAfterSuccessAndFailure = async (page, state) => {
   state.telemetrySummary = validSummary;
 };
 
-test('Slips created stacks exact counts, neutral patterns and UTC drill-down', async ({ page }, testInfo) => {
+test('Slips created stacks compact anonymous / logged-in counts and UTC drill-down', async ({ page }, testInfo) => {
   await installFakeEventSource(page);
   const state = createShellMockState();
   await installAppApiMocks(page, state);
@@ -1030,7 +1030,9 @@ test('Slips created stacks exact counts, neutral patterns and UTC drill-down', a
   const card = page.locator('.telemetry-metric--stacked');
   await expect(card.locator('.telemetry-metric__date-button')).toHaveCount(14);
   const button = card.locator('.telemetry-metric__date-button').last();
-  await expect(button.locator('data')).toHaveText(['42', '14', '28']);
+  await expect(button.locator('data')).toHaveText(['28', '14']);
+  await expect(button).toContainText('28 / 14');
+  await expect(button).toHaveAccessibleName(/Total 42, Logged in 14, Anonymous 28/);
   expect(await card.locator('.telemetry-metric__viewport').evaluate(
     (element) => element.scrollHeight - element.clientHeight
   )).toBeLessThanOrEqual(1);
@@ -1043,14 +1045,22 @@ test('Slips created stacks exact counts, neutral patterns and UTC drill-down', a
       loggedInFill: getComputedStyle(logged).fill,
       anonymousFill: getComputedStyle(anonymous).fill,
       anonymousStroke: getComputedStyle(anonymous).stroke,
+      anonymousSwatch: getComputedStyle(element.querySelector('.telemetry-selection__swatch--anonymous')).backgroundColor,
+      loggedInSwatch: getComputedStyle(element.querySelector('.telemetry-selection__swatch--logged-in')).backgroundColor,
       text: getComputedStyle(element.querySelector('.telemetry-selection__coverage')).color,
+      height: element.getBoundingClientRect().height,
+      otherHeight: element.parentElement.querySelector('.telemetry-metric:not(.telemetry-metric--stacked)').getBoundingClientRect().height,
     };
   });
   expect(paint.loggedInHeight).toBeCloseTo(92 / 3);
   expect(paint.anonymousHeight).toBeCloseTo(184 / 3);
   expect(paint.loggedInFill).toBe(paint.text);
   expect(paint.anonymousStroke).toBe(paint.text);
-  expect(paint.anonymousFill).toContain('telemetry-metric-pattern-slips-created');
+  expect(paint.anonymousFill).not.toBe(paint.loggedInFill);
+  expect(paint.anonymousFill).not.toContain('url(');
+  expect(paint.anonymousFill).toBe(paint.anonymousSwatch);
+  expect(paint.loggedInFill).toBe(paint.loggedInSwatch);
+  expect(paint.height - paint.otherHeight).toBeLessThan(80);
   await card.screenshot({ path: testInfo.outputPath('slips-created-desktop-dark.png') });
 
   await button.scrollIntoViewIfNeeded();
@@ -1067,8 +1077,8 @@ test('Slips created stacks exact counts, neutral patterns and UTC drill-down', a
   await button.press('Enter');
   const list = card.getByRole('list', { name: 'Slips created hourly UTC values' });
   await expect(list.locator('li')).toHaveCount(24);
-  await expect(list.locator('li').first().locator('data')).toHaveText(['3', '1', '2']);
-  await expect(list.locator('li').last().locator('data')).toHaveText(['1', '0', '1']);
+  await expect(list.locator('li').first().locator('data')).toHaveText(['2', '1']);
+  await expect(list.locator('li').last().locator('data')).toHaveText(['1', '0']);
   await expect(card.getByRole('button', { name: 'Back to 14 days' })).toBeFocused();
   await expect(card.getByText(/In progress/)).toBeVisible();
   await card.screenshot({ path: testInfo.outputPath('slips-created-hourly-desktop-dark.png') });
@@ -1095,9 +1105,7 @@ test('Slips created phone values fit anonymous-only, zero and large-count data',
     const card = page.locator('.telemetry-metric--stacked');
     await expect(card.locator('.telemetry-metric__date-button')).toHaveCount(14);
     const button = card.locator('.telemetry-metric__date-button').last();
-    await expect(button.locator('data')).toHaveText([
-      String(loggedIn + anonymous), String(loggedIn), String(anonymous),
-    ]);
+    await expect(button.locator('data')).toHaveText([String(anonymous), String(loggedIn)]);
     if (loggedIn === 0) {
       await expect(card.locator('.telemetry-selection__segment--logged-in').last()).toHaveAttribute('height', '0');
     }
@@ -1145,7 +1153,7 @@ test('Slips created phone values fit anonymous-only, zero and large-count data',
       const list = card.getByRole('list', { name: 'Slips created hourly UTC values' });
       await expect(list.locator('li')).toHaveCount(24);
       await expect(list.locator('li').first().locator('data')).toHaveText([
-        String(loggedIn + anonymous), String(loggedIn), String(anonymous),
+        String(anonymous), String(loggedIn),
       ]);
       await expectNoScrollOverflow(list, 'large hourly odds selections');
       await expectRequiredLabelsNotClipped(card);
@@ -1203,7 +1211,7 @@ test('Slips created failures stay isolated and refresh notices preserve card geo
   await expect(page.getByText(/Refresh failed for some telemetry data/)).toBeVisible();
   expect((await card.boundingBox()).height).toBeCloseTo(before.height);
   await expect(card.locator('.telemetry-metric__date-button').last().locator('data'))
-    .toHaveText(['42', '14', '28']);
+    .toHaveText(['28', '14']);
   await expect(page.getByRole('heading', { name: 'Slips created', level: 3 })).toBeVisible();
 });
 
