@@ -1,4 +1,4 @@
-it("starts and restarts without enabling odds telemetry", async () => {
+it("starts and restarts with odds telemetry enabled", async () => {
   const initializeTelemetry = jest.fn();
   const listen = jest.fn();
   function listener() {
@@ -50,7 +50,7 @@ it("starts and restarts without enabling odds telemetry", async () => {
         await new Promise<void>((resolve) => setImmediate(resolve));
       }
       expect(listen).toHaveBeenCalledTimes(attempt);
-      expect(initializeTelemetry).not.toHaveBeenCalled();
+      expect(initializeTelemetry).toHaveBeenCalledTimes(attempt);
     }
   } finally {
     process.env = previousEnv;
