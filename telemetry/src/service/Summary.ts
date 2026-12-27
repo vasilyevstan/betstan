@@ -4,6 +4,8 @@ import {
   ODDS_SELECTION_METRICS,
   OddsSelectionMetricName,
   RecordedMetricName,
+  SLIP_CREATED_METRICS,
+  SlipCreatedMetricName,
 } from "../domain/metrics";
 import { TelemetryRecordModel } from "../model/TelemetryRecord";
 
@@ -69,7 +71,7 @@ export interface HourlyOddsSelectionSummary {
 }
 
 interface OddsSelectionHourlyBucket {
-  _id: { metric: OddsSelectionMetricName; hour: number };
+  _id: { metric: OddsSelectionMetricName | SlipCreatedMetricName; hour: number };
   count: number;
 }
 
@@ -80,8 +82,12 @@ export interface OddsSelectionHourlyStore {
   ): Promise<OddsSelectionHourlyBucket[]>;
 }
 
+export interface SlipCreatedHourlyStore {
+  aggregateSlipCreatedHourly(start: Date, end: Date): Promise<OddsSelectionHourlyBucket[]>;
+}
+
 export class MongoSummaryStore
-implements SummaryStore, HourlySummaryStore, OddsSelectionHourlyStore {
+implements SummaryStore, HourlySummaryStore, OddsSelectionHourlyStore, SlipCreatedHourlyStore {
   async aggregate(start: Date, end: Date): Promise<AggregateBucket[]> {
     return TelemetryRecordModel.aggregate<AggregateBucket>([
       {
@@ -135,10 +141,20 @@ implements SummaryStore, HourlySummaryStore, OddsSelectionHourlyStore {
     start: Date,
     end: Date
   ): Promise<OddsSelectionHourlyBucket[]> {
+    return this.aggregateBreakdownHourly(ODDS_SELECTION_METRICS, start, end);
+  }
+
+  async aggregateSlipCreatedHourly(start: Date, end: Date): Promise<OddsSelectionHourlyBucket[]> {
+    return this.aggregateBreakdownHourly(SLIP_CREATED_METRICS, start, end);
+  }
+
+  private async aggregateBreakdownHourly(
+    metrics: readonly RecordedMetricName[], start: Date, end: Date
+  ): Promise<OddsSelectionHourlyBucket[]> {
     return TelemetryRecordModel.aggregate<OddsSelectionHourlyBucket>([
       {
         $match: {
-          metric: { $in: [...ODDS_SELECTION_METRICS] },
+          metric: { $in: [...metrics] },
           occurredAt: { $gte: start, $lt: end },
         },
       },
@@ -208,10 +224,6 @@ const emptySelectionSeries = (length: number): OddsSelectionSeries[] => [
   { loginState: "anonymous", values: Array<number>(length).fill(0) },
 ];
 
-const selectionMetricIndexes = new Map<string, number>(
-  ODDS_SELECTION_METRICS.map((metric, index) => [metric, index])
-);
-
 const setSelectionCount = (
   series: OddsSelectionSeries[],
   seriesIndex: number,
@@ -227,10 +239,12 @@ const setSelectionCount = (
   }
 };
 
-export const buildOddsSelectionSummary = async (
+const buildBreakdownSummary = async (
   generatedAt: Date,
-  store: SummaryStore
+  store: SummaryStore,
+  metrics: readonly RecordedMetricName[]
 ): Promise<OddsSelectionSummary> => {
+  const selectionMetricIndexes = new Map<string, number>(metrics.map((metric, index) => [metric, index]));
   const { start, end, dates } = dailyWindow(generatedAt);
   const dateIndexes = new Map(dates.map((date, index) => [date, index]));
   const series = emptySelectionSeries(dates.length);
@@ -255,6 +269,12 @@ export const buildOddsSelectionSummary = async (
   }
   return { generatedAt: generatedAt.toISOString(), dates, series };
 };
+
+export const buildOddsSelectionSummary = (generatedAt: Date, store: SummaryStore) =>
+  buildBreakdownSummary(generatedAt, store, ODDS_SELECTION_METRICS);
+
+export const buildSlipCreatedSummary = (generatedAt: Date, store: SummaryStore) =>
+  buildBreakdownSummary(generatedAt, store, SLIP_CREATED_METRICS);
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -315,17 +335,19 @@ export const buildHourlyMetricSummary = async (
   return { generatedAt: generatedAt.toISOString(), metric, date, hours, values };
 };
 
-export const buildHourlyOddsSelectionSummary = async (
+const buildHourlyBreakdown = async (
   generatedAt: Date,
   date: string,
-  store: OddsSelectionHourlyStore
+  aggregate: (start: Date, end: Date) => Promise<OddsSelectionHourlyBucket[]>,
+  metrics: readonly RecordedMetricName[]
 ): Promise<HourlyOddsSelectionSummary> => {
+  const selectionMetricIndexes = new Map<string, number>(metrics.map((metric, index) => [metric, index]));
   const start = new Date(`${date}T00:00:00.000Z`);
   const hours = Array.from({ length: 24 }, (_, hour) =>
     new Date(start.getTime() + hour * HOUR_MS).toISOString()
   );
   const series = emptySelectionSeries(hours.length);
-  const buckets = await store.aggregateOddsSelectionHourly(
+  const buckets = await aggregate(
     start,
     new Date(start.getTime() + DAY_MS)
   );
@@ -351,3 +373,11 @@ export const buildHourlyOddsSelectionSummary = async (
   }
   return { generatedAt: generatedAt.toISOString(), date, hours, series };
 };
+
+export const buildHourlyOddsSelectionSummary = (
+  generatedAt: Date, date: string, store: OddsSelectionHourlyStore
+) => buildHourlyBreakdown(generatedAt, date, store.aggregateOddsSelectionHourly.bind(store), ODDS_SELECTION_METRICS);
+
+export const buildHourlySlipCreatedSummary = (
+  generatedAt: Date, date: string, store: SlipCreatedHourlyStore
+) => buildHourlyBreakdown(generatedAt, date, store.aggregateSlipCreatedHourly.bind(store), SLIP_CREATED_METRICS);

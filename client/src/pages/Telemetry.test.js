@@ -5,18 +5,18 @@ import nativeUserEvent from '@testing-library/user-event';
 import { MemoryRouter, useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import Telemetry from './Telemetry';
-import OddsSelections from './OddsSelections';
+import SlipsCreated from './SlipsCreated';
 
 jest.mock('axios', () => ({
   get: jest.fn(),
 }));
 
-jest.mock('./OddsSelections', () => {
+jest.mock('./SlipsCreated', () => {
   const React = jest.requireActual('react');
   const refresh = jest.fn();
   const Component = React.forwardRef((_, ref) => {
     React.useImperativeHandle(ref, () => ({ refresh }));
-    return null;
+    return <article className="card telemetry-metric"><h3>Slips created</h3></article>;
   });
   Component.refresh = refresh;
   return { __esModule: true, default: Component };
@@ -212,7 +212,7 @@ describe('Telemetry', () => {
     renderTelemetry();
     expect(await screen.findByText(/Version 1 compatibility/)).toBeInTheDocument();
     expect(screen.getAllByText(/Unavailable — requires/)).toHaveLength(2);
-    expect(document.querySelectorAll('.telemetry-metric__graph')).toHaveLength(8);
+    expect(document.querySelectorAll('.telemetry-metric__graph')).toHaveLength(7);
     expect(axios.get.mock.calls.map(([url]) => url)).toEqual([
       '/api/telemetry/summary?metricsVersion=2&healthVersion=2',
       '/api/telemetry/summary?metricsVersion=2', '/api/telemetry/summary',
@@ -230,17 +230,17 @@ describe('Telemetry', () => {
 
   beforeEach(() => {
     axios.get.mockReset();
-    OddsSelections.refresh.mockReset().mockResolvedValue('success');
+    SlipsCreated.refresh.mockReset().mockResolvedValue('success');
   });
 
-  it('includes the independent odds-selection result in the Refresh batch', async () => {
+  it('includes the independent slip-creation result in the Refresh batch', async () => {
     axios.get.mockResolvedValue({ data: createSummary() });
     renderTelemetry();
     await screen.findByRole('heading', { name: 'Slips created', level: 3 });
-    OddsSelections.refresh.mockResolvedValue('failed');
+    SlipsCreated.refresh.mockResolvedValue('failed');
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Refresh failed for some telemetry data');
-    expect(OddsSelections.refresh).toHaveBeenCalledTimes(1);
+    expect(SlipsCreated.refresh).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('heading', { name: 'Slips created', level: 3 })).toBeInTheDocument();
   });
 
@@ -290,6 +290,7 @@ describe('Telemetry', () => {
     const cards = document.querySelectorAll('.telemetry-metric');
     expect(cards).toHaveLength(10);
     cards.forEach((card, metricIndex) => {
+      if (METRIC_NAMES[metricIndex] === 'SLIP_CREATED') return;
       const pairs = card.querySelectorAll('.telemetry-metric__values .telemetry-metric__pair');
       expect(pairs).toHaveLength(14);
       pairs.forEach((pair, valueIndex) => {
@@ -298,7 +299,7 @@ describe('Telemetry', () => {
         expect(values.getByText(String((metricIndex * 100) + valueIndex))).toBeInTheDocument();
       });
     });
-    expect(document.querySelectorAll('.telemetry-metric__values .telemetry-metric__pair')).toHaveLength(140);
+    expect(document.querySelectorAll('.telemetry-metric__values .telemetry-metric__pair')).toHaveLength(126);
 
     METRIC_NAMES.forEach((metric) => {
       expect(screen.queryByText(metric, { exact: true })).not.toBeInTheDocument();
@@ -311,25 +312,25 @@ describe('Telemetry', () => {
     });
 
     const figures = screen.getAllByRole('figure');
-    expect(figures).toHaveLength(10);
+    expect(figures).toHaveLength(9);
     document.querySelectorAll('.telemetry-metric__graph').forEach((graph) => {
       expect(graph).toHaveAttribute('aria-hidden', 'true');
       expect(graph).toHaveAttribute('focusable', 'false');
     });
-    expect(document.querySelectorAll('.telemetry-metric__bar')).toHaveLength(140);
+    expect(document.querySelectorAll('.telemetry-metric__bar')).toHaveLength(126);
     document.querySelectorAll('.telemetry-metric__bar').forEach((bar) => {
       expect(bar).not.toHaveAttribute('tabindex');
     });
   });
 
-  it('renders all-zero snapshots with finite graph geometry and 140 visible zero values', async () => {
+  it('renders all-zero snapshots with finite graph geometry for unchanged metrics', async () => {
     axios.get.mockResolvedValueOnce({ data: createSummary() });
 
     renderTelemetry();
     await screen.findByRole('heading', { name: 'Service health' });
 
     const values = document.querySelectorAll('.telemetry-metric__values .telemetry-metric__value');
-    expect(values).toHaveLength(140);
+    expect(values).toHaveLength(126);
     values.forEach((value) => expect(value).toHaveTextContent('0'));
     document.querySelectorAll('.telemetry-metric__bar').forEach((bar) => {
       for (const attribute of ['x', 'y', 'width', 'height']) {
@@ -477,13 +478,14 @@ describe('Telemetry', () => {
     };
 
     it.each(BOUNDARY_LAST_DAYS)(
-      'pairs date bucket identity and amount for all ten metrics and every daily bucket across the boundary ending %s',
+      'pairs date bucket identity and amount for unchanged metrics across the boundary ending %s',
       async (lastDay) => {
         const summary = await showBoundarySummary(lastDay);
 
         for (let metricIndex = 0; metricIndex < METRIC_NAMES.length; metricIndex += 1) {
+          if (metricIndex === 2) continue;
           const card = cardAt(metricIndex);
-          const previousCard = metricIndex > 0 ? cardAt(metricIndex - 1) : null;
+          const previousCard = metricIndex > 0 ? cardAt(metricIndex === 3 ? 1 : metricIndex - 1) : null;
           const bars = card.querySelectorAll('rect');
           const buttons = card.querySelectorAll('.telemetry-metric__values button');
           for (let index = 0; index < 14; index += 1) {
@@ -510,12 +512,13 @@ describe('Telemetry', () => {
     );
 
     it.each(BOUNDARY_LAST_DAYS)(
-      'pairs time bucket identity and amount for all ten metrics and every hourly bucket across the boundary ending %s',
+      'pairs time bucket identity and amount for unchanged metrics across the boundary ending %s',
       async (lastDay) => {
         const summary = await showBoundarySummary(lastDay);
 
         // Adjacent selections spanning Aug/Sep or Dec/Jan stay card-local.
         for (let metricIndex = 0; metricIndex < METRIC_NAMES.length; metricIndex += 1) {
+          if (metricIndex === 2) continue;
           const day = summary.dates[3 + metricIndex];
           const values = Array.from({ length: 24 }, (_, hour) => hour === 0 ? 0 : hour === 23 ? Number.MAX_SAFE_INTEGER : metricIndex * 100 + hour);
           const detail = {
@@ -527,12 +530,13 @@ describe('Telemetry', () => {
           await within(cardAt(metricIndex)).findByRole('list', { name: /hourly UTC/ });
           // Re-resolve both cards by accessible name after the hourly load, then reuse them for hovers.
           const card = cardAt(metricIndex);
-          const previousCard = metricIndex > 0 ? cardAt(metricIndex - 1) : null;
+          const previousIndex = metricIndex === 3 ? 1 : metricIndex - 1;
+          const previousCard = metricIndex > 0 ? cardAt(previousIndex) : null;
           expect(card.querySelector('.telemetry-metric__generated time'))
             .toHaveTextContent(detail.generatedAt);
           if (previousCard) {
             fireEvent.mouseEnter(previousCard.querySelectorAll('rect')[23]);
-            expectTooltip(previousCard, `${summary.dates[2 + metricIndex]}T23:00:00.000Z`, '23:00 UTC', Number.MAX_SAFE_INTEGER);
+            expectTooltip(previousCard, `${summary.dates[3 + previousIndex]}T23:00:00.000Z`, '23:00 UTC', Number.MAX_SAFE_INTEGER);
           }
           const bars = card.querySelectorAll('rect');
           for (let hour = 0; hour < 24; hour += 1) {
@@ -549,7 +553,7 @@ describe('Telemetry', () => {
           );
         }
         // One overview request plus exactly one hourly request per metric.
-        expect(axios.get).toHaveBeenCalledTimes(11);
+        expect(axios.get).toHaveBeenCalledTimes(10);
       },
       30000,
     );
@@ -685,10 +689,11 @@ describe('Telemetry', () => {
       expect(within(card).queryByRole('region')).not.toBeInTheDocument();
     });
 
-    it('opens all ten metrics independently with exact native identities and 24 UTC pairs', async () => {
+    it('opens unchanged metrics independently with exact native identities and 24 UTC pairs', async () => {
       await renderSummary();
       expect(screen.queryByRole('button', { name: 'Back to 14 days' })).not.toBeInTheDocument();
       for (let index = 0; index < METRIC_NAMES.length; index += 1) {
+        if (index === 2) continue;
         const values = Array.from({ length: 24 }, (_, hour) => hour === 23 ? Number.MAX_SAFE_INTEGER : 0);
         axios.get.mockResolvedValueOnce({ data: createHourly(METRIC_NAMES[index], DATES[index], values) });
         const button = dateButton(index, index);
@@ -714,13 +719,13 @@ describe('Telemetry', () => {
         expect(bars[23]).toHaveAttribute('height', '92');
         expect(cardAt(index).querySelector('svg [tabindex]')).toBeNull();
         fireEvent.click(bars[0]);
-        expect(axios.get).toHaveBeenCalledTimes(index + 2);
+        expect(axios.get).toHaveBeenCalledTimes(index + (index > 2 ? 1 : 2));
       }
-      expect(screen.getAllByRole('button', { name: 'Back to 14 days' })).toHaveLength(10);
+      expect(screen.getAllByRole('button', { name: 'Back to 14 days' })).toHaveLength(9);
       userEvent.click(within(cardAt(3)).getByRole('button', { name: 'Back to 14 days' }));
       expect(cardAt(3).querySelectorAll('rect')).toHaveLength(14);
-      expect(cardAt(2).querySelectorAll('rect')).toHaveLength(24);
-      expect(axios.get).toHaveBeenCalledTimes(11);
+      expect(cardAt(1).querySelectorAll('rect')).toHaveLength(24);
+      expect(axios.get).toHaveBeenCalledTimes(10);
     });
 
     it.each(['{enter}', ' '])('uses native keyboard %s, focuses Back during load and restores the exact date', async (key) => {
@@ -855,8 +860,8 @@ describe('Telemetry', () => {
       ]);
       const later = createDeferred();
       axios.get.mockReturnValueOnce(later.promise);
-      userEvent.click(dateButton(2, 2));
-      const laterBack = within(cardAt(2)).getByRole('button', { name: 'Back to 14 days' });
+      userEvent.click(dateButton(4, 4));
+      const laterBack = within(cardAt(4)).getByRole('button', { name: 'Back to 14 days' });
       expect(laterBack).toHaveFocus();
       await settle(overview, createSummary({ valueFor: () => 9 }));
       await settle(second, createHourly(METRIC_NAMES[1], DATES[1]));
@@ -867,11 +872,11 @@ describe('Telemetry', () => {
       expect(within(cardAt()).getByRole('alert')).toHaveTextContent('last accepted hourly snapshot');
       expect(cardAt().querySelectorAll('rect')).toHaveLength(24);
       expect(cardAt(1).querySelectorAll('rect')).toHaveLength(24);
-      expect(within(cardAt(2)).getByRole('status')).toHaveTextContent('Loading hourly data');
+      expect(within(cardAt(4)).getByRole('status')).toHaveTextContent('Loading hourly data');
       expect(laterBack).toHaveFocus();
       expect(cardAt(3).querySelector('.telemetry-metric__values data')).toHaveTextContent('9');
       await act(async () => initialOther.reject(new Error('old')));
-      await settle(later, createHourly(METRIC_NAMES[2], DATES[2]));
+      await settle(later, createHourly(METRIC_NAMES[4], DATES[4]));
       expect(laterBack).toHaveFocus();
     });
 
@@ -1145,7 +1150,7 @@ describe('Telemetry', () => {
       );
       expect(overviewTime()).toHaveTextContent(initial.generatedAt);
       expect(screen.getByRole('heading', { name: 'Service health' })).toBeInTheDocument();
-      expect(document.querySelectorAll('.telemetry-metric__values .telemetry-metric__pair')).toHaveLength(140);
+      expect(document.querySelectorAll('.telemetry-metric__values .telemetry-metric__pair')).toHaveLength(126);
     },
   );
 });

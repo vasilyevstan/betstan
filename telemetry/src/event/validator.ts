@@ -61,7 +61,7 @@ const validateGeneric = (
     root.sender === "auth"
       ? ["USER_CREATED", "USER_LOGGED_IN"]
       : root.sender === "slip"
-        ? ["SLIP_CREATED"]
+        ? ["SLIP_CREATED", "SLIP_CREATED_ANONYMOUS"]
         : root.sender === "event"
           ? [...ODDS_SELECTION_METRICS]
           : [];

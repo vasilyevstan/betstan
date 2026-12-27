@@ -458,7 +458,7 @@ deployed.
 ## Telemetry dashboard
 
 The public `/telemetry` page is headed **Telemetry and service health**. It
-groups ten original single-series graphs and **Odds selections** under
+groups nine single-series graphs and the stacked **Slips created** graph under
 **Activity**. The overview shows the current UTC
 day and previous 13 UTC days for main-page visits, Backoffice-page visits,
 slips created, bets placed, results settled, Gamecenter events emitted,
@@ -473,7 +473,7 @@ the shared blue action accent. This graph exception separates activity counts
 from action or status emphasis without changing exact counts, zero values, or
 interactions.
 
-All ten original single-series cards use an immediate, theme-matched, two-line tooltip:
+The single-series cards use an immediate, theme-matched, two-line tooltip:
 **UTC date or time first, exact count second**. Daily
 tooltips show `YYYY-MM-DD UTC`, identifying the accepted UTC calendar day,
 including today's in-progress day, not a claim that the day is complete.
@@ -537,17 +537,17 @@ timestamp. These are observed operational counts, not accounting-grade
 records. The 14-day display window and records' eligibility for TTL deletion
 after 30 days are unchanged.
 
-### Odds selections
+### Slips created
 
-**Odds selections** is a separate stacked count chart, not a change to
-**Slips created**. Logged-in accepted selections form the solid baseline;
-anonymous accepted selections are outlined and hatched above it. Both use
+**Slips created** is a stacked count chart. Logged-in draft creations form the
+solid baseline; anonymous draft creations are outlined and hatched above it. Both use
 neutral, theme-aware graph ink with a labelled **Logged in / Anonymous** legend,
 not health or action colors. Total bar height is the sum on one shared count
 scale; zero-valued segments have zero height.
 
 Each daily button, hourly value row and tooltip exposes **Total**, **Logged in**
-and **Anonymous** counts without rounding. The existing UTC tooltip labels,
+and **Anonymous** counts without rounding. Anonymous history is not backfilled;
+counts start after the compatible producer is enabled. The existing UTC tooltip labels,
 keyboard/touch access, Escape dismissal, selected-day heading, Back behavior
 and focus restoration also apply to this card. Selecting a day displays both
 series across its 24 UTC hours.
@@ -557,15 +557,17 @@ counts; oversized values or enlarged text remain contained and scrollable.
 The chart loads and refreshes its own strictly validated overview and selected
 detail through separate APIs. **Refresh** includes this work in the page's
 batch, while each accepted response retains its own generation time. Failure
-of the new endpoint does not hide the original graphs or service health.
-Without an accepted snapshot, the card shows an unavailable notice and Retry,
-not a fabricated zero graph. Later failures retain accepted values and show a
-scoped notice inside the fixed values/status area.
+of the new endpoint does not hide the other graphs or service health. If an
+older server lacks the endpoint, the card retains its legacy logged-in graph
+and labels the anonymous breakdown unavailable. Other initial failures show
+an unavailable notice and Retry, not a fabricated zero graph. Later failures
+retain accepted values and show a scoped notice inside the fixed values/status
+area.
 
-Counts describe observed Event requests accepted with or without authentication
-at that time, not unique visitors, slip creation or conversion. Repeated
-accepted requests count separately. The card notes that historical activity
-was not backfilled; zero is not proof of no activity or verified human traffic.
+Counts describe observed new drafts created while logged in or as a guest,
+not selections, unique visitors or conversion. Adding selections to an
+existing draft or claiming a guest draft does not create another observation.
+Zero is not proof of no activity.
 See [[Application Processes]] for the counting, privacy and compatibility
 contract.
 

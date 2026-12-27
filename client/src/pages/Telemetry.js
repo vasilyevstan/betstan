@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import axios from 'axios';
-import OddsSelections from './OddsSelections';
+import SlipsCreated from './SlipsCreated';
 import MetricCard, { OVERVIEW, acceptedDetail } from './TelemetryMetricCard';
 
 const METRICS = [
@@ -163,7 +163,7 @@ const Telemetry = () => {
   const refreshBatch = useRef(null);
   const isMounted = useRef(true);
   const refreshButton = useRef(null);
-  const oddsSelections = useRef(null);
+  const slipsCreated = useRef(null);
   const shouldRestoreRefreshFocus = useRef(false);
 
   const replaceRecord = useCallback((metric, record) => {
@@ -273,7 +273,7 @@ const Telemetry = () => {
     const outcomes = await Promise.allSettled([
       loadSummary(),
       ...selected.map(([metric, day]) => loadDetail(metric, day, true)),
-      ...(oddsSelections.current ? [oddsSelections.current.refresh()] : []),
+      ...(slipsCreated.current ? [slipsCreated.current.refresh()] : []),
     ]);
     if (!isMounted.current || refreshBatch.current !== batch) return;
     const failed = outcomes.some((outcome) => outcome.status === 'rejected' || outcome.value === 'failed')
@@ -417,7 +417,26 @@ const Telemetry = () => {
           <h2 className="h4 mb-0" id="telemetry-activity-heading">Activity</h2>
           <p>Backoffice visits overlap with the specific page visits; these are not unique visitor totals.</p>
           <div className="telemetry-metrics">
-            {snapshot.metrics.map((metric, metricIndex) => (
+            {snapshot.metrics.map((metric, metricIndex) => metric.metric === 'SLIP_CREATED' ? (
+              <SlipsCreated
+                ref={slipsCreated}
+                key={metric.metric}
+                legacy={{
+                  dates: snapshot.dates,
+                  metric,
+                  metricIndex,
+                  label: METRICS[metricIndex][1],
+                  record: records[metric.metric] || OVERVIEW,
+                  serverDay: snapshot.generatedAt.slice(0, 10),
+                  generatedAt: snapshot.generatedAt,
+                  onOpen: loadDetail,
+                  onBack: (name) => {
+                    invalidateDetail(name);
+                    replaceRecord(name, OVERVIEW);
+                  },
+                }}
+              />
+            ) : (
               <MetricCard
                 dates={snapshot.dates}
                 metric={metric}
@@ -440,7 +459,6 @@ const Telemetry = () => {
                 <p>Unavailable — requires telemetry metrics version 2.</p>
               </section>
             )) : null}
-            <OddsSelections ref={oddsSelections} />
           </div>
         </section>
       </>
