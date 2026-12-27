@@ -4198,24 +4198,13 @@ body {
   fill: var(--text-main);
 }
 
-.telemetry-selection__swatch--anonymous {
-  background: repeating-linear-gradient(135deg, transparent 0 3px, var(--text-main) 3px 4px);
-}
-
+.telemetry-selection__swatch--anonymous,
 .telemetry-selection__segment--anonymous {
+  background: color-mix(in srgb, var(--text-main) 52%, var(--surface-soft));
+  fill: color-mix(in srgb, var(--text-main) 52%, var(--surface-soft));
   stroke: var(--text-main);
   stroke-width: 0.75;
   vector-effect: non-scaling-stroke;
-}
-
-.telemetry-selection__pattern-background {
-  fill: var(--surface-soft);
-}
-
-.telemetry-selection__pattern-line {
-  fill: none;
-  stroke: var(--text-main);
-  stroke-width: 1.25;
 }
 
 .telemetry-selection__coverage {
@@ -4247,42 +4236,9 @@ body {
   overflow-wrap: anywhere;
 }
 
-.telemetry-metric--stacked .telemetry-metric__viewport {
-  --daily-rows: 14;
-  --daily-row-height: max(112px, calc(6.8rem + 2px));
-}
-
-.telemetry-metric--stacked .telemetry-metric__values {
-  grid-template-columns: repeat(auto-fit, minmax(min(8.25rem, 100%), 1fr));
-}
-
-.telemetry-metric--stacked .telemetry-metric__date-button {
-  gap: 0.25rem;
-  padding-block: 0.25rem;
-}
-
-.telemetry-metric--stacked .telemetry-metric__values--hourly .telemetry-metric__pair {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0.2rem;
-  padding: 0.3rem;
-}
-
-/* Match 8.25rem cells, 0.4rem gaps, padding/borders and a 15px scrollbar gutter. */
-@container (min-width: calc(20.525rem + 15px)) {
-  .telemetry-metric--stacked .telemetry-metric__viewport { --daily-rows: 7; }
-}
-@container (min-width: calc(29.175rem + 15px)) {
-  .telemetry-metric--stacked .telemetry-metric__viewport { --daily-rows: 5; }
-}
-@container (min-width: calc(37.825rem + 15px)) {
-  .telemetry-metric--stacked .telemetry-metric__viewport { --daily-rows: 4; }
-}
-@container (min-width: calc(46.475rem + 15px)) {
-  .telemetry-metric--stacked .telemetry-metric__viewport { --daily-rows: 3; }
-}
-@container (min-width: calc(63.775rem + 15px)) {
-  .telemetry-metric--stacked .telemetry-metric__viewport { --daily-rows: 2; }
+.telemetry-selection__compact {
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 @media (min-width: 576px) {
