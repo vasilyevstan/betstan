@@ -4,7 +4,7 @@ import { IAmqpConnection } from "@betstan/common";
 
 export interface DraftTelemetryReporter {
   initialize(): Promise<void>;
-  reportSlipCreated(): void;
+  reportSlipCreated(isGuest?: boolean): void;
 }
 
 export class SlipTelemetryReporter implements DraftTelemetryReporter {
@@ -27,17 +27,20 @@ export class SlipTelemetryReporter implements DraftTelemetryReporter {
     let channel: Channel | undefined;
     try {
       channel = await this.connection.createChannel();
-      await channel.assertExchange("telemetry:event:v1", "fanout", {
-        durable: true,
-      });
+      let disabled = false;
       channel.on("error", () => {
+        disabled = true;
         this.channel = undefined;
         this.logger.error("slip_telemetry_disabled");
       });
       channel.on("close", () => {
+        disabled = true;
         this.channel = undefined;
       });
-      this.channel = channel;
+      await channel.assertExchange("telemetry:event:v1", "fanout", {
+        durable: true,
+      });
+      if (!disabled) this.channel = channel;
     } catch {
       this.channel = undefined;
       if (channel?.close) {
@@ -47,7 +50,7 @@ export class SlipTelemetryReporter implements DraftTelemetryReporter {
     }
   }
 
-  reportSlipCreated(): void {
+  reportSlipCreated(isGuest = false): void {
     const channel = this.channel;
     if (!channel) {
       return;
@@ -62,7 +65,7 @@ export class SlipTelemetryReporter implements DraftTelemetryReporter {
         Buffer.from(
           JSON.stringify({
             data: {
-              metric: "SLIP_CREATED",
+              metric: isGuest ? "SLIP_CREATED_ANONYMOUS" : "SLIP_CREATED",
               eventId,
               occurredAt,
             },

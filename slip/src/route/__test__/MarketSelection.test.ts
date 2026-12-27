@@ -41,6 +41,7 @@ beforeAll(async () => {
 });
 afterEach(() => {
   jest.restoreAllMocks();
+  delete app.locals.slipTelemetry;
   if (previousFlag === undefined) delete process.env.EXTENSIBLE_MARKETS_ENABLED;
   else process.env.EXTENSIBLE_MARKETS_ENABLED = previousFlag;
   if (previousEventUrl === undefined) delete process.env.EVENT_SERVICE_URL;
@@ -214,12 +215,23 @@ it("loads authoritative prices for the authenticated owner instead of accepting 
     ...data, userId: "user-a", selectedAt: quote.issuedAt, quoteValidUntil: quote.expiresAt,
   } });
   const body = { quoteId: quote.quoteId, ...empty };
+  const reportSlipCreated = jest.fn();
+  app.locals.slipTelemetry = { reportSlipCreated };
   await request(app).post("/api/slip/market-selection").send(body).expect(401);
   await request(app).post("/api/slip/market-selection").set("currentuser", JSON.stringify({ id: "user-a" }))
     .send({ ...body, odds: 100 }).expect(400);
+  expect(reportSlipCreated).not.toHaveBeenCalled();
   await request(app).post("/api/slip/market-selection").set("currentuser", JSON.stringify({ id: "user-a" }))
     .send(body).expect(200);
   const saved = await Slip.findOne({ userId: "user-a" }).lean();
   expect(saved?.rows[0].marketBet).toEqual(quote);
   expect(saved?.rows[0].oddsValue).toBe(quote.odds);
+  expect(reportSlipCreated).toHaveBeenCalledTimes(1);
+  expect(reportSlipCreated).toHaveBeenCalledWith(false);
+  await request(app).post("/api/slip/market-selection").set("currentuser", JSON.stringify({ id: "user-a" }))
+    .send(body).expect(200);
+  await request(app).post("/api/slip/market-selection").set("currentuser", JSON.stringify({ id: "user-a" }))
+    .send({ ...body, expectedBoardRevision: saved!.boardRevision, expectedBoardFingerprint: saved!.boardFingerprint })
+    .expect(200);
+  expect(reportSlipCreated).toHaveBeenCalledTimes(1);
 });

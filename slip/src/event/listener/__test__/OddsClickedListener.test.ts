@@ -785,7 +785,7 @@ describe("guest selections", () => {
     warn.mockRestore();
   });
 
-  it("reports SLIP_CREATED for a new user draft but never for a guest draft", async () => {
+  it("reports each new guest or user draft once, not repeated selections", async () => {
     const telemetry = {
       initialize: jest.fn().mockResolvedValue(undefined),
       reportSlipCreated: jest.fn(),
@@ -797,12 +797,16 @@ describe("guest selections", () => {
     await listener.init();
 
     await listener.onMessage(buildEvent(guestPrincipal), buildMessage());
+    await listener.onMessage(buildEvent(guestPrincipal), buildMessage());
     await listener.onMessage(buildLiveEvent(guestPrincipal, 1), buildMessage());
-    expect(telemetry.reportSlipCreated).not.toHaveBeenCalled();
+    expect(telemetry.reportSlipCreated).toHaveBeenCalledTimes(2);
+    expect(telemetry.reportSlipCreated).toHaveBeenNthCalledWith(1, true);
+    expect(telemetry.reportSlipCreated).toHaveBeenNthCalledWith(2, true);
 
     const userId = new mongoose.Types.ObjectId().toHexString();
     await listener.onMessage(buildEvent(userId), buildMessage());
-    expect(telemetry.reportSlipCreated).toHaveBeenCalledTimes(1);
+    expect(telemetry.reportSlipCreated).toHaveBeenCalledTimes(3);
+    expect(telemetry.reportSlipCreated).toHaveBeenNthCalledWith(3, false);
 
     const userDraft = await Slip.collection.findOne({ userId });
     expect(userDraft).not.toBeNull();
