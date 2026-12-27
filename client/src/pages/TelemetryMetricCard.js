@@ -40,10 +40,20 @@ const SelectionCounts = ({ total, series, index }) => (
   </span>
 );
 
+const CompactSelectionCounts = ({ series, index }) => (
+  <span
+    className="telemetry-metric__value telemetry-selection__compact"
+    aria-label={`Anonymous ${series[1].values[index]}, Logged in ${series[0].values[index]}`}
+  >
+    <data value={series[1].values[index]}>{series[1].values[index]}</data>
+    {' / '}
+    <data value={series[0].values[index]}>{series[0].values[index]}</data>
+  </span>
+);
+
 const MetricCard = ({ dates, metric, metricIndex, label, record, serverDay, generatedAt, onOpen, onBack, intro, notice }) => {
   const headingId = `telemetry-metric-heading-${metricIndex}`;
   const captionId = `telemetry-metric-caption-${metricIndex}`;
-  const patternId = `telemetry-metric-pattern-${metricIndex}`;
   const isDaily = record.mode === 'overview';
   const isStacked = Boolean(metric.series);
   const detail = acceptedDetail(record);
@@ -222,12 +232,6 @@ const MetricCard = ({ dates, metric, metricIndex, label, record, serverDay, gene
           aria-hidden="true"
           focusable="false"
         >
-          {isStacked ? <defs>
-            <pattern id={patternId} width="6" height="6" patternUnits="userSpaceOnUse">
-              <rect width="6" height="6" className="telemetry-selection__pattern-background" />
-              <path d="M-1 1L1-1M0 6L6 0M5 7L7 5" className="telemetry-selection__pattern-line" />
-            </pattern>
-          </defs> : null}
           {(values || []).map((value, valueIndex) => {
             const height = Math.max(2, (value / maximumValue) * 92);
             const slot = 280 / values.length;
@@ -258,7 +262,6 @@ const MetricCard = ({ dates, metric, metricIndex, label, record, serverDay, gene
                 />
                 <rect
                   className="telemetry-selection__segment--anonymous"
-                  style={{ fill: `url(#${patternId})` }}
                   x={slot * (valueIndex + 0.15)} y={98 - loggedInHeight - anonymousHeight}
                   width={slot * 0.7} height={anonymousHeight}
                 />
@@ -318,7 +321,7 @@ const MetricCard = ({ dates, metric, metricIndex, label, record, serverDay, gene
                 <time className="telemetry-metric__date" dateTime={bucket}>
                   {isDaily ? bucket : bucket.slice(11, 16)}
                 </time>
-                {series ? <SelectionCounts total={values[valueIndex]} series={series} index={valueIndex} />
+                {series ? <CompactSelectionCounts series={series} index={valueIndex} />
                   : <data className="telemetry-metric__value" value={values[valueIndex]}>{values[valueIndex]}</data>}
               </>;
               return <li className={`telemetry-metric__pair${isDaily ? ' telemetry-metric__pair--daily' : ''}`} key={bucket}>

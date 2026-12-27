@@ -201,10 +201,10 @@ const SlipsCreated = forwardRef(({ legacy }, ref) => {
     onBack={() => { invalidateDetail(); replaceRecord(OVERVIEW); }}
     intro={<>
       <ul className="telemetry-selection__legend" aria-label="Slip creation groups">
-        <li><span className="telemetry-selection__swatch telemetry-selection__swatch--logged-in" aria-hidden="true" />Logged in</li>
         <li><span className="telemetry-selection__swatch telemetry-selection__swatch--anonymous" aria-hidden="true" />Anonymous</li>
+        <li><span className="telemetry-selection__swatch telemetry-selection__swatch--logged-in" aria-hidden="true" />Logged in</li>
       </ul>
-      <p className="telemetry-selection__coverage">Recorded draft creations only; anonymous history is not backfilled.</p>
+      <p className="telemetry-selection__coverage">Values: anonymous / logged in. Anonymous history is not backfilled.</p>
     </>}
     notice={<>
       {summaryState === 'refreshing' ? <p className="telemetry-notice telemetry-notice--progress" role="status">

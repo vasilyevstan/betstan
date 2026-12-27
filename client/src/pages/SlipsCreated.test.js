@@ -46,11 +46,11 @@ it('stacks the groups on the total scale and exposes exact tooltip and button co
   render(<SlipsCreated />);
   const button = await currentDay();
   const card = button.closest('article');
-  expect(valuesIn(button)).toEqual(['5', '2', '3']);
-  expect(within(button).getByText('Total')).toBeInTheDocument();
-  expect(within(button).getByText('Logged in')).toBeInTheDocument();
-  expect(within(button).getByText('Anonymous')).toBeInTheDocument();
-  expect(screen.getByRole('list', { name: 'Slip creation groups' })).toHaveTextContent('Logged inAnonymous');
+  expect(valuesIn(button)).toEqual(['3', '2']);
+  expect(button).toHaveTextContent('3 / 2');
+  expect(button).toHaveAccessibleName('Slips created, 2026-09-10 UTC, Total 5, Logged in 2, Anonymous 3');
+  expect(within(button).getByLabelText('Anonymous 3, Logged in 2')).toBeInTheDocument();
+  expect(screen.getByRole('list', { name: 'Slip creation groups' })).toHaveTextContent('AnonymousLogged in');
   const loggedIn = card.querySelectorAll('.telemetry-selection__segment--logged-in')[13];
   const anonymous = card.querySelectorAll('.telemetry-selection__segment--anonymous')[13];
   expect(Number(loggedIn.getAttribute('height'))).toBeCloseTo(36.8);
@@ -72,7 +72,7 @@ it.each([
   axios.get.mockResolvedValue({ data: createSummary(loggedIn, anonymous) });
   render(<SlipsCreated />);
   const button = await currentDay();
-  expect(valuesIn(button)).toEqual([String(loggedIn + anonymous), String(loggedIn), String(anonymous)]);
+  expect(valuesIn(button)).toEqual([String(anonymous), String(loggedIn)]);
   const card = button.closest('article');
   for (const [selector, count] of [
     ['.telemetry-selection__segment--logged-in', loggedIn],
@@ -107,7 +107,7 @@ it('recovers from an unavailable endpoint through Retry', async () => {
   render(<SlipsCreated />);
   expect(await screen.findByRole('alert')).toHaveTextContent('Other telemetry is unchanged');
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-  expect(valuesIn(await currentDay())).toEqual(['5', '2', '3']);
+  expect(valuesIn(await currentDay())).toEqual(['3', '2']);
   expect(axios.get).toHaveBeenCalledTimes(2);
 });
 
@@ -146,7 +146,7 @@ it('retains the accepted overview when refresh fails and reports failure to its 
   await act(async () => { outcome = await ref.current.refresh(); });
   expect(outcome).toBe('failed');
   expect(screen.getByRole('alert')).toHaveTextContent('Showing the last accepted snapshot');
-  expect(valuesIn(await currentDay())).toEqual(['5', '2', '3']);
+  expect(valuesIn(await currentDay())).toEqual(['3', '2']);
 });
 
 it('refreshes independent daily/hourly snapshots and restores the originating button focus', async () => {
@@ -162,16 +162,17 @@ it('refreshes independent daily/hourly snapshots and restores the originating bu
   act(() => button.focus());
   fireEvent.click(button);
   let list = await hourlyValues();
-  expect(valuesIn(list.querySelector('li'))).toEqual(['2', '1', '1']);
+  expect(valuesIn(list.querySelector('li'))).toEqual(['1', '1']);
+  expect(within(list.querySelector('li')).getByLabelText('Anonymous 1, Logged in 1')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Back to 14 days' })).toHaveFocus();
   refreshed = true;
   await act(async () => { expect(await ref.current.refresh()).toBe('success'); });
   list = await hourlyValues();
   expect(list.querySelectorAll('li')).toHaveLength(24);
-  expect(valuesIn(list.querySelector('li'))).toEqual(['7', '3', '4']);
+  expect(valuesIn(list.querySelector('li'))).toEqual(['4', '3']);
   fireEvent.click(screen.getByRole('button', { name: 'Back to 14 days' }));
   const origin = await currentDay();
-  expect(valuesIn(origin)).toEqual(['30', '10', '20']);
+  expect(valuesIn(origin)).toEqual(['20', '10']);
   expect(origin).toHaveFocus();
 });
 
@@ -183,7 +184,7 @@ it('rejects a wrong-day hourly response and keeps Back available', async () => {
   expect(await screen.findByRole('alert')).toHaveTextContent('Hourly data is unavailable');
   expect(screen.queryByRole('list', { name: 'Slips created hourly UTC values' })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Back to 14 days' }));
-  expect(valuesIn(await currentDay())).toEqual(['5', '2', '3']);
+  expect(valuesIn(await currentDay())).toEqual(['3', '2']);
 });
 
 it('does not let an aborted request or its finally replace a reopened same-day request', async () => {
@@ -200,7 +201,7 @@ it('does not let an aborted request or its finally replace a reopened same-day r
   expect(screen.getByRole('status')).toHaveTextContent('Loading hourly data');
   expect(axios.get.mock.calls[2][1].signal.aborted).toBe(false);
   await act(async () => { reopened.resolve({ data: createHourly() }); });
-  expect(valuesIn((await hourlyValues()).querySelector('li'))).toEqual(['5', '2', '3']);
+  expect(valuesIn((await hourlyValues()).querySelector('li'))).toEqual(['3', '2']);
 });
 
 it('ignores the aborted initial summary when StrictMode restarts its effect', async () => {
@@ -210,5 +211,5 @@ it('ignores the aborted initial summary when StrictMode restarts its effect', as
   await currentDay();
   expect(axios.get.mock.calls[0][1].signal.aborted).toBe(true);
   await act(async () => { first.resolve({ data: createSummary(50, 50) }); });
-  expect(valuesIn(await currentDay())).toEqual(['5', '2', '3']);
+  expect(valuesIn(await currentDay())).toEqual(['3', '2']);
 });
