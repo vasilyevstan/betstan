@@ -908,7 +908,7 @@ const installAppApiMocks = async (page, state) => {
       return;
     }
 
-    if (key === 'GET /api/telemetry/odds-selections/summary') {
+    if (key === 'GET /api/telemetry/slips-created/summary') {
       const response = state.oddsSelectionSummaryResponse;
       const snapshot = deepClone(response?.body ?? state.oddsSelectionSummary);
       if (response?.wait) await response.wait;
@@ -916,7 +916,7 @@ const installAppApiMocks = async (page, state) => {
       return;
     }
 
-    const selectionDay = pathname.match(/^\/api\/telemetry\/odds-selections\/days\/([^/]+)$/);
+    const selectionDay = pathname.match(/^\/api\/telemetry\/slips-created\/days\/([^/]+)$/);
     if (method === 'GET' && selectionDay) {
       const date = selectionDay[1];
       const response = state.oddsSelectionHourlyResponses?.[date];

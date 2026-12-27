@@ -553,7 +553,8 @@ Guest drafts live in the same Slip collection under the guest principal.
 - A guest draft holds at most 50 rows; further new rows are not added.
 - Each guest write refreshes a 30-day expiry, enforced by the TTL index
   `slip_guest_expiry_ttl`.
-- Guest drafts do not emit `SLIP_CREATED`.
+- Guest drafts do not emit the legacy `SLIP_CREATED` counter. Once the
+  compatible Slip producer is enabled they emit `SLIP_CREATED_ANONYMOUS`.
 - The cookie is a bearer credential held in an HttpOnly cookie. The guest
   principal is a SHA-256 of it, and Slip never returns the principal or the
   expiry to the browser.
@@ -859,7 +860,7 @@ facts without changing their business consumers.
 | --- | --- |
 | `MAIN_PAGE_VISIT` | Client entry to `/`, not a unique visitor |
 | `ADMIN_PAGE_VISIT` | Client entry to public `/backoffice`; the historical metric name does not imply administrator access |
-| `SLIP_CREATED` | A new draft inserted while processing an authenticated odds selection, not every row added, draft read or guest draft |
+| `SLIP_CREATED` | An observed new authenticated draft, not every row added, draft read or guest draft; historical data covers odds-selection creation only |
 | `BET_PLACED` | A distinct submitted slip observed on `slip:bet`, not proof that Moderation accepted it |
 | `RESULTING_SETTLED` | A distinct complete-slip settlement observed on `resulting:slip:settle`, not each row, match result, win, or payout amount |
 | `GAMECENTER_EVENT_EMITTED` | A distinct Gamemaster live-update sequence, not one match or one football incident |
@@ -876,31 +877,24 @@ Reports contain no visitor identity, so counts cannot
 measure unique people, sessions, or conversion. Reporting failures do not
 block navigation, signup, login, or draft creation.
 
-### Odds selections by login state
+### Slips created by login state
 
-The separate **Odds selections** chart counts observed odds-selection requests
-accepted by Event, including public pre-match and LIVE selections and the
-existing tennis path. It is not a split of `SLIP_CREATED`: that counter still
-excludes guest drafts and counts new authenticated draft inserts only.
+The **Slips created** chart counts observed new draft creations, split by
+whether the draft was created as a guest or while logged in. Adding another
+selection to an existing draft is not another creation. Claiming a guest draft
+after login is a transfer, not a second creation. The original `SLIP_CREATED`
+observations form the logged-in series; the new `SLIP_CREATED_ANONYMOUS`
+observations form the anonymous series and do not extend either public metric
+inventory. Anonymous history is not backfilled, and historical logged-in
+observations did not include custom-market-created drafts. Anonymous counts
+begin only after the compatible Slip producer is deployed.
 
-Event classifies each accepted request as **Logged in** or **Anonymous** using
-the authenticated user present at acceptance. A guest principal is not proof of
-login. Later login or logout does not reclassify an earlier observation.
-Rejected requests do not count; separate accepted requests count separately,
-including repeated requests for the same selection or an existing draft.
-
-The two internal metrics are `ODDS_SELECTED_LOGGED_IN` and
-`ODDS_SELECTED_ANONYMOUS`. They do not extend either the eight-metric v1 or
-ten-metric v2 inventory. Each emitted report contains only an immutable random
-report ID, metric and captured server occurrence time. These records contain
-no user or guest principal, cookie, session identifier, IP address or selection
-payload. Redelivery of the same report ID cannot increment it again.
-
-Reporting uses an optional, best-effort RabbitMQ channel and does not gate Event
-readiness, request acceptance or business publication. Counts are not unique
-people, conversion, submitted bets or complete traffic accounting. Historical
-selections are not backfilled, and zero means no recorded observations, not
-verified absence of activity. Records retain the existing 30-day TTL eligibility.
+Reports contain only an immutable random ID, metric and server occurrence time,
+not user or guest identifiers, cookies, IP addresses or selections. Redelivery
+of one report ID is deduplicated. Reporting is best effort, and zero recorded
+observations is not proof of no activity. Records retain the existing 30-day TTL
+eligibility. The older odds-selection read endpoints remain available for
+compatibility but are not the slips chart.
 
 ### Public API and dashboard
 
@@ -914,11 +908,11 @@ verified absence of activity. Records retain the existing 30-day TTL eligibility
 - Opting into `?metricsVersion=2` adds the two new page metrics, for ten ordered
   metrics. Verified v1 compatibility labels those metrics unavailable, never
   zero; genuine failures and malformed summaries remain errors.
-- `GET /api/telemetry/odds-selections/summary` returns exactly `generatedAt`,
+- `GET /api/telemetry/slips-created/summary` returns exactly `generatedAt`,
   fourteen ascending UTC `dates`, and `series`.
-- `GET /api/telemetry/odds-selections/days/:date` returns exactly `generatedAt`,
+- `GET /api/telemetry/slips-created/days/:date` returns exactly `generatedAt`,
   the canonical retained UTC `date`, twenty-four UTC `hours`, and `series`.
-  Both odds-selection responses have exactly two ordered entries:
+  Both slip-created responses have exactly two ordered entries:
   `{ loginState: "logged_in", values: [...] }`, then
   `{ loginState: "anonymous", values: [...] }`. Counts are nonnegative safe
   integers aligned with the response's buckets; the Client computes their
@@ -932,7 +926,7 @@ verified absence of activity. Records retain the existing 30-day TTL eligibility
   concurrent cache misses share one refresh. The `/telemetry` UI loads on
   entry and on explicit **Refresh**, without polling, and retains the last
   successful snapshot when refresh fails.
-- The odds-selection overview has independent five-second caching and
+- The slips-created overview has independent five-second caching and
   coalescing. Its hourly reads share the existing overall eight-key in-flight
   ceiling and hourly rate limit, rather than creating a second capacity pool.
   Each accepted daily/hourly response has its own bucket inventory and

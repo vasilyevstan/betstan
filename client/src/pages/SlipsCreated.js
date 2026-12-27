@@ -44,11 +44,13 @@ const readSnapshot = (value, day) => {
   return values.every(Number.isSafeInteger) ? { ...value, values } : null;
 };
 
-const OddsSelections = forwardRef((_, ref) => {
+const SlipsCreated = forwardRef(({ legacy }, ref) => {
+  const hasLegacy = Boolean(legacy);
   const [snapshot, setSnapshot] = useState(null);
   const [summaryState, setSummaryState] = useState('loading');
   const [record, setRecord] = useState(OVERVIEW);
   const snapshotRef = useRef(null);
+  const legacyAccepted = useRef(false);
   const recordRef = useRef(OVERVIEW);
   const summaryOperation = useRef(null);
   const detailOperation = useRef(null);
@@ -78,12 +80,12 @@ const OddsSelections = forwardRef((_, ref) => {
     const isCurrent = () => mounted.current && detailOperation.current === operation
       && recordRef.current.day === day;
     try {
-      const response = await axios.get(`/api/telemetry/odds-selections/days/${day}`, {
+      const response = await axios.get(`/api/telemetry/slips-created/days/${day}`, {
         signal: operation.controller.signal, timeout: 10000,
       });
       if (!isCurrent()) return 'neutral';
       const detail = readSnapshot(response.data, day);
-      if (!detail) throw new Error('Invalid odds selection data');
+      if (!detail) throw new Error('Invalid slip creation data');
       replaceRecord({ mode: 'ready', day, detail });
       return 'success';
     } catch (error) {
@@ -103,13 +105,14 @@ const OddsSelections = forwardRef((_, ref) => {
     summaryOperation.current = operation;
     const isCurrent = () => mounted.current && summaryOperation.current === operation;
     try {
-      const response = await axios.get('/api/telemetry/odds-selections/summary', {
+      const response = await axios.get('/api/telemetry/slips-created/summary', {
         signal: operation.controller.signal, timeout: 10000,
       });
       if (!isCurrent()) return 'neutral';
       const accepted = readSnapshot(response.data);
-      if (!accepted) throw new Error('Invalid odds selection data');
+      if (!accepted) throw new Error('Invalid slip creation data');
       snapshotRef.current = accepted;
+      legacyAccepted.current = false;
       setSnapshot(accepted);
       const current = recordRef.current;
       if (current.mode !== 'overview' && current.day < accepted.dates[0]) {
@@ -119,12 +122,17 @@ const OddsSelections = forwardRef((_, ref) => {
         });
       }
       return 'success';
-    } catch {
-      return isCurrent() ? 'failed' : 'neutral';
+    } catch (error) {
+      if (!isCurrent()) return 'neutral';
+      if (error.response?.status === 404 && !snapshotRef.current && hasLegacy) {
+        legacyAccepted.current = true;
+        return 'legacy';
+      }
+      return 'failed';
     } finally {
       if (isCurrent()) summaryOperation.current = null;
     }
-  }, [invalidateDetail, replaceRecord]);
+  }, [hasLegacy, invalidateDetail, replaceRecord]);
 
   const refresh = useCallback((initial = false) => {
     if (refreshBatch.current) return refreshBatch.current.promise;
@@ -140,7 +148,7 @@ const OddsSelections = forwardRef((_, ref) => {
         outcome.status === 'rejected' || outcome.value === 'failed'
       )) || (day && recordRef.current.day === day && recordRef.current.errorKind === 'expired');
       setSummaryState(outcomes[0].status === 'rejected' || outcomes[0].value === 'failed'
-        ? 'error' : 'ready');
+        ? 'error' : outcomes[0].value === 'legacy' ? 'legacy' : 'ready');
       refreshBatch.current = null;
       return failed ? 'failed' : 'success';
     });
@@ -161,40 +169,53 @@ const OddsSelections = forwardRef((_, ref) => {
     };
   }, [refresh, invalidateDetail]);
 
-  if (!snapshot) return <article className="card telemetry-metric" aria-labelledby="telemetry-odds-selections-heading">
-    <div className="card-body">
-      <h3 className="h5 telemetry-metric__heading" id="telemetry-odds-selections-heading">Odds selections</h3>
+  if (!snapshot && legacyAccepted.current && legacy) return <MetricCard
+    {...legacy}
+    intro={<>
+      <p className="telemetry-selection__coverage">
+        Logged-in observations only; anonymous breakdown is unavailable on this server.
+      </p>
       {summaryState === 'error' ? <div className="telemetry-notice telemetry-notice--error" role="alert">
-        <p>Odds selection data is unavailable. Other telemetry is unchanged.</p>
+        <p>Slip creation breakdown is unavailable. Showing legacy logged-in data.</p>
         <button type="button" className="btn telemetry-metric__action" onClick={() => refresh()}>Retry</button>
-      </div> : <p role="status">Loading odds selections...</p>}
+      </div> : null}
+    </>}
+  />;
+
+  if (!snapshot) return <article className="card telemetry-metric" aria-labelledby="telemetry-slips-created-heading">
+    <div className="card-body">
+      <h3 className="h5 telemetry-metric__heading" id="telemetry-slips-created-heading">Slips created</h3>
+      {summaryState === 'error' ? <div className="telemetry-notice telemetry-notice--error" role="alert">
+        <p>Slip creation data is unavailable. Other telemetry is unchanged.</p>
+        <button type="button" className="btn telemetry-metric__action" onClick={() => refresh()}>Retry</button>
+      </div> : <p role="status">Loading slips created...</p>}
     </div>
   </article>;
 
   return <MetricCard
     dates={snapshot.dates} generatedAt={snapshot.generatedAt}
-    metric={{ metric: 'ODDS_SELECTIONS', values: snapshot.values, series: snapshot.series }}
-    metricIndex="odds-selections" label="Odds selections"
+    metric={{ metric: 'SLIPS_CREATED', values: snapshot.values, series: snapshot.series }}
+    metricIndex="slips-created" label="Slips created"
     record={record} serverDay={snapshot.generatedAt.slice(0, 10)}
     onOpen={(_, day) => loadDetail(day)}
     onBack={() => { invalidateDetail(); replaceRecord(OVERVIEW); }}
     intro={<>
-      <ul className="telemetry-selection__legend" aria-label="Odds selection groups">
+      <ul className="telemetry-selection__legend" aria-label="Slip creation groups">
         <li><span className="telemetry-selection__swatch telemetry-selection__swatch--logged-in" aria-hidden="true" />Logged in</li>
         <li><span className="telemetry-selection__swatch telemetry-selection__swatch--anonymous" aria-hidden="true" />Anonymous</li>
       </ul>
-      <p className="telemetry-selection__coverage">Recorded selections only; historical activity is not backfilled.</p>
+      <p className="telemetry-selection__coverage">Recorded draft creations only; anonymous history is not backfilled.</p>
     </>}
     notice={<>
       {summaryState === 'refreshing' ? <p className="telemetry-notice telemetry-notice--progress" role="status">
-        Refreshing odds selection overview. Showing the last accepted snapshot.
+        Refreshing slips created overview. Showing the last accepted snapshot.
       </p> : null}
       {summaryState === 'error' ? <div className="telemetry-notice telemetry-notice--error" role="alert">
-        <p>Odds selection overview is unavailable. Showing the last accepted snapshot.</p>
+        <p>Slips created overview is unavailable. Showing the last accepted snapshot.</p>
         <button type="button" className="btn telemetry-metric__action" onClick={() => refresh()}>Retry</button>
       </div> : null}
     </>}
   />;
 });
 
-export default OddsSelections;
+export default SlipsCreated;

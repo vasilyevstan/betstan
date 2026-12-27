@@ -23,9 +23,11 @@ export const ODDS_SELECTION_METRICS = [
 ] as const;
 
 export type OddsSelectionMetricName = (typeof ODDS_SELECTION_METRICS)[number];
-export type RecordedMetricName = MetricName | OddsSelectionMetricName;
+export const SLIP_CREATED_METRICS = ["SLIP_CREATED", "SLIP_CREATED_ANONYMOUS"] as const;
+export type SlipCreatedMetricName = (typeof SLIP_CREATED_METRICS)[number];
+export type RecordedMetricName = MetricName | OddsSelectionMetricName | SlipCreatedMetricName;
 
-export const RECORDED_METRICS = [...METRICS, ...ODDS_SELECTION_METRICS] as const;
+export const RECORDED_METRICS = [...METRICS, ...ODDS_SELECTION_METRICS, "SLIP_CREATED_ANONYMOUS"] as const;
 
 export const SERVICES = [
   "auth",

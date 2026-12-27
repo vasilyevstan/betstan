@@ -2,7 +2,7 @@ import React, { createRef, StrictMode } from 'react';
 import '@testing-library/jest-dom';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import axios from 'axios';
-import OddsSelections from './OddsSelections';
+import SlipsCreated from './SlipsCreated';
 
 jest.mock('axios', () => ({ get: jest.fn() }));
 
@@ -35,22 +35,22 @@ const deferred = () => {
   const promise = new Promise((accept) => { resolve = accept; });
   return { promise, resolve };
 };
-const currentDay = () => screen.findByRole('button', { name: /^Odds selections, 2026-09-10 UTC/ });
+const currentDay = () => screen.findByRole('button', { name: /^Slips created, 2026-09-10 UTC/ });
 const valuesIn = (element) => [...element.querySelectorAll('data')].map((value) => value.textContent);
-const hourlyValues = () => screen.findByRole('list', { name: 'Odds selections hourly UTC values' });
+const hourlyValues = () => screen.findByRole('list', { name: 'Slips created hourly UTC values' });
 
 beforeEach(() => axios.get.mockReset());
 
 it('stacks the groups on the total scale and exposes exact tooltip and button counts', async () => {
   axios.get.mockResolvedValue({ data: createSummary() });
-  render(<OddsSelections />);
+  render(<SlipsCreated />);
   const button = await currentDay();
   const card = button.closest('article');
   expect(valuesIn(button)).toEqual(['5', '2', '3']);
   expect(within(button).getByText('Total')).toBeInTheDocument();
   expect(within(button).getByText('Logged in')).toBeInTheDocument();
   expect(within(button).getByText('Anonymous')).toBeInTheDocument();
-  expect(screen.getByRole('list', { name: 'Odds selection groups' })).toHaveTextContent('Logged inAnonymous');
+  expect(screen.getByRole('list', { name: 'Slip creation groups' })).toHaveTextContent('Logged inAnonymous');
   const loggedIn = card.querySelectorAll('.telemetry-selection__segment--logged-in')[13];
   const anonymous = card.querySelectorAll('.telemetry-selection__segment--anonymous')[13];
   expect(Number(loggedIn.getAttribute('height'))).toBeCloseTo(36.8);
@@ -70,7 +70,7 @@ it.each([
   [Number.MAX_SAFE_INTEGER - 1, 1],
 ])('keeps exact counts and truly zero-height segments for %s logged in and %s anonymous', async (loggedIn, anonymous) => {
   axios.get.mockResolvedValue({ data: createSummary(loggedIn, anonymous) });
-  render(<OddsSelections />);
+  render(<SlipsCreated />);
   const button = await currentDay();
   expect(valuesIn(button)).toEqual([String(loggedIn + anonymous), String(loggedIn), String(anonymous)]);
   const card = button.closest('article');
@@ -95,27 +95,52 @@ it.each([
   ['negative count', () => createSummary(-1, 2)],
 ])('rejects %s without fabricating a zero chart', async (_, mutate) => {
   axios.get.mockResolvedValue({ data: mutate(createSummary()) });
-  render(<OddsSelections />);
-  expect(await screen.findByRole('alert')).toHaveTextContent('Odds selection data is unavailable');
-  expect(screen.queryByRole('list', { name: 'Odds selections daily values' })).not.toBeInTheDocument();
+  render(<SlipsCreated />);
+  expect(await screen.findByRole('alert')).toHaveTextContent('Slip creation data is unavailable');
+  expect(screen.queryByRole('list', { name: 'Slips created daily values' })).not.toBeInTheDocument();
   expect(document.querySelector('.telemetry-selection__segment--logged-in')).toBeNull();
 });
 
 it('recovers from an unavailable endpoint through Retry', async () => {
   axios.get.mockRejectedValueOnce({ response: { status: 404 } })
     .mockResolvedValueOnce({ data: createSummary() });
-  render(<OddsSelections />);
+  render(<SlipsCreated />);
   expect(await screen.findByRole('alert')).toHaveTextContent('Other telemetry is unchanged');
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
   expect(valuesIn(await currentDay())).toEqual(['5', '2', '3']);
   expect(axios.get).toHaveBeenCalledTimes(2);
 });
 
+it('preserves the legacy logged-in graph and drill-down when the breakdown endpoint is absent', async () => {
+  axios.get.mockRejectedValue({ response: { status: 404 } });
+  const onOpen = jest.fn();
+  const ref = createRef();
+  render(<SlipsCreated ref={ref} legacy={{
+    dates,
+    metric: { metric: 'SLIP_CREATED', values: dates.map((_, index) => index === 13 ? 9 : 0) },
+    metricIndex: 2,
+    label: 'Slips created',
+    record: { mode: 'overview' },
+    serverDay: day,
+    generatedAt,
+    onOpen,
+    onBack: jest.fn(),
+  }} />);
+  expect(await screen.findByText(/anonymous breakdown is unavailable/)).toBeInTheDocument();
+  const button = screen.getByRole('button', { name: /Slips created, 2026-09-10 UTC, 9/ });
+  fireEvent.click(button);
+  expect(onOpen).toHaveBeenCalledWith('SLIP_CREATED', day);
+  axios.get.mockRejectedValue({ response: { status: 503 } });
+  await act(async () => { expect(await ref.current.refresh()).toBe('failed'); });
+  expect(screen.getByRole('alert')).toHaveTextContent('Showing legacy logged-in data');
+  expect(screen.getByRole('button', { name: /Slips created, 2026-09-10 UTC, 9/ })).toBeInTheDocument();
+});
+
 it('retains the accepted overview when refresh fails and reports failure to its parent', async () => {
   const ref = createRef();
   axios.get.mockResolvedValueOnce({ data: createSummary() })
     .mockRejectedValueOnce({ response: { status: 503 } });
-  render(<OddsSelections ref={ref} />);
+  render(<SlipsCreated ref={ref} />);
   await currentDay();
   let outcome;
   await act(async () => { outcome = await ref.current.refresh(); });
@@ -132,7 +157,7 @@ it('refreshes independent daily/hourly snapshots and restores the originating bu
       ? createSummary(...(refreshed ? [10, 20] : [2, 3]))
       : createHourly(day, ...(refreshed ? [3, 4] : [1, 1])),
   }));
-  render(<OddsSelections ref={ref} />);
+  render(<SlipsCreated ref={ref} />);
   const button = await currentDay();
   act(() => button.focus());
   fireEvent.click(button);
@@ -153,10 +178,10 @@ it('refreshes independent daily/hourly snapshots and restores the originating bu
 it('rejects a wrong-day hourly response and keeps Back available', async () => {
   axios.get.mockResolvedValueOnce({ data: createSummary() })
     .mockResolvedValueOnce({ data: createHourly(dates[0]) });
-  render(<OddsSelections />);
+  render(<SlipsCreated />);
   fireEvent.click(await currentDay());
   expect(await screen.findByRole('alert')).toHaveTextContent('Hourly data is unavailable');
-  expect(screen.queryByRole('list', { name: 'Odds selections hourly UTC values' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('list', { name: 'Slips created hourly UTC values' })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Back to 14 days' }));
   expect(valuesIn(await currentDay())).toEqual(['5', '2', '3']);
 });
@@ -166,7 +191,7 @@ it('does not let an aborted request or its finally replace a reopened same-day r
   const reopened = deferred();
   axios.get.mockResolvedValueOnce({ data: createSummary() })
     .mockReturnValueOnce(first.promise).mockReturnValueOnce(reopened.promise);
-  render(<OddsSelections />);
+  render(<SlipsCreated />);
   fireEvent.click(await currentDay());
   fireEvent.click(screen.getByRole('button', { name: 'Back to 14 days' }));
   fireEvent.click(await currentDay());
@@ -181,7 +206,7 @@ it('does not let an aborted request or its finally replace a reopened same-day r
 it('ignores the aborted initial summary when StrictMode restarts its effect', async () => {
   const first = deferred();
   axios.get.mockReturnValueOnce(first.promise).mockResolvedValueOnce({ data: createSummary() });
-  render(<StrictMode><OddsSelections /></StrictMode>);
+  render(<StrictMode><SlipsCreated /></StrictMode>);
   await currentDay();
   expect(axios.get.mock.calls[0][1].signal.aborted).toBe(true);
   await act(async () => { first.resolve({ data: createSummary(50, 50) }); });
