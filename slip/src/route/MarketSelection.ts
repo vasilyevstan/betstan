@@ -8,6 +8,7 @@ import {
 import {
   parseExpectedBoardFingerprint, parseExpectedBoardRevision, PlainSlipRow, upsertDraftSlipRow,
 } from "../model/slipSupport";
+import { DraftTelemetryReporter } from "../service/TelemetryReporter";
 
 const router = express.Router();
 
@@ -79,6 +80,13 @@ router.post("/api/slip/market-selection", (req, res, next) => {
         message: "Board changed or contains another selection for this match. Review it before explicitly replacing that match's selections.",
         reload: { required: true, reason: "board-mismatch" },
       }); return;
+    }
+    if (result.wasInserted) {
+      try {
+        (req.app.locals.slipTelemetry as DraftTelemetryReporter | undefined)?.reportSlipCreated(false);
+      } catch {
+        console.error("slip_telemetry_publish_failed");
+      }
     }
     res.send({ accepted: true, quoteId });
   })().catch(error => {

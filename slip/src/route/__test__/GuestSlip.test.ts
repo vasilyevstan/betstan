@@ -556,7 +556,11 @@ describe("claiming the guest slip on login", () => {
     const guestRows = [preMatchRow("odds-1"), preMatchRow("odds-2")];
     await createSlip({ ownerId: guestPrincipal, rows: guestRows });
 
+    const reportSlipCreated = jest.fn();
+    app.locals.slipTelemetry = { reportSlipCreated };
     const response = await getBoards(signedIn).expect(200);
+    delete app.locals.slipTelemetry;
+    expect(reportSlipCreated).not.toHaveBeenCalled();
 
     expect(response.body.LIVE).toBeNull();
     expect(oddsIdsOf(response.body.PRE_MATCH)).toEqual(["odds-1", "odds-2"]);

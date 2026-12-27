@@ -113,10 +113,9 @@ class OddsClickedListener extends AListener<SportOddsSelectedEvent> {
         : undefined
     );
     if (!accepted) console.warn("slip_selection_not_applied_review_current_board");
-    // SLIP_CREATED keeps meaning "authenticated draft created".
-    if (wasInserted && !isGuest) {
+    if (wasInserted && accepted) {
       try {
-        this.telemetry.reportSlipCreated();
+        this.telemetry.reportSlipCreated(isGuest);
       } catch {
         console.error("slip_telemetry_publish_failed");
       }
